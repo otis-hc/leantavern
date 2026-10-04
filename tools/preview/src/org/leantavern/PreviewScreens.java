@@ -22,7 +22,7 @@ public final class PreviewScreens {
     public static List<String> names() {
         return List.of("chat", "ai-config", "api", "formatting", "world-info", "user-settings", "backgrounds",
                 "extensions", "persona", "characters", "character-edit", "options", "advanced-definitions",
-                "welcome");
+                "welcome", "world-info-entry", "welcome-empty", "chat-edit");
     }
 
     public static View build(String screen, Context c) throws JSONException {
@@ -43,7 +43,16 @@ public final class PreviewScreens {
         Shell shell = new Shell(c, app);
         // A still frame: everything already where it ends up.
         Anim.reduced = true;
-        if (!screen.equals("welcome")) {
+        if (screen.equals("welcome-empty")) {
+            shell.chat.showRecent(List.of());
+        } else if (screen.equals("welcome")) {
+            shell.chat.showRecent(List.of(
+                    new Model.Chat(4, 1, "", 2, 12, 5300, "\"Rest now. Your wounds are healing, but slowly.\" *She "
+                            + "gently presses you back onto the bed and sits beside you.*"),
+                    new Model.Chat(2, 2, "Recipes", 1, 4, 900, "Here are three ideas for dinner tonight."),
+                    new Model.Chat(3, 1, "", 1, 40, 21000, "\"The forest remembers.\""),
+                    new Model.Chat(5, 1, "", 3, 2, 400, "*You wake with a start.*")));
+        } else {
             app.character = seraphina;
             app.chatId = 1;
             List<Model.Message> chat = new ArrayList<>();
@@ -55,12 +64,27 @@ public final class PreviewScreens {
                             + "bed.* \"Rest now. Your wounds are healing, but slowly.\"", "..."), 1));
             app.chat = chat;
             app.onChat.run();
+            if (screen.equals("chat-edit")) shell.chat.edit(chat.get(1));
         }
         switch (screen) {
             case "ai-config" -> shell.show(Shell.Drawer.AI_CONFIG);
             case "api" -> shell.show(Shell.Drawer.API);
             case "formatting" -> shell.show(Shell.Drawer.FORMATTING);
-            case "world-info" -> shell.show(Shell.Drawer.WORLD_INFO);
+            case "world-info", "world-info-entry" -> {
+                shell.show(Shell.Drawer.WORLD_INFO);
+                WorldInfoPanel wi = (WorldInfoPanel) shell.panels[Shell.Drawer.WORLD_INFO.ordinal()];
+                wi.edit(1);
+                wi.setEntries(List.of(
+                        new JSONObject().put("id", 1).put("book_id", 1).put("comment", "Eldoria")
+                                .put("keys", new org.json.JSONArray().put("Eldoria").put("forest"))
+                                .put("content", "Eldoria is an ancient forest guarded by Seraphina.")
+                                .put("position", "at_depth").put("role", "user"),
+                        new JSONObject().put("id", 2).put("book_id", 1).put("comment", "The glade")
+                                .put("constant", true).put("content", "A hidden glade with a healing spring."),
+                        new JSONObject().put("id", 3).put("book_id", 1).put("enabled", false)
+                                .put("keys", new org.json.JSONArray().put("beasts"))));
+                if (screen.equals("world-info-entry")) wi.openAll(true);
+            }
             case "user-settings" -> shell.show(Shell.Drawer.USER_SETTINGS);
             case "backgrounds" -> shell.show(Shell.Drawer.BACKGROUNDS);
             case "extensions" -> shell.show(Shell.Drawer.EXTENSIONS);

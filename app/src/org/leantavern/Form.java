@@ -253,13 +253,12 @@ final class Form {
         Form inner = new Form(c, settings);
         body.accept(inner);
         LinearLayout header = Ui.row(c);
-        header.setPadding(Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5));
+        header.setPadding(Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 8), Ui.dp(c, 5));
         if (standout) header.setBackground(Ui.standout(c));
         header.addView(Ui.bold(Ui.body(c, title)), Ui.weight(1));
         TextView chevron = Ui.icon(c, open ? Icon.CIRCLE_CHEVRON_UP : Icon.CIRCLE_CHEVRON_DOWN, 22, St.BODY);
         chevron.setAlpha(0.75f);
-        // The glyph is a little wider than its advance: room so its edge isn't cut.
-        chevron.setPadding(Ui.dp(c, 2), 0, Ui.dp(c, 2), 0);
+        Ui.roomy(chevron);
         header.addView(chevron);
         LinearLayout content = inner.view();
         content.setVisibility(open ? View.VISIBLE : View.GONE);

@@ -17,6 +17,7 @@ mod log;
 mod model;
 mod prompt;
 mod store;
+mod world;
 
 pub use error::{Error, Result};
 pub use store::KEY_BYTES;

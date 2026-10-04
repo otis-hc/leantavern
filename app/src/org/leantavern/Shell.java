@@ -63,10 +63,10 @@ final class Shell {
     final App app;
     final Overlay root;
     private final TextView[] icons = new TextView[Drawer.values().length];
-    private final Panel[] panels = new Panel[Drawer.values().length];
+    final Panel[] panels = new Panel[Drawer.values().length];
     private final FrameLayout drawerLayer;
     private FrameLayout drawerFrame;
-    private final ChatView chat;
+    final ChatView chat;
     private final EditText input;
     private TextView sendButton;
     private View form;
@@ -114,6 +114,7 @@ final class Shell {
         };
         app.onError = this::error;
         app.onInfo = this::info;
+        app.onWarning = this::warning;
         app.onChoosePersona = (options, pick) -> {
             LinearLayout list = Ui.column(c);
             for (Model.Persona p : options) {
@@ -295,6 +296,10 @@ final class Shell {
     /** A toastr-style error under the top bar that fades on its own. */
     void error(String message) {
         toast(message, 0xF2BD362F);
+    }
+
+    void warning(String message) {
+        toast(message, 0xF2F89406);
     }
 
     void info(String message) {

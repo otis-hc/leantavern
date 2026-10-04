@@ -33,7 +33,7 @@ final class Popups {
         // Clear of the close button on both sides, so it stays centered.
         h.setPadding(Ui.dp(c, 30), 0, Ui.dp(c, 30), 0);
         header.addView(h, Ui.frame(-1, -2, Gravity.CENTER));
-        header.addView(Ui.iconButton(c, Icon.CIRCLE_XMARK, 20, shell.root::dismiss), Ui.frame(-2, -2, Gravity.END));
+        header.addView(Ui.roomy(Ui.iconButton(c, Icon.CIRCLE_XMARK, 20, shell.root::dismiss)), Ui.frame(-2, -2, Gravity.END));
         col.addView(header, Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
         ScrollView scroll = new ScrollView(c);
         scroll.setVerticalScrollBarEnabled(false);

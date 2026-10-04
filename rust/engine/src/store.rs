@@ -4,6 +4,7 @@
 
 use crate::error::{Error, Result};
 use crate::model::{Character, CharacterSummary, Chat, LoreEntry, Lorebook, Message, Persona};
+use crate::world::Timed;
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -33,7 +34,8 @@ CREATE TABLE IF NOT EXISTS chats (
     character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     used INTEGER NOT NULL,
-    persona INTEGER NOT NULL DEFAULT 0
+    persona INTEGER NOT NULL DEFAULT 0,
+    timed TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -50,11 +52,14 @@ CREATE TABLE IF NOT EXISTS lore_entries (
 CREATE INDEX IF NOT EXISTS chats_by_character ON chats(character_id, used);
 CREATE INDEX IF NOT EXISTS messages_by_chat ON messages(chat_id, id);
 CREATE INDEX IF NOT EXISTS entries_by_book ON lore_entries(book_id);
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 ";
 
 /// Changes from each older `user_version` to the next.
-const MIGRATIONS: [&str; 1] = ["ALTER TABLE chats ADD COLUMN persona INTEGER NOT NULL DEFAULT 0;"];
+const MIGRATIONS: [&str; 2] = [
+    "ALTER TABLE chats ADD COLUMN persona INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE chats ADD COLUMN timed TEXT NOT NULL DEFAULT '{}';",
+];
 
 pub(crate) struct Store {
     db: Connection,
@@ -235,24 +240,41 @@ impl Store {
 
     /// The character's chats, most recently used first.
     pub(crate) fn chats(&self, character_id: i64) -> Result<Vec<Chat>> {
-        let mut stmt = self.db.prepare(
-            "SELECT c.id, c.name,
+        self.chat_list("WHERE c.character_id = ?1", [character_id])
+    }
+
+    /// The most recently used chats of any character, `max` of them, plus the `pinned` ones.
+    pub(crate) fn recent_chats(&self, max: usize, pinned: &[i64]) -> Result<Vec<Chat>> {
+        let pinned = serde_json::to_string(pinned)?;
+        let max = i64::try_from(max).unwrap_or(i64::MAX);
+        self.chat_list(
+            "WHERE c.id IN (SELECT value FROM json_each(?1))
+                OR c.id IN (SELECT id FROM chats ORDER BY used DESC LIMIT ?2)",
+            params![pinned, max],
+        )
+    }
+
+    fn chat_list(&self, filter: &str, args: impl rusqlite::Params) -> Result<Vec<Chat>> {
+        let mut stmt = self.db.prepare(&format!(
+            "SELECT c.id, c.character_id, c.name,
                     (SELECT count(*) FROM chats WHERE character_id = c.character_id AND id <= c.id),
                     (SELECT count(*) FROM messages WHERE chat_id = c.id),
+                    (SELECT coalesce(sum(length(data)), 0) FROM messages WHERE chat_id = c.id),
                     (SELECT data FROM messages WHERE chat_id = c.id ORDER BY id DESC LIMIT 1)
-             FROM chats c WHERE c.character_id = ?1 ORDER BY c.used DESC",
-        )?;
-        let rows = stmt.query_map([character_id], |r| {
+             FROM chats c {filter} ORDER BY c.used DESC"
+        ))?;
+        let rows = stmt.query_map(args, |r| {
             Ok((
                 Chat {
                     id: r.get(0)?,
-                    character_id,
-                    name: r.get(1)?,
-                    number: r.get(2)?,
-                    messages: r.get(3)?,
+                    character_id: r.get(1)?,
+                    name: r.get(2)?,
+                    number: r.get(3)?,
+                    messages: r.get(4)?,
+                    size: r.get(5)?,
                     last: String::new(),
                 },
-                r.get::<_, Option<String>>(4)?.map(Zeroizing::new),
+                r.get::<_, Option<String>>(6)?.map(Zeroizing::new),
             ))
         })?;
         rows.map(|row| {
@@ -264,6 +286,41 @@ impl Store {
             Ok(chat)
         })
         .collect()
+    }
+
+    pub(crate) fn rename_chat(&self, id: i64, name: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE chats SET name = ?2 WHERE id = ?1",
+            params![id, name],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn message_count(&self, chat_id: i64) -> Result<usize> {
+        let n: i64 = self.db.query_row(
+            "SELECT count(*) FROM messages WHERE chat_id = ?1",
+            [chat_id],
+            |r| r.get(0),
+        )?;
+        Ok(usize::try_from(n).unwrap_or(0))
+    }
+
+    /// The chat's World Info timed effects.
+    pub(crate) fn timed(&self, chat_id: i64) -> Result<Timed> {
+        let raw: String =
+            self.db
+                .query_row("SELECT timed FROM chats WHERE id = ?1", [chat_id], |r| {
+                    r.get(0)
+                })?;
+        Ok(serde_json::from_str(&raw).unwrap_or_default())
+    }
+
+    pub(crate) fn set_timed(&self, chat_id: i64, timed: &Timed) -> Result<()> {
+        self.db.execute(
+            "UPDATE chats SET timed = ?2 WHERE id = ?1",
+            params![chat_id, serde_json::to_string(timed)?],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn latest_chat(&self, character_id: i64) -> Result<Option<i64>> {
@@ -380,6 +437,41 @@ impl Store {
         self.delete("messages", id)
     }
 
+    /// Swaps the message with its neighbour above or below in the same chat; returns where it went.
+    pub(crate) fn move_message(&self, id: i64, up: bool) -> Result<Option<i64>> {
+        let sql = if up {
+            "SELECT b.id, b.data, a.data FROM messages a JOIN messages b ON b.chat_id = a.chat_id
+             WHERE a.id = ?1 AND b.id < a.id ORDER BY b.id DESC LIMIT 1"
+        } else {
+            "SELECT b.id, b.data, a.data FROM messages a JOIN messages b ON b.chat_id = a.chat_id
+             WHERE a.id = ?1 AND b.id > a.id ORDER BY b.id LIMIT 1"
+        };
+        let Some((other, theirs, ours)) = self
+            .db
+            .query_row(sql, [id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE messages SET data = ?1 WHERE id = ?2",
+            params![theirs, id],
+        )?;
+        tx.execute(
+            "UPDATE messages SET data = ?1 WHERE id = ?2",
+            params![ours, other],
+        )?;
+        tx.commit()?;
+        Ok(Some(other))
+    }
+
     // --- Personas ---
 
     pub(crate) fn personas(&self) -> Result<Vec<Persona>> {
@@ -441,6 +533,16 @@ impl Store {
         } else {
             id
         })
+    }
+
+    /// A copy of the book and its entries, named `name`.
+    pub(crate) fn duplicate_lorebook(&self, id: i64, name: &str) -> Result<i64> {
+        let copy = self.save_lorebook(0, name)?;
+        self.db.execute(
+            "INSERT INTO lore_entries (book_id, data) SELECT ?1, data FROM lore_entries WHERE book_id = ?2",
+            [copy, id],
+        )?;
+        Ok(copy)
     }
 
     pub(crate) fn delete_lorebook(&self, id: i64) -> Result<()> {

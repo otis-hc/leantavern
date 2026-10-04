@@ -1,6 +1,7 @@
 package org.leantavern;
 
 import android.text.InputType;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -8,45 +9,80 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
-/** "World Info" (atlas icon): which lorebooks are active, how they're scanned, and their entries. */
-final class WorldInfoPanel implements Shell.Panel {
-    private static final long SAVE_DELAY_MS = 500;
-    private static final List<String> POSITIONS = List.of("before_char", "after_char", "at_depth");
-    private static final List<String> POSITION_LABELS = List.of("↑Char", "↓Char", "@D");
+/**
+ * "Worlds/Lorebooks" (atlas icon), as SillyTavern's {@code #WorldInfo}: the books active in every chat,
+ * the activation settings, and the editor of one book's entries with search, sorting and pages.
+ */
+final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
+    private static final List<String> SORTS = List.of("Priority", "Custom", "Title A-Z", "Title Z-A", "Tokens ↗",
+            "Tokens ↘", "Depth ↗", "Depth ↘", "Order ↗", "Order ↘", "UID ↗", "UID ↘", "Trigger% ↗", "Trigger% ↘");
+    private static final List<String> PAGE_SIZES = List.of("10", "25", "50", "100", "500", "1000");
+    private static final int MAX_MEMO = 100;
 
     private final Shell shell;
-    private final LinearLayout books;
-    private final LinearLayout entries;
+    private final App app;
+    private final LinearLayout active;
+    private final LinearLayout bookBar;
+    private final LinearLayout entryBar;
+    private final LinearLayout pager;
+    private final LinearLayout list;
     private final ScrollView view;
     private long editing;
     private String search = "";
+    private int page;
     private List<JSONObject> loaded = new ArrayList<>();
+    private final List<LoreEntry> shown = new ArrayList<>();
 
     WorldInfoPanel(Shell shell) {
         this.shell = shell;
-        Form f = new Form(shell.c, shell.app.settings);
-        LinearLayout title = Ui.row(f.c);
-        title.addView(Ui.icon(f.c, Icon.BOOK_ATLAS, 15, St.BODY), Ui.margins(f.c, Ui.wrap(), 2, 0, 8, 0));
-        title.addView(Ui.h3(f.c, "Worlds/Lorebooks"));
-        f.add(title, Ui.margins(f.c, Ui.fill(), 0, 0, 0, 6));
+        this.app = shell.app;
+        var c = shell.c;
+        Form f = new Form(c, app.settings);
+        LinearLayout title = Ui.row(c);
+        title.addView(Ui.icon(c, Icon.BOOK_ATLAS, 15, St.BODY), Ui.margins(c, Ui.wrap(), 2, 0, 8, 0));
+        title.addView(Ui.h3(c, "Worlds/Lorebooks"));
+        f.add(title, Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
 
-        f.drawer("Global World Info/Lorebook activation settings", true, false, d -> {
+        f.add(Ui.small(c, "Active World(s) for all chats"));
+        active = f.add(Ui.column(c), Ui.margins(c, Ui.fill(), 0, 2, 0, 6));
+        f.add(Ui.small(c, "Global World Info/Lorebook activation settings"));
+        f.drawer("Click to expand", true, false, d -> {
             d.sliders(2,
-                    new Form.Spec("world_info.depth", "Scan Depth", 0, 100, 1, 2),
-                    new Form.Spec("world_info.budget", "Context %", 1, 100, 1, 25));
+                    new Form.Spec("world_info.depth", "Scan Depth", 0, 1000, 1, 2),
+                    new Form.Spec("world_info.budget", "Context %", 1, 100, 1, 25),
+                    new Form.Spec("world_info.budget_cap", "Budget Cap", 0, 65536, 1, 0),
+                    new Form.Spec("world_info.min_activations", "Min Activations", 0, 100, 1, 0),
+                    new Form.Spec("world_info.min_activations_depth_max", "Max Depth", 0, 100, 1, 0),
+                    new Form.Spec("world_info.max_recursion_steps", "Max Recursion Steps", 0, 10, 1, 0));
+            d.labeledSelect("Insertion Strategy", "world_info.character_strategy",
+                    List.of("Sorted Evenly", "Character Lore First", "Global Lore First"), "Character Lore First");
+            d.check("world_info.include_names", "Include Names", true);
+            d.check("world_info.recursive", "Recursive Scan", false);
             d.check("world_info.case_sensitive", "Case-sensitive", false);
             d.check("world_info.match_whole_words", "Match Whole Words", false);
+            d.check("world_info.use_group_scoring", "Use Group Scoring", false);
+            d.check("world_info.overflow_alert", "Alert On Overflow", false);
         });
-        books = f.add(Ui.column(f.c));
-        entries = f.add(Ui.column(f.c));
+        View hr = new View(c);
+        hr.setBackgroundColor(St.BODY);
+        hr.setAlpha(0.2f);
+        f.add(hr, Ui.margins(c, new LinearLayout.LayoutParams(-1, Math.max(1, Ui.dp(c, 1))), 0, 8, 0, 4));
+        bookBar = f.add(Ui.column(c));
+        entryBar = f.add(Ui.column(c));
+        pager = f.add(Ui.column(c));
+        list = f.add(Ui.column(c), Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
         view = f.scroll();
         refresh();
+        buildEntryBar();
+        showEntries();
     }
 
     @Override
@@ -54,178 +90,417 @@ final class WorldInfoPanel implements Shell.Panel {
         return view;
     }
 
-    /** Rebuilds the lorebook list; the entries stay as they are unless their book went away. */
+    /** Rebuilds what lists the lorebooks; the entries stay (and stay open) unless their book went away. */
     void refresh() {
         var c = shell.c;
-        App app = shell.app;
-        books.removeAllViews();
-        Form f = new Form(c, app.settings);
-        f.note("Active World(s) for all chats");
-        List<Long> active = app.activeBooks();
-        for (Model.Lorebook book : app.lorebooks) {
-            Check on = f.check(null, book.name() + "  (" + book.entries() + ")", active.contains(book.id()));
-            on.setListener(v -> app.setBookActive(book.id(), v));
+        active.removeAllViews();
+        List<String> ids = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        for (Model.Lorebook b : app.lorebooks) {
+            ids.add(String.valueOf(b.id()));
+            names.add(b.name());
         }
-        if (app.lorebooks.isEmpty()) f.note("No lorebooks yet.");
-
-        LinearLayout pick = Ui.row(c);
-        pick.addView(Ui.menuButton(c, Icon.GLOBE, "Create", () -> Popups.text(shell, "New lorebook name", "", 1,
-                name -> app.saveLorebook(0, name.trim(), id -> {
-                    editing = id;
-                    loadEntries();
-                }))), Ui.margins(c, Ui.wrap(), 0, 0, 6, 0));
-        List<String> names = new ArrayList<>(List.of("--- Pick to Edit ---"));
-        int selected = 0;
-        for (Model.Lorebook book : app.lorebooks) {
-            names.add(book.name());
-            if (book.id() == editing) selected = names.size() - 1;
-        }
-        Select select = new Select(c, names, selected);
-        select.setListener(i -> {
-            editing = i == 0 ? 0 : app.lorebooks.get(i - 1).id();
-            loadEntries();
-            refresh();
+        List<String> chosen = new ArrayList<>();
+        for (long id : app.activeBooks()) if (ids.contains(String.valueOf(id))) chosen.add(String.valueOf(id));
+        Chips books = new Chips(c, ids, names, chosen, "No World Info active. Click here to select.");
+        books.setListener(v -> {
+            JSONArray a = new JSONArray();
+            for (String id : v) a.put(Long.parseLong(id));
+            app.settings.put("world_info.active", a);
         });
-        pick.addView(select, Ui.weight(1));
-        f.add(pick, Ui.margins(c, Ui.fill(), 0, 8, 0, 2));
+        active.addView(books, Ui.fill());
 
-        Model.Lorebook book = null;
-        for (Model.Lorebook b : app.lorebooks) if (b.id() == editing) book = b;
-        if (book != null) {
-            Model.Lorebook current = book;
-            LinearLayout tools = Ui.row(c);
-            tools.addView(Ui.menuButton(c, Icon.PLUS, null, this::addEntry), Ui.margins(c, Ui.wrap(), 0, 2, 4, 2));
-            tools.addView(Ui.menuButton(c, Icon.PENCIL, null, () -> Popups.text(shell, "Rename lorebook",
-                    current.name(), 1, name -> app.saveLorebook(current.id(), name.trim(), null))),
-                    Ui.margins(c, Ui.wrap(), 0, 2, 4, 2));
-            tools.addView(Ui.menuButton(c, Icon.TRASH, null, () -> Popups.confirm(shell,
-                    "Delete the lorebook " + current.name() + " and its entries?", "Delete", () -> {
-                        app.setBookActive(current.id(), false);
-                        app.deleteLorebook(current.id());
-                        editing = 0;
-                        loadEntries();
-                    })), Ui.margins(c, Ui.wrap(), 0, 2, 4, 2));
-            EditText find = Ui.textPole(c, "Search...", 1);
-            find.setText(search);
-            find.addTextChangedListener(Ui.onText(text -> {
-                search = text;
-                showEntries();
-            }));
-            tools.addView(find, Ui.weight(1));
-            f.add(tools);
-        } else if (editing != 0) {
+        buildBookBar();
+        if (book() == null && editing != 0) {
             editing = 0;
-            entries.removeAllViews();
+            loaded = new ArrayList<>();
+            buildEntryBar();
+            showEntries();
         }
-        books.addView(f.view(), Ui.fill());
     }
 
-    private void loadEntries() {
+    private Model.Lorebook book() {
+        for (Model.Lorebook b : app.lorebooks) if (b.id() == editing) return b;
+        return null;
+    }
+
+    private void buildBookBar() {
+        var c = shell.c;
+        bookBar.removeAllViews();
+        LinearLayout bar = Ui.row(c);
+        bar.addView(Ui.menuButton(c, Icon.GLOBE, "Create", () -> Popups.text(shell,
+                "Create a new World Info\nEnter a name for the new file:", freeName("New World"), 1, name -> {
+                    if (name.isBlank()) return;
+                    app.saveLorebook(0, name.trim(), id -> edit(id));
+                })));
+        TextView or = Ui.small(c, "or");
+        bar.addView(or, Ui.margins(c, Ui.wrap(), 5, 0, 5, 0));
+        List<String> names = new ArrayList<>(List.of("--- Pick to Edit ---"));
+        int selected = 0;
+        for (Model.Lorebook b : app.lorebooks) {
+            names.add(b.name());
+            if (b.id() == editing) selected = names.size() - 1;
+        }
+        Select pick = new Select(c, names, selected);
+        pick.setListener(i -> edit(i == 0 ? 0 : app.lorebooks.get(i - 1).id()));
+        bar.addView(pick, Ui.weight(1));
+        Model.Lorebook book = book();
+        if (book != null) {
+            bar.addView(Ui.menuButton(c, Icon.PENCIL, null, () -> Popups.text(shell,
+                    "Rename World Info\nPlease enter a new name for the world.", book.name(), 1, name -> {
+                        if (!name.isBlank()) app.saveLorebook(book.id(), name.trim(), null);
+                    })), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+            bar.addView(Ui.menuButton(c, Icon.PASTE, null, () -> Popups.text(shell,
+                    "Create a new World Info?\nEnter a name for the new file:", freeName(book.name()), 1, name -> {
+                        if (!name.isBlank()) app.duplicateLorebook(book.id(), name.trim(), this::edit);
+                    })), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+            TextView delete = Ui.menuButton(c, Icon.TRASH_CAN, null, () -> Popups.confirm(shell,
+                    "Delete the World/Lorebook: \"" + book.name() + "\"? This action is irreversible!", "Delete", () -> {
+                        app.setBookActive(book.id(), false);
+                        app.deleteLorebook(book.id());
+                        edit(0);
+                    }));
+            delete.setBackground(Ui.box(c, St.CRIMSON70, 5));
+            bar.addView(delete, Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+        }
+        bookBar.addView(bar, Ui.fill());
+    }
+
+    /** SillyTavern's free name: "name (1)", "name (2)", ... */
+    private String freeName(String base) {
+        base = base.replaceAll("\\s*\\(\\d+\\)$", "");
+        for (int i = 1; ; i++) {
+            String name = base + " (" + i + ")";
+            boolean taken = false;
+            for (Model.Lorebook b : app.lorebooks) taken |= b.name().equals(name);
+            if (!taken) return name;
+        }
+    }
+
+    void edit(long id) {
+        editing = id;
+        search = "";
+        page = 0;
+        loaded = new ArrayList<>();
+        buildBookBar();
+        buildEntryBar();
+        showEntries();
+        reload();
+    }
+
+    private void buildEntryBar() {
+        var c = shell.c;
+        entryBar.removeAllViews();
+        if (book() == null) return;
+        LinearLayout tools = Ui.row(c);
+        char[] glyphs = {Icon.PLUS, Icon.EXPAND, Icon.COMPRESS, Icon.NOTES_MEDICAL, Icon.SORT_9_1, Icon.SYNC};
+        Runnable[] actions = {this::newEntry, () -> openAll(true), () -> openAll(false), this::backfillMemos,
+                this::applySorting, this::reload};
+        for (int i = 0; i < glyphs.length; i++) {
+            tools.addView(Ui.menuButton(c, glyphs[i], null, actions[i]),
+                    Ui.margins(c, Ui.weight(1), i == 0 ? 0 : 2, 0, i == glyphs.length - 1 ? 0 : 2, 0));
+        }
+        entryBar.addView(tools, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
+
+        LinearLayout filter = Ui.row(c);
+        EditText find = Ui.textPole(c, "Search...", 1);
+        find.setText(search);
+        find.setGravity(Gravity.CENTER_VERTICAL);
+        find.addTextChangedListener(Ui.onText(text -> {
+            search = text;
+            page = 0;
+            showEntries();
+        }));
+        filter.addView(find, Ui.margins(c, new LinearLayout.LayoutParams(0, -1, 1), 0, 0, 4, 0));
+        Select sort = new Select(c, SORTS, Math.max(0, SORTS.indexOf(app.settings.string("world_info.sort", "Priority"))));
+        sort.setListener(i -> {
+            app.settings.put("world_info.sort", SORTS.get(i));
+            showEntries();
+        });
+        filter.addView(sort, new LinearLayout.LayoutParams(Ui.dp(c, 140), -2));
+        entryBar.addView(filter, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
+    }
+
+    @Override
+    public void reload() {
         if (editing == 0) {
-            loaded = new ArrayList<>();
             showEntries();
             return;
         }
-        shell.app.entries(editing, list -> {
-            loaded = list;
-            showEntries();
+        long book = editing;
+        app.entries(book, entries -> {
+            if (book != editing) return;
+            setEntries(entries);
+            app.loadLorebooks();
         });
     }
 
-    private void addEntry() {
-        try {
-            shell.app.saveEntry(new JSONObject().put("book_id", editing), id -> {
-                loadEntries();
-                shell.app.loadLorebooks();
-            });
-        } catch (org.json.JSONException e) {
-            throw new IllegalStateException(e);
+    // --- Entries ---
+
+    void setEntries(List<JSONObject> entries) {
+        loaded = entries;
+        showEntries();
+    }
+
+    void openAll(boolean open) {
+        for (LoreEntry e : shown) e.setOpen(open);
+    }
+
+    private List<JSONObject> sorted() {
+        String q = search.toLowerCase(Locale.ROOT).trim();
+        List<JSONObject> out = new ArrayList<>();
+        for (JSONObject e : loaded) {
+            String haystack = String.join(" ", e.optString("comment"), e.optString("content"),
+                    String.valueOf(e.optJSONArray("keys")), String.valueOf(e.optJSONArray("secondary_keys")),
+                    e.optJSONObject("group") == null ? "" : e.optJSONObject("group").optString("names"),
+                    String.valueOf(e.optLong("id"))).toLowerCase(Locale.ROOT);
+            if (q.isEmpty() || haystack.contains(q)) out.add(e);
         }
+        String sort = app.settings.string("world_info.sort", "Priority");
+        Comparator<JSONObject> primary = switch (sort) {
+            case "Custom" -> Comparator.comparingLong(e -> e.optLong("display_index"));
+            case "Title A-Z", "Title Z-A" -> Comparator.comparing(e -> e.optString("comment"), String.CASE_INSENSITIVE_ORDER);
+            case "Tokens ↗", "Tokens ↘" -> Comparator.comparingInt(e -> e.optString("content").length());
+            case "Depth ↗", "Depth ↘" -> Comparator.comparingLong(e -> e.optLong("depth", 4));
+            case "Order ↗", "Order ↘" -> Comparator.comparingLong(e -> e.optLong("order", 100));
+            case "UID ↗", "UID ↘" -> Comparator.comparingLong(e -> e.optLong("id"));
+            case "Trigger% ↗", "Trigger% ↘" -> Comparator.comparingLong(e -> e.optLong("probability", 100));
+            default -> Comparator.comparingInt(e -> !e.optBoolean("enabled", true) ? 2 : e.optBoolean("constant") ? 0 : 1);
+        };
+        if (sort.endsWith("↘") || sort.equals("Title Z-A")) primary = primary.reversed();
+        out.sort(primary.thenComparing(Comparator.comparingLong((JSONObject e) -> e.optLong("order", 100)).reversed())
+                .thenComparingLong(e -> e.optLong("id")));
+        return out;
+    }
+
+    private int pageSize() {
+        return Integer.parseInt(app.settings.string("world_info.per_page", "25"));
     }
 
     private void showEntries() {
-        entries.removeAllViews();
-        String q = search.toLowerCase(Locale.ROOT);
-        for (JSONObject entry : loaded) {
-            String haystack = (entry.optString("comment") + " " + entry.optJSONArray("keys")).toLowerCase(Locale.ROOT);
-            if (q.isEmpty() || haystack.contains(q)) entries.addView(entry(entry), Ui.fill());
-        }
-        if (editing != 0 && loaded.isEmpty()) {
-            entries.addView(Ui.text(shell.c, "No entries yet: add one with the plus button.", St.FONT, St.EM));
-        }
-    }
-
-    /** One entry, folded under its title; every change is saved shortly after it's made. */
-    private View entry(JSONObject json) {
         var c = shell.c;
-        Settings entry = new Settings(json, null);
-        Runnable save = () -> shell.app.saveEntry(entry.copy(), null);
-        entry.setOnChange(() -> {
-            entries.removeCallbacks(save);
-            entries.postDelayed(save, SAVE_DELAY_MS);
-        });
-        Form outer = new Form(c, entry);
-        String title = entry.string("comment", "");
-        if (title.isEmpty()) title = String.join(", ", Model.strings(entry.array("keys")));
-        outer.drawer(title.isEmpty() ? "New entry" : title, false, false, f -> {
-            f.check("enabled", "Enabled", true);
-            f.h4("Title / Memo");
-            f.input("comment", "");
-            f.h4("Primary Keywords");
-            keys(f, entry, "keys");
-            f.h4("Optional Filter (any of)");
-            keys(f, entry, "secondary_keys");
-            f.h4("Content");
-            f.textarea("content", "What the AI should know when a keyword comes up.", 4);
-            f.check("constant", "Constant (always inserted)", false);
-            LinearLayout place = Ui.row(c);
-            place.addView(Ui.body(c, "Position"), Ui.margins(c, Ui.wrap(), 0, 0, 6, 0));
-            Select position = new Select(c, POSITION_LABELS,
-                    Math.max(0, POSITIONS.indexOf(entry.string("position", "before_char"))));
-            position.setListener(i -> entry.put("position", POSITIONS.get(i)));
-            place.addView(position, Ui.weight(1));
-            place.addView(Ui.body(c, "Depth"), Ui.margins(c, Ui.wrap(), 8, 0, 6, 0));
-            place.addView(number(entry, "depth", 4), new LinearLayout.LayoutParams(Ui.dp(c, 54), -2));
-            place.addView(Ui.body(c, "Order"), Ui.margins(c, Ui.wrap(), 8, 0, 6, 0));
-            place.addView(number(entry, "order", 100), new LinearLayout.LayoutParams(Ui.dp(c, 60), -2));
-            f.add(place, Ui.margins(c, Ui.fill(), 0, 4, 0, 4));
-            TextView delete = Ui.menuButton(c, Icon.TRASH, "Delete entry", () -> Popups.confirm(shell,
-                    "Delete this entry?", "Delete", () -> shell.app.deleteEntry((long) entry.number("id", 0), () -> {
-                        loadEntries();
-                        shell.app.loadLorebooks();
-                    })));
-            f.buttons(delete);
-        });
-        View v = outer.view();
-        v.setBackground(Ui.box(c, St.BLACK30, 8));
-        v.setPadding(Ui.dp(c, 4), 0, Ui.dp(c, 4), Ui.dp(c, 2));
-        v.setLayoutParams(Ui.margins(c, Ui.fill(), 0, 3, 0, 3));
-        return v;
+        list.removeAllViews();
+        pager.removeAllViews();
+        shown.clear();
+        if (editing == 0) return;
+        List<JSONObject> all = sorted();
+        int size = pageSize();
+        int pages = Math.max(1, (all.size() + size - 1) / size);
+        page = Math.max(0, Math.min(page, pages - 1));
+        List<JSONObject> slice = all.subList(page * size, Math.min(all.size(), (page + 1) * size));
+        boolean custom = app.settings.string("world_info.sort", "Priority").equals("Custom");
+        for (JSONObject json : slice) {
+            LoreEntry e = new LoreEntry(shell, json, this);
+            e.grip.setVisibility(custom ? View.VISIBLE : View.GONE);
+            if (custom) Drag.reorder(e.grip, e.view, list, () -> saveCustomOrder(all, slice));
+            shown.add(e);
+            list.addView(e.view, Ui.fill());
+        }
+        if (loaded.isEmpty()) list.addView(Ui.text(c, "No entries yet.", St.FONT, St.EM));
+        if (!all.isEmpty()) buildPager(all.size(), pages);
     }
 
-    /** A comma-separated list of keywords, kept as a JSON array. */
-    private static void keys(Form f, Settings entry, String key) {
-        EditText e = Ui.textPole(f.c, "Comma separated", 1);
-        e.setText(String.join(", ", Model.strings(entry.array(key))));
-        e.addTextChangedListener(Ui.onText(text -> {
-            JSONArray list = new JSONArray();
-            for (String k : text.split(",")) if (!k.isBlank()) list.put(k.trim());
-            entry.put(key, list);
+    /** "‹ 1-25 of 120 ›" and the page size, as SillyTavern's pagination. */
+    private void buildPager(int total, int pages) {
+        var c = shell.c;
+        LinearLayout r = Ui.row(c);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        int size = pageSize();
+        TextView prev = Ui.menuButton(c, Icon.CHEVRON_LEFT, null, () -> {
+            page--;
+            showEntries();
+        });
+        prev.setEnabled(page > 0);
+        prev.setAlpha(page > 0 ? 1f : 0.4f);
+        r.addView(prev, Ui.margins(c, Ui.wrap(), 0, 0, 5, 0));
+        TextView where = Ui.small(c, (page * size + 1) + "-" + Math.min(total, (page + 1) * size) + " of " + total);
+        where.setGravity(Gravity.CENTER);
+        r.addView(where, Ui.weight(1));
+        TextView next = Ui.menuButton(c, Icon.CHEVRON_RIGHT, null, () -> {
+            page++;
+            showEntries();
+        });
+        next.setEnabled(page < pages - 1);
+        next.setAlpha(page < pages - 1 ? 1f : 0.4f);
+        r.addView(next, Ui.margins(c, Ui.wrap(), 5, 0, 5, 0));
+        Select per = new Select(c, PAGE_SIZES.stream().map(s -> s + " / page").toList(),
+                Math.max(0, PAGE_SIZES.indexOf(String.valueOf(size))));
+        per.setListener(i -> {
+            app.settings.put("world_info.per_page", PAGE_SIZES.get(i));
+            page = 0;
+            showEntries();
+        });
+        r.addView(per, new LinearLayout.LayoutParams(Ui.dp(c, 110), -2));
+        pager.addView(r, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
+    }
+
+    /** After a drag in "Custom": the whole list numbered again, this page in its new order. */
+    private void saveCustomOrder(List<JSONObject> all, List<JSONObject> slice) {
+        List<Long> pageOrder = new ArrayList<>();
+        for (int i = 0; i < list.getChildCount(); i++) {
+            for (LoreEntry e : shown) if (e.view == list.getChildAt(i)) pageOrder.add(e.id());
+        }
+        int start = all.indexOf(slice.isEmpty() ? null : slice.get(0));
+        List<JSONObject> order = new ArrayList<>(all);
+        for (int i = 0; i < pageOrder.size(); i++) {
+            for (JSONObject e : all) if (e.optLong("id") == pageOrder.get(i)) order.set(start + i, e);
+        }
+        for (int i = 0; i < order.size(); i++) {
+            JSONObject e = order.get(i);
+            if (e.optLong("display_index") == i) continue;
+            put(e, "display_index", i);
+            app.saveEntry(e, null);
+        }
+    }
+
+    private void newEntry() {
+        long next = 0;
+        for (JSONObject e : loaded) next = Math.max(next, e.optLong("display_index") + 1);
+        JSONObject e = new JSONObject();
+        put(e, "book_id", editing);
+        put(e, "display_index", next);
+        app.saveEntry(e, id -> app.entries(editing, entries -> {
+            loaded = entries;
+            search = "";
+            List<JSONObject> all = sorted();
+            for (int i = 0; i < all.size(); i++) if (all.get(i).optLong("id") == id) page = i / pageSize();
+            buildEntryBar();
+            showEntries();
+            for (LoreEntry shownEntry : shown) if (shownEntry.id() == id) shownEntry.setOpen(true);
+            app.loadLorebooks();
         }));
-        f.add(e, Ui.poleMargins(f.c));
     }
 
-    private EditText number(Settings entry, String key, int def) {
-        EditText e = Ui.textPole(shell.c, "", 1);
-        e.setInputType(InputType.TYPE_CLASS_NUMBER);
-        e.setText(String.valueOf((long) entry.number(key, def)));
-        e.addTextChangedListener(Ui.onText(text -> {
+    /** "Fill empty Memo/Titles with Keywords". */
+    private void backfillMemos() {
+        int n = 0;
+        for (JSONObject e : loaded) {
+            List<String> keys = Model.strings(e.optJSONArray("keys"));
+            if (!e.optString("comment").isEmpty() || keys.isEmpty()) continue;
+            String memo = String.join(", ", keys);
+            put(e, "comment", memo.length() > MAX_MEMO ? memo.substring(0, MAX_MEMO) : memo);
+            app.saveEntry(e, null);
+            n++;
+        }
+        if (n > 0) {
+            shell.info("Backfilled " + n + " titles");
+            showEntries();
+        }
+    }
+
+    /** "Apply current sorting as Order": the shown order becomes the entries' Order values. */
+    private void applySorting() {
+        var c = shell.c;
+        LinearLayout body = Ui.column(c);
+        body.addView(Ui.body(c, "Assigns Order values to all entries based on their current sort position. "
+                + "Entries are ordered descending by default — the first entry in the list gets the highest value "
+                + "and will be inserted first into the prompt."));
+        body.addView(Ui.small(c, "(" + loaded.size() + " entries total)"), Ui.margins(c, Ui.fill(), 0, 4, 0, 6));
+        body.addView(Ui.small(c, "Starting value"));
+        EditText start = Ui.textPole(c, "", 1);
+        start.setInputType(InputType.TYPE_CLASS_NUMBER);
+        start.setText("100");
+        body.addView(start, Ui.poleMargins(c));
+        body.addView(Ui.small(c, "Step"));
+        EditText step = Ui.textPole(c, "", 1);
+        step.setInputType(InputType.TYPE_CLASS_NUMBER);
+        step.setText("1");
+        body.addView(step, Ui.poleMargins(c));
+        LinearLayout asc = Ui.row(c);
+        Check ascending = new Check(c, false);
+        asc.addView(ascending, Ui.margins(c, Ui.wrap(), 0, 0, 8, 0));
+        asc.addView(Ui.body(c, "Ascending order"));
+        Ui.clickable(asc, () -> ascending.setChecked(!ascending.isChecked(), true));
+        body.addView(asc, Ui.margins(c, Ui.fill(), 0, 4, 0, 6));
+        LinearLayout buttons = Ui.row(c);
+        buttons.setGravity(Gravity.CENTER);
+        buttons.addView(Ui.menuButton(c, (char) 0, "Apply", () -> {
+            int from;
+            int by;
             try {
-                entry.put(key, Long.parseLong(text.trim()));
-            } catch (NumberFormatException ignored) {
-                // Half-typed; the last valid number stays.
+                from = Integer.parseInt(start.getText().toString().trim());
+                by = Integer.parseInt(step.getText().toString().trim());
+            } catch (NumberFormatException e) {
+                shell.error("Invalid starting value or step.");
+                return;
             }
-        }));
-        return e;
+            if (from < 0 || by < 1) {
+                shell.error(from < 0 ? "Invalid starting value: " + from : "Invalid step value: " + by);
+                return;
+            }
+            shell.root.dismiss();
+            String saved = search;
+            search = "";
+            List<JSONObject> all = sorted();
+            search = saved;
+            int updated = 0;
+            for (int i = 0; i < all.size(); i++) {
+                long order = ascending.isChecked() ? from + (long) i * by : Math.max(from - (long) i * by, 0);
+                JSONObject e = all.get(i);
+                if (e.optLong("order", 100) == order) continue;
+                put(e, "order", order);
+                app.saveEntry(e, null);
+                updated++;
+            }
+            shell.info(updated > 0 ? "Updated " + updated + " Order values" : "All values up to date");
+            showEntries();
+        }), Ui.buttonMargins(c));
+        buttons.addView(Ui.menuButton(c, (char) 0, "Cancel", shell.root::dismiss), Ui.buttonMargins(c));
+        body.addView(buttons, Ui.fill());
+        shell.root.show(Popups.frame(shell, "Apply Current Sorting", body), true);
+    }
+
+    @Override
+    public void duplicate(JSONObject entry) {
+        put(entry, "id", 0);
+        app.saveEntry(entry, id -> reload());
+    }
+
+    /** "Move/Copy Entry to Another Lorebook". */
+    @Override
+    public void moveOrCopy(Settings entry) {
+        var c = shell.c;
+        List<Model.Lorebook> targets = new ArrayList<>();
+        for (Model.Lorebook b : app.lorebooks) if (b.id() != editing) targets.add(b);
+        if (targets.isEmpty()) {
+            shell.warning("There are no other lorebooks to move to.");
+            return;
+        }
+        LinearLayout body = Ui.column(c);
+        String title = entry.string("comment", "");
+        body.addView(Ui.body(c, "Move/Copy '" + title + "' to:"));
+        List<String> names = new ArrayList<>(List.of("-- Select Target Lorebook --"));
+        for (Model.Lorebook b : targets) names.add(b.name());
+        Select target = new Select(c, names, 0);
+        body.addView(target, Ui.margins(c, Ui.fill(), 0, 8, 0, 8));
+        LinearLayout buttons = Ui.row(c);
+        buttons.setGravity(Gravity.CENTER);
+        for (boolean move : new boolean[] {true, false}) {
+            buttons.addView(Ui.menuButton(c, (char) 0, move ? "Move" : "Copy", () -> {
+                if (target.selected() == 0) {
+                    shell.warning("Please select a target lorebook.");
+                    return;
+                }
+                shell.root.dismiss();
+                JSONObject e = entry.copy();
+                put(e, "book_id", targets.get(target.selected() - 1).id());
+                if (!move) put(e, "id", 0);
+                app.saveEntry(e, id -> {
+                    reload();
+                    app.loadLorebooks();
+                });
+            }), Ui.buttonMargins(c));
+        }
+        buttons.addView(Ui.menuButton(c, (char) 0, "Cancel", shell.root::dismiss), Ui.buttonMargins(c));
+        body.addView(buttons, Ui.fill());
+        shell.root.show(Popups.frame(shell, "Move/Copy Entry", body), true);
+    }
+
+    private static void put(JSONObject o, String key, Object value) {
+        try {
+            o.put(key, value);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

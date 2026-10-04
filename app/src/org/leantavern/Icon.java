@@ -71,4 +71,24 @@ final class Icon {
     static final char CHECK_DOUBLE = '\uf560';
     static final char EDIT = '\uf044';
     static final char ANGLES_RIGHT = '\uf101';
+    static final char THUMBTACK = '\uf08d';
+    static final char COMMENT = '\uf075';
+    static final char COMMENT_DOTS = '\uf4ad';
+    static final char CHEVRON_DOWN = '\uf078';
+    static final char EXPAND = '\uf065';
+    static final char COMPRESS = '\uf066';
+    static final char NOTES_MEDICAL = '\uf481';
+    static final char SORT_9_1 = '\uf886';
+    static final char PASTE = '\uf0ea';
+    static final char RIGHT_LEFT = '\uf362';
+    static final char TOGGLE_ON = '\uf205';
+    static final char TOGGLE_OFF = '\uf204';
+    static final char MAXIMIZE = '\uf31e';
+    static final char TRASH_CAN = '\uf2ed';
+    static final char KEYBOARD = '\uf11c';
+    static final char SPARKLES = '\ue2ca';
+    static final char COPY = '\uf0c5';
+    static final char ELLIPSIS = '\uf141';
+    static final char CHEVRON_UP = '\uf077';
+    static final char SHIELD_HALVED = '\uf3ed';
 }

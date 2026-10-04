@@ -74,6 +74,12 @@ final class Markup {
     }
 
     /** One Font Awesome glyph, for mixing icons into a label. */
+    static CharSequence bold(String text) {
+        android.text.SpannableString s = new android.text.SpannableString(text);
+        s.setSpan(new TypefaceSpan(St.font(true, false)), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return s;
+    }
+
     static CharSequence icon(char glyph) {
         SpannableStringBuilder s = new SpannableStringBuilder(String.valueOf(glyph));
         s.setSpan(new TypefaceSpan(St.icons()), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);

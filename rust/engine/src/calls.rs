@@ -77,6 +77,15 @@ fn characters(store: &Store, method: &str, args: &Value) -> Result<Value> {
             }
         }
         "chats.create" => json!(new_chat(store, id(args)?)?),
+        "chats.recent" => {
+            let a: Recent = arg(args)?;
+            json!(store.recent_chats(a.max, &a.pinned)?)
+        }
+        "chats.rename" => {
+            let a: Named = arg(args)?;
+            store.rename_chat(a.id, &a.name)?;
+            Value::Null
+        }
         "chats.delete" => {
             store.delete_chat(id(args)?)?;
             Value::Null
@@ -103,6 +112,10 @@ fn messages(store: &Store, method: &str, args: &Value) -> Result<Value> {
         "messages.delete" => {
             store.delete_message(id(args)?)?;
             return Ok(Value::Null);
+        }
+        "messages.move" => {
+            let a: Move = arg(args)?;
+            return Ok(json!(store.move_message(a.id, a.up)?));
         }
         "messages.send" => {
             let a: Send = arg(args)?;
@@ -163,6 +176,10 @@ fn lore(store: &Store, method: &str, args: &Value) -> Result<Value> {
         "lorebooks.save" => {
             let a: Named = arg(args)?;
             json!(store.save_lorebook(a.id, &a.name)?)
+        }
+        "lorebooks.duplicate" => {
+            let a: Named = arg(args)?;
+            json!(store.duplicate_lorebook(a.id, &a.name)?)
         }
         "lorebooks.delete" => {
             store.delete_lorebook(id(args)?)?;
@@ -304,7 +321,20 @@ struct LockPersona {
 }
 
 #[derive(Deserialize)]
+struct Move {
+    id: i64,
+    up: bool,
+}
+
+#[derive(Deserialize)]
 struct SwipeTo {
     id: i64,
     swipe_id: usize,
+}
+
+#[derive(Deserialize)]
+struct Recent {
+    max: usize,
+    #[serde(default)]
+    pinned: Vec<i64>,
 }

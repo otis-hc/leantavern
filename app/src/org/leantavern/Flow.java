@@ -8,7 +8,7 @@ import android.view.ViewGroup;
  * Children left to right, wrapping onto new lines ({@code flex-wrap: wrap}), with a gap between;
  * each line pushed to the right with {@code end} ({@code justify-content: flex-end}).
  */
-final class Flow extends ViewGroup {
+class Flow extends ViewGroup {
     private final int gap;
     private final boolean end;
 

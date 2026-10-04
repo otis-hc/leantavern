@@ -78,6 +78,8 @@ pub(crate) struct Chat {
     /// 1 for the character's first chat, 2 for the next, ...
     pub(crate) number: i64,
     pub(crate) messages: i64,
+    /// Bytes of its messages.
+    pub(crate) size: i64,
     pub(crate) last: String,
 }
 
@@ -162,10 +164,86 @@ pub(crate) enum Position {
     #[default]
     BeforeChar,
     AfterChar,
-    /// Into the chat history, `depth` messages from the end.
+    BeforeExamples,
+    AfterExamples,
+    /// Around the Author's Note, which sits `SillyTavern`'s default 4 messages deep.
+    BeforeAuthorsNote,
+    AfterAuthorsNote,
+    /// Into the chat history, `depth` messages from the end, as `role`.
     AtDepth,
+    /// Only where a prompt says `{{outlet::name}}`.
+    Outlet,
 }
 
+/// How the optional filter keys combine with the primary match.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Logic {
+    #[default]
+    AndAny,
+    AndAll,
+    NotAll,
+    NotAny,
+}
+
+/// Which characters (by name) or tags an entry is limited to, or kept from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct CharacterFilter {
+    pub(crate) names: Vec<String>,
+    pub(crate) tags: Vec<String>,
+    pub(crate) is_exclude: bool,
+}
+
+/// Inclusion groups: of the entries sharing a group name, one activates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Group {
+    /// Group names, comma separated.
+    pub(crate) names: String,
+    /// "Prioritize": wins its group (the highest `order` among prioritized ones).
+    pub(crate) prioritize: bool,
+    /// Relative chance to win its group.
+    pub(crate) weight: u32,
+    /// Only the entries matching the most keys compete.
+    pub(crate) scoring: Option<bool>,
+}
+
+impl Default for Group {
+    fn default() -> Self {
+        Self {
+            names: String::new(),
+            prioritize: false,
+            weight: 100,
+            scoring: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Recursion {
+    /// "Non-recursable": not activated by other entries' content.
+    pub(crate) exclude: bool,
+    /// Its content doesn't activate other entries.
+    pub(crate) prevent: bool,
+    /// Only activated by recursion, at this level or later; 0: off.
+    pub(crate) delay_until: u32,
+}
+
+/// Text outside the chat an entry's keys are also looked for in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Source {
+    PersonaDescription,
+    CharacterDescription,
+    CharacterPersonality,
+    CharacterDepthPrompt,
+    Scenario,
+    CreatorNotes,
+}
+
+/// A `SillyTavern` World Info entry. `None` overrides fall back to the global setting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct LoreEntry {
@@ -174,8 +252,9 @@ pub(crate) struct LoreEntry {
     /// The entry's title ("memo" in `SillyTavern`'s editor).
     pub(crate) comment: String,
     pub(crate) keys: Vec<String>,
-    /// When non-empty, at least one of these must match too ("selective").
+    /// The optional filter, combined by `logic`; ignored when empty.
     pub(crate) secondary_keys: Vec<String>,
+    pub(crate) logic: Logic,
     pub(crate) content: String,
     /// Always inserted, keys or not.
     pub(crate) constant: bool,
@@ -184,6 +263,27 @@ pub(crate) struct LoreEntry {
     pub(crate) order: i64,
     pub(crate) position: Position,
     pub(crate) depth: usize,
+    pub(crate) role: Role,
+    pub(crate) outlet_name: String,
+    /// Chance to be inserted once triggered, in percent.
+    pub(crate) probability: u8,
+    pub(crate) scan_depth: Option<usize>,
+    pub(crate) case_sensitive: Option<bool>,
+    pub(crate) match_whole_words: Option<bool>,
+    pub(crate) group: Group,
+    /// Messages it stays active / can't activate again / can't activate before; 0: off.
+    pub(crate) sticky: u32,
+    pub(crate) cooldown: u32,
+    pub(crate) delay: u32,
+    pub(crate) recursion: Recursion,
+    pub(crate) ignore_budget: bool,
+    /// Scanned along with the chat ("Additional Matching Sources").
+    pub(crate) match_sources: Vec<Source>,
+    pub(crate) character_filter: CharacterFilter,
+    /// Generation types it activates on ("normal", "continue", "swipe"); empty: all.
+    pub(crate) triggers: Vec<String>,
+    /// Position in the editor's "Custom" sort.
+    pub(crate) display_index: i64,
 }
 
 impl Default for LoreEntry {
@@ -194,12 +294,29 @@ impl Default for LoreEntry {
             comment: String::new(),
             keys: Vec::new(),
             secondary_keys: Vec::new(),
+            logic: Logic::AndAny,
             content: String::new(),
             constant: false,
             enabled: true,
             order: 100,
             position: Position::BeforeChar,
             depth: 4,
+            role: Role::System,
+            outlet_name: String::new(),
+            probability: 100,
+            scan_depth: None,
+            case_sensitive: None,
+            match_whole_words: None,
+            group: Group::default(),
+            sticky: 0,
+            cooldown: 0,
+            delay: 0,
+            recursion: Recursion::default(),
+            ignore_budget: false,
+            match_sources: Vec::new(),
+            character_filter: CharacterFilter::default(),
+            triggers: Vec::new(),
+            display_index: 0,
         }
     }
 }

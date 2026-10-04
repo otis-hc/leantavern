@@ -4,7 +4,8 @@
 //! insertions (lore, persona, Character's Note) inside it.
 
 use crate::api::{ChatMessage, Role};
-use crate::model::{Character, LoreEntry, Message, Persona, PersonaPosition, Position};
+use crate::model::{Character, Message, Persona, PersonaPosition};
+use crate::world::Activated;
 
 pub(crate) const DEFAULT_MAIN_PROMPT: &str =
     "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}.";
@@ -34,7 +35,7 @@ pub(crate) struct Input<'a> {
     pub(crate) persona: &'a Persona,
     /// Oldest first.
     pub(crate) history: &'a [Message],
-    pub(crate) lore: &'a [LoreEntry],
+    pub(crate) lore: &'a Activated,
     /// The enabled prompts' identifiers, in order.
     pub(crate) order: &'a [String],
     /// The prompts with text of their own (`main`, `nsfw`, `jailbreak`, custom ones).
@@ -50,7 +51,6 @@ pub(crate) struct Input<'a> {
     pub(crate) continue_postfix: &'a str,
     pub(crate) context_tokens: usize,
     pub(crate) reply_tokens: usize,
-    pub(crate) world: WorldSettings,
 }
 
 /// "Character Names Behavior": when message contents start with the speaker's name.
@@ -82,15 +82,6 @@ pub(crate) struct Formats {
     pub(crate) continue_nudge: String,
 }
 
-pub(crate) struct WorldSettings {
-    /// How many of the latest messages are scanned for keys.
-    pub(crate) depth: usize,
-    /// Share of the context lore may take, in percent.
-    pub(crate) budget_percent: usize,
-    pub(crate) case_sensitive: bool,
-    pub(crate) whole_words: bool,
-}
-
 /// Tokens in `text` by `o200k_base`, counted on the device. Special-token markers in the text count
 /// as plain text.
 pub(crate) fn count_tokens(text: &str) -> usize {
@@ -100,15 +91,19 @@ pub(crate) fn count_tokens(text: &str) -> usize {
 }
 
 pub(crate) fn build(input: &Input<'_>) -> Vec<ChatMessage> {
-    let fill = |text: &str| macros(text, &input.character.name, &input.persona.name);
-    let active = activate(input);
+    let fill = |text: &str| {
+        outlets(
+            &macros(text, &input.character.name, &input.persona.name),
+            &input.lore.outlets,
+        )
+    };
     let mut before = Vec::new();
     let mut after = Vec::new();
     let mut with_history = false;
     for id in input.order {
         if id == CHAT_HISTORY {
             with_history = true;
-        } else if let Some((role, text)) = piece(input, &active, id) {
+        } else if let Some((role, text)) = piece(input, id) {
             let m = ChatMessage {
                 role,
                 content: fill(&text),
@@ -130,7 +125,7 @@ pub(crate) fn build(input: &Input<'_>) -> Vec<ChatMessage> {
     let mut nudge = Vec::new();
     if with_history {
         start.extend(filled(Role::System, &input.formats.new_chat, &fill));
-        at_depth = depth_insertions(input, &active, &fill);
+        at_depth = depth_insertions(input, &fill);
         if input.continue_last && !input.continue_prefill {
             nudge.extend(nonempty(Role::System, &input.formats.continue_nudge));
         }
@@ -172,18 +167,11 @@ pub(crate) fn build(input: &Input<'_>) -> Vec<ChatMessage> {
 }
 
 /// One prompt of the order, unfilled; `None` when it has nothing to say.
-fn piece(input: &Input<'_>, active: &[&LoreEntry], id: &str) -> Option<(Role, String)> {
+fn piece(input: &Input<'_>, id: &str) -> Option<(Role, String)> {
     let ch = input.character;
     let f = &input.formats;
-    let lore = |position: Position| -> Option<(Role, String)> {
-        let parts: Vec<&str> = active
-            .iter()
-            .filter(|e| e.position == position)
-            .map(|e| e.content.as_str())
-            .collect();
-        let joined = parts.join("\n");
-        nonempty_text(&joined).map(|_| (Role::System, f.world_info.replace("{0}", &joined)))
-    };
+    let lore =
+        |text: &str| nonempty_text(text).map(|t| (Role::System, f.world_info.replace("{0}", t)));
     let format = |template: &str, name: &str, value: &str| {
         nonempty_text(value).map(|v| (Role::System, template.replace(name, v)))
     };
@@ -198,8 +186,8 @@ fn piece(input: &Input<'_>, active: &[&LoreEntry], id: &str) -> Option<(Role, St
         nonempty_text(&content).map(|c| (t.role, c.to_owned()))
     };
     match id {
-        "worldInfoBefore" => lore(Position::BeforeChar),
-        "worldInfoAfter" => lore(Position::AfterChar),
+        "worldInfoBefore" => lore(&input.lore.before),
+        "worldInfoAfter" => lore(&input.lore.after),
         "charDescription" => nonempty_text(&ch.description).map(|d| (Role::System, d.to_owned())),
         "charPersonality" => format(&f.personality, "{{personality}}", &ch.personality),
         "scenario" => format(&f.scenario, "{{scenario}}", &ch.scenario),
@@ -207,8 +195,18 @@ fn piece(input: &Input<'_>, active: &[&LoreEntry], id: &str) -> Option<(Role, St
             .then(|| nonempty_text(&input.persona.description))
             .flatten()
             .map(|d| (Role::System, d.to_owned())),
-        "dialogueExamples" => nonempty_text(&ch.mes_example)
-            .map(|e| (Role::System, e.replace("<START>", &f.new_example_chat))),
+        "dialogueExamples" => {
+            let blocks: Vec<String> = input
+                .lore
+                .examples_before
+                .iter()
+                .chain([&ch.mes_example])
+                .chain(&input.lore.examples_after)
+                .flat_map(|e| example_blocks(e))
+                .collect();
+            nonempty_text(&blocks.concat())
+                .map(|e| (Role::System, e.replace("<START>", &f.new_example_chat)))
+        }
         "main" => overridden("main", &ch.system_prompt),
         "jailbreak" => overridden("jailbreak", &ch.post_history_instructions),
         other => {
@@ -220,15 +218,15 @@ fn piece(input: &Input<'_>, active: &[&LoreEntry], id: &str) -> Option<(Role, St
 /// What goes into the chat history: lore at depth, the persona at depth and the Character's Note.
 fn depth_insertions(
     input: &Input<'_>,
-    active: &[&LoreEntry],
     fill: &impl Fn(&str) -> String,
 ) -> Vec<(usize, ChatMessage)> {
     let p = input.persona;
     let note = &input.character.depth_prompt;
-    let mut out: Vec<(usize, ChatMessage)> = active
+    let mut out: Vec<(usize, ChatMessage)> = input
+        .lore
+        .depth
         .iter()
-        .filter(|e| e.position == Position::AtDepth)
-        .map(|e| (e.depth, system_message(fill(&e.content))))
+        .filter_map(|(depth, role, text)| filled(*role, text, fill).map(|m| (*depth, m)))
         .collect();
     if p.position == PersonaPosition::AtDepth {
         out.extend(filled(p.role, &p.description, fill).map(|m| (p.depth, m)));
@@ -305,77 +303,41 @@ fn history(
     history
 }
 
-const fn system_message(content: String) -> ChatMessage {
-    ChatMessage {
-        role: Role::System,
-        content,
+/// Example dialogue split into `<START>` blocks, as `SillyTavern` reads it.
+fn example_blocks(text: &str) -> Vec<String> {
+    let text = text.trim();
+    if text.is_empty() || text == "<START>" {
+        return Vec::new();
     }
-}
-
-/// The entries the latest messages trigger (plus constant ones), highest `order` first within
-/// the budget, returned in ascending `order` for insertion.
-fn activate<'a>(input: &Input<'a>) -> Vec<&'a LoreEntry> {
-    let w = &input.world;
-    let scanned: Vec<&str> = input
-        .history
-        .iter()
-        .rev()
-        .take(w.depth)
-        .map(Message::text)
-        .collect();
-    let mut text = scanned.join("\n");
-    if !w.case_sensitive {
-        text = text.to_lowercase();
-    }
-    let matches = |key: &String| {
-        let key = key.trim();
-        if key.is_empty() {
-            return false;
-        }
-        let key = if w.case_sensitive {
-            key.to_owned()
-        } else {
-            key.to_lowercase()
-        };
-        if w.whole_words {
-            contains_word(&text, &key)
-        } else {
-            text.contains(&key)
-        }
+    let text = if text.starts_with("<START>") {
+        text.to_owned()
+    } else {
+        format!("<START>\n{text}")
     };
-    let mut active: Vec<&LoreEntry> = input
-        .lore
-        .iter()
-        .filter(|e| e.enabled && !e.content.trim().is_empty())
-        .filter(|e| {
-            e.constant
-                || (e.keys.iter().any(matches)
-                    && (e.secondary_keys.is_empty() || e.secondary_keys.iter().any(matches)))
-        })
-        .collect();
-
-    active.sort_by_key(|e| std::cmp::Reverse(e.order));
-    let mut budget = input.context_tokens.saturating_mul(w.budget_percent) / 100;
-    active.retain(|e| {
-        let left = budget.checked_sub(count_tokens(&e.content));
-        if let Some(left) = left {
-            budget = left;
-        }
-        left.is_some()
-    });
-    active.reverse();
-    active
+    text.split("<START>")
+        .skip(1)
+        .map(|block| format!("<START>\n{}\n", block.trim()))
+        .collect()
 }
 
-fn contains_word(text: &str, word: &str) -> bool {
-    text.match_indices(word).any(|(at, _)| {
-        let Some((head, tail)) = text.split_at_checked(at) else {
-            return false;
+/// `{{outlet::name}}`: the World Info entries sent to that outlet, or nothing.
+fn outlets(text: &str, outlets: &[(String, String)]) -> String {
+    const OPEN: &str = "{{outlet::";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.to_ascii_lowercase().find(OPEN) {
+        let (head, tail) = rest.split_at(at);
+        let Some((name, after)) = tail.get(OPEN.len()..).and_then(|t| t.split_once("}}")) else {
+            break;
         };
-        let rest = tail.strip_prefix(word).unwrap_or(tail);
-        !head.chars().next_back().is_some_and(char::is_alphanumeric)
-            && !rest.chars().next().is_some_and(char::is_alphanumeric)
-    })
+        out.push_str(head);
+        if let Some((_, value)) = outlets.iter().find(|(n, _)| n == name.trim()) {
+            out.push_str(value);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `{{char}}`, `{{user}}` (any case) and the old `<BOT>` / `<USER>`; other macros stay as written.
@@ -429,33 +391,20 @@ mod tests {
     }
 
     #[test]
-    fn lore_triggers_by_key_and_history_fits_the_budget() {
+    fn lore_goes_in_place_and_history_fits_the_budget() {
         let mut rng = rand::rng();
-        let (key, other) = (word(&mut rng), word(&mut rng));
+        let key = word(&mut rng);
         let character = Character {
             name: word(&mut rng),
             description: "{{char}} meets {{User}}.".into(),
             ..Default::default()
         };
-        let lore = [
-            LoreEntry {
-                keys: vec![key.to_uppercase()],
-                content: "keyed".into(),
-                ..Default::default()
-            },
-            LoreEntry {
-                keys: vec![other],
-                content: "silent".into(),
-                ..Default::default()
-            },
-            LoreEntry {
-                constant: true,
-                content: "deep".into(),
-                position: Position::AtDepth,
-                depth: 1,
-                ..Default::default()
-            },
-        ];
+        let lore = Activated {
+            before: format!("{{{{outlet::{key}}}}} keyed"),
+            depth: vec![(1, Role::System, "deep".into())],
+            outlets: vec![(key.clone(), "via outlet".into())],
+            ..Default::default()
+        };
         let filler: String = (0..400).map(|_| 'x').collect();
         let mut history: Vec<Message> = (0..50).map(|_| say(filler.clone())).collect();
         history.push(say(format!("about {key} today")));
@@ -490,18 +439,12 @@ mod tests {
             continue_postfix: "",
             context_tokens: 1000,
             reply_tokens: 200,
-            world: WorldSettings {
-                depth: 2,
-                budget_percent: 25,
-                case_sensitive: false,
-                whole_words: true,
-            },
         };
         let out = build(&input);
 
         let system = &out.first().unwrap().content;
         assert!(system.contains(&format!("{} meets Ann.", character.name)));
-        assert!(system.contains("keyed") && !system.contains("silent"));
+        assert!(system.contains("via outlet keyed"));
         let total: usize = out.iter().map(|m| count_tokens(&m.content)).sum();
         assert!(total <= 800, "{total}");
         assert!(out.len() < 52);

@@ -4,9 +4,9 @@
 use crate::api::{self, ChatMessage, Delta, Sampling};
 use crate::config::{self, Config};
 use crate::error::{Error, Result};
-use crate::model::Message;
+use crate::model::{Character, LoreEntry, Message, Persona, Source};
 use crate::store::Store;
-use crate::{Engine, lock, prompt};
+use crate::{Engine, lock, prompt, world};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -45,6 +45,8 @@ pub(crate) struct Job {
     reasoning: Zeroizing<String>,
     finished: bool,
     error: Option<String>,
+    /// Shown to the user once, without stopping anything.
+    warning: Option<String>,
     message: Option<Message>,
     task: Option<tokio::task::AbortHandle>,
 }
@@ -105,7 +107,7 @@ impl Engine {
     /// The reply so far. Once it reports finishing, the job is gone.
     pub(crate) fn poll(&self) -> Value {
         let mut slot = lock(&self.job);
-        let Some(job) = slot.as_ref() else {
+        let Some(job) = slot.as_mut() else {
             return json!({ "running": false });
         };
         let out = json!({
@@ -114,6 +116,7 @@ impl Engine {
             "text": job.text.as_str(),
             "reasoning": job.reasoning.as_str(),
             "error": job.error,
+            "warning": job.warning.take(),
             "message": job.message,
         });
         if job.finished {
@@ -158,16 +161,10 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
     if a.mode == Mode::Swipe {
         history.pop();
     }
-    let mut books = s.ids("world_info.active");
-    for book in [character.world, persona.lorebook] {
-        if book != 0 && !books.contains(&book) {
-            books.push(book);
-        }
-    }
-    let mut lore = Vec::new();
-    for book in books {
-        lore.extend(store.entries(book)?);
-    }
+    let lore = lore(store, &s, &character, &persona, &history, a)?;
+    let warning = lore
+        .overflow_warning
+        .then(|| "World info budget reached.".to_owned());
 
     let reply_tokens = s.count("openai.max_tokens", 300, 1, 1_048_576);
     let (order, texts) = prompts(&s);
@@ -206,12 +203,6 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
         continue_postfix: &postfix,
         context_tokens: s.count("openai.max_context", 4095, 1, 16_777_216),
         reply_tokens,
-        world: prompt::WorldSettings {
-            depth: s.count("world_info.depth", 2, 0, 1000),
-            budget_percent: s.count("world_info.budget", 25, 1, 100),
-            case_sensitive: s.flag("world_info.case_sensitive", false),
-            whole_words: s.flag("world_info.match_whole_words", false),
-        },
         continue_last: a.mode == Mode::Continue,
     });
     let sampling = sampling(&s, reply_tokens);
@@ -226,6 +217,7 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
             reasoning: Zeroizing::new(String::new()),
             finished: false,
             error: None,
+            warning,
             message: None,
             task: None,
         },
@@ -233,6 +225,101 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
         sampling,
         backend,
     })
+}
+
+/// The World Info activated for this generation: persona, character and global lore, each book
+/// once. The chat's timed effects are updated.
+fn lore(
+    store: &Store,
+    s: &Config,
+    character: &Character,
+    persona: &Persona,
+    history: &[Message],
+    a: Generate,
+) -> Result<world::Activated> {
+    let global_ids = s.ids("world_info.active");
+    let mut global = Vec::new();
+    for &book in &global_ids {
+        global.extend(store.entries(book)?);
+    }
+    let own = |book: i64, other: i64| -> Result<Vec<LoreEntry>> {
+        if book == 0 || book == other || global_ids.contains(&book) {
+            return Ok(Vec::new());
+        }
+        store.entries(book)
+    };
+    let persona_lore = own(persona.lorebook, 0)?;
+    let character_lore = own(character.world, persona.lorebook)?;
+    let names = s.flag("world_info.include_names", true);
+    let messages: Vec<String> = history
+        .iter()
+        .rev()
+        .filter(|m| !m.is_system)
+        .map(|m| {
+            if names {
+                format!("{}: {}", m.name, m.text())
+            } else {
+                m.text().to_owned()
+            }
+        })
+        .collect();
+    let sources = [
+        (Source::PersonaDescription, persona.description.as_str()),
+        (Source::CharacterDescription, character.description.as_str()),
+        (Source::CharacterPersonality, character.personality.as_str()),
+        (
+            Source::CharacterDepthPrompt,
+            character.depth_prompt.prompt.as_str(),
+        ),
+        (Source::Scenario, character.scenario.as_str()),
+        (Source::CreatorNotes, character.creator_notes.as_str()),
+    ];
+    let settings = world::Settings {
+        depth: s.count("world_info.depth", 2, 0, 1000),
+        budget_percent: s.count("world_info.budget", 25, 1, 100),
+        budget_cap: s.count("world_info.budget_cap", 0, 0, 65536),
+        min_activations: s.count("world_info.min_activations", 0, 0, 100),
+        min_activations_depth_max: s.count("world_info.min_activations_depth_max", 0, 0, 100),
+        max_recursion_steps: s.count("world_info.max_recursion_steps", 0, 0, 10),
+        strategy: match s.text("world_info.character_strategy", "").as_str() {
+            "Sorted Evenly" => world::Strategy::Evenly,
+            "Global Lore First" => world::Strategy::GlobalFirst,
+            _ => world::Strategy::CharacterFirst,
+        },
+        recursive: s.flag("world_info.recursive", false),
+        overflow_alert: s.flag("world_info.overflow_alert", false),
+        matching: world::Matching {
+            case_sensitive: s.flag("world_info.case_sensitive", false),
+            whole_words: s.flag("world_info.match_whole_words", false),
+            group_scoring: s.flag("world_info.use_group_scoring", false),
+        },
+    };
+    let scan = world::Scan {
+        settings: &settings,
+        messages: &messages,
+        sources: &sources,
+        trigger: match a.mode {
+            Mode::New => "normal",
+            Mode::Swipe => "swipe",
+            Mode::Continue => "continue",
+        },
+        character: &character.name,
+        tags: &character.tags,
+        chat_length: store
+            .message_count(a.chat_id)?
+            .saturating_sub(usize::from(a.mode == Mode::Swipe)),
+        max_context: s.count("openai.max_context", 4095, 1, 16_777_216),
+    };
+    let books = world::Books {
+        persona: &persona_lore,
+        character: &character_lore,
+        global: &global,
+    };
+    let fill = |text: &str| prompt::macros(text, &character.name, &persona.name);
+    let mut timed = store.timed(a.chat_id)?;
+    let activated = world::scan(&scan, &books, &mut timed, &fill);
+    store.set_timed(a.chat_id, &timed)?;
+    Ok(activated)
 }
 
 /// The request's generation settings.

@@ -143,7 +143,8 @@ public final class MainActivity extends Activity {
                 && getCurrentFocus() == field) {
             int slop = ViewConfiguration.get(this).getScaledTouchSlop();
             Rect bounds = new Rect();
-            field.getGlobalVisibleRect(bounds);
+            // A keyword box counts as its field.
+            (field.getParent() instanceof Chips box ? box : field).getGlobalVisibleRect(bounds);
             boolean tap = Math.abs(e.getRawX() - downX) < slop && Math.abs(e.getRawY() - downY) < slop;
             int x = (int) e.getRawX();
             int y = (int) e.getRawY();

@@ -64,6 +64,7 @@ final class App {
     Runnable onConnection = () -> {};
     Consumer<String> onError = m -> {};
     Consumer<String> onInfo = m -> {};
+    Consumer<String> onWarning = m -> {};
     /** Several personas are locked to the character: the UI asks which. */
     java.util.function.BiConsumer<List<Model.Persona>, Consumer<Long>> onChoosePersona = (list, pick) -> {};
 
@@ -198,6 +199,27 @@ final class App {
         run(() -> Model.list(core.call("chats.list", args("id", character.id()).toString()), Model.Chat::of), done);
     }
 
+    /** The latest chats of any character, plus the pinned ones, most recently used first. */
+    void recentChats(int max, List<Long> pinned, Consumer<List<Model.Chat>> done) {
+        JSONArray ids = new JSONArray();
+        for (long id : pinned) ids.put(id);
+        run(() -> Model.list(core.call("chats.recent", args("max", max, "pinned", ids).toString()),
+                Model.Chat::of), done);
+    }
+
+    void renameChat(long id, String name, Runnable done) {
+        call("chats.rename", args("id", id, "name", name), r -> done.run());
+    }
+
+    /** Opens one chat of a character. */
+    void openChat(long characterId, long chatId) {
+        run(() -> Model.Character.of(new JSONObject(core.call("characters.get", args("id", characterId).toString()))),
+                card -> {
+                    character = card;
+                    openChat(chatId);
+                });
+    }
+
     void deleteChat(long id, Runnable done) {
         call("chats.delete", args("id", id), r -> {
             if (id == chatId) closeChat();
@@ -261,6 +283,14 @@ final class App {
         call("messages.edit", args("id", id, "text", text), m -> reloadChat());
     }
 
+    /** Moves a message one place; {@code moved} gets the id it now has, before the chat reloads. */
+    void moveMessage(long id, boolean up, java.util.function.LongConsumer moved) {
+        call("messages.move", args("id", id, "up", up), to -> {
+            if (!to.equals("null")) moved.accept(Long.parseLong(to));
+            reloadChat();
+        });
+    }
+
     void deleteMessage(long id) {
         call("messages.delete", args("id", id), m -> reloadChat());
     }
@@ -305,6 +335,7 @@ final class App {
             generating = null;
             streamText = "";
             if (!state.isNull("error")) onError.accept(state.optString("error"));
+            if (!state.isNull("warning")) onWarning.accept(state.optString("warning"));
             reloadChat();
         }, this::generationEnded);
     }
@@ -497,6 +528,13 @@ final class App {
         call("lorebooks.save", args("id", id, "name", name), saved -> {
             loadLorebooks();
             if (done != null) done.accept(Long.parseLong(saved));
+        });
+    }
+
+    void duplicateLorebook(long id, String name, Consumer<Long> done) {
+        call("lorebooks.duplicate", args("id", id, "name", name), copy -> {
+            loadLorebooks();
+            done.accept(Long.parseLong(copy));
         });
     }
 

@@ -78,6 +78,15 @@ final class Ui {
         return t;
     }
 
+    /**
+     * Widens an icon's text box past its glyph: TextView clips to that box, and round glyphs touch
+     * their advance, so their antialiased edge would be cut flat.
+     */
+    static TextView roomy(TextView icon) {
+        icon.setMinWidth(Math.round(icon.getTextSize() * 1.2f));
+        return icon;
+    }
+
     /** A {@code .right_menu_button}: a bare, half-transparent icon. */
     static TextView iconButton(Context c, char glyph, float sp, Runnable onClick) {
         TextView t = icon(c, glyph, sp, St.BODY);
@@ -147,6 +156,10 @@ final class Ui {
         d.setCornerRadius(dp(c, 10));
         d.setStroke(Math.max(1, dp(c, 1)), St.BORDER);
         return d;
+    }
+
+    static void showKeyboard(View field) {
+        field.getContext().getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(field, 0);
     }
 
     static <V extends View> V clickable(V v, Runnable onClick) {

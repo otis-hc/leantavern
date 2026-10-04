@@ -55,10 +55,14 @@ final class Model {
     }
 
     /** A chat in the history list: most recently used first, numbered in the order they were started. */
-    record Chat(long id, String name, long number, long messages, String last) {
+    record Chat(long id, long characterId, String name, long number, long messages, long size, String last) {
         static Chat of(JSONObject o) {
-            return new Chat(o.optLong("id"), o.optString("name"), o.optLong("number"), o.optLong("messages"),
-                    o.optString("last"));
+            return new Chat(o.optLong("id"), o.optLong("character_id"), o.optString("name"), o.optLong("number"),
+                    o.optLong("messages"), o.optLong("size"), o.optString("last"));
+        }
+
+        String title() {
+            return name.isEmpty() ? "Chat #" + number : name;
         }
     }
 
