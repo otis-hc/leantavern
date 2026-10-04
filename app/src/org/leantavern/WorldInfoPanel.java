@@ -129,7 +129,7 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         bookBar.removeAllViews();
         LinearLayout bar = Ui.row(c);
         bar.addView(Ui.menuButton(c, Icon.GLOBE, "Create", () -> Popups.text(shell,
-                "Create a new World Info\nEnter a name for the new file:", freeName("New World"), 1, name -> {
+                "New lorebook\nWhat should it be called?", freeName("New World"), 1, name -> {
                     if (name.isBlank()) return;
                     app.saveLorebook(0, name.trim(), id -> edit(id));
                 })));
@@ -147,15 +147,15 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         Model.Lorebook book = book();
         if (book != null) {
             bar.addView(Ui.menuButton(c, Icon.PENCIL, null, () -> Popups.text(shell,
-                    "Rename World Info\nPlease enter a new name for the world.", book.name(), 1, name -> {
+                    "Rename lorebook", book.name(), 1, name -> {
                         if (!name.isBlank()) app.saveLorebook(book.id(), name.trim(), null);
                     })), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
             bar.addView(Ui.menuButton(c, Icon.PASTE, null, () -> Popups.text(shell,
-                    "Create a new World Info?\nEnter a name for the new file:", freeName(book.name()), 1, name -> {
+                    "Duplicate lorebook\nName for the copy:", freeName(book.name()), 1, name -> {
                         if (!name.isBlank()) app.duplicateLorebook(book.id(), name.trim(), this::edit);
                     })), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
             TextView delete = Ui.menuButton(c, Icon.TRASH_CAN, null, () -> Popups.confirm(shell,
-                    "Delete the World/Lorebook: \"" + book.name() + "\"? This action is irreversible!", "Delete", () -> {
+                    "Delete \"" + book.name() + "\" and all its entries? This can't be undone.", "Delete", () -> {
                         app.setBookActive(book.id(), false);
                         app.deleteLorebook(book.id());
                         edit(0);
@@ -392,9 +392,8 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
     private void applySorting() {
         var c = shell.c;
         LinearLayout body = Ui.column(c);
-        body.addView(Ui.body(c, "Assigns Order values to all entries based on their current sort position. "
-                + "Entries are ordered descending by default — the first entry in the list gets the highest value "
-                + "and will be inserted first into the prompt."));
+        body.addView(Ui.body(c, "Numbers every entry's Order to match the list as it's sorted now. By default "
+                + "the top entry gets the highest number, so it goes into the prompt first."));
         body.addView(Ui.small(c, "(" + loaded.size() + " entries total)"), Ui.margins(c, Ui.fill(), 0, 4, 0, 6));
         body.addView(Ui.small(c, "Starting value"));
         EditText start = Ui.textPole(c, "", 1);
@@ -421,11 +420,11 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
                 from = Integer.parseInt(start.getText().toString().trim());
                 by = Integer.parseInt(step.getText().toString().trim());
             } catch (NumberFormatException e) {
-                shell.error("Invalid starting value or step.");
+                shell.error("Starting value and step must be whole numbers.");
                 return;
             }
             if (from < 0 || by < 1) {
-                shell.error(from < 0 ? "Invalid starting value: " + from : "Invalid step value: " + by);
+                shell.error(from < 0 ? "The starting value can't be negative." : "The step must be at least 1.");
                 return;
             }
             shell.root.dismiss();
@@ -442,7 +441,7 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
                 app.saveEntry(e, null);
                 updated++;
             }
-            shell.info(updated > 0 ? "Updated " + updated + " Order values" : "All values up to date");
+            shell.info(updated > 0 ? "Updated " + updated + " Order values" : "Nothing to change");
             showEntries();
         }), Ui.buttonMargins(c));
         buttons.addView(Ui.menuButton(c, (char) 0, "Cancel", shell.root::dismiss), Ui.buttonMargins(c));
@@ -463,7 +462,7 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         List<Model.Lorebook> targets = new ArrayList<>();
         for (Model.Lorebook b : app.lorebooks) if (b.id() != editing) targets.add(b);
         if (targets.isEmpty()) {
-            shell.warning("There are no other lorebooks to move to.");
+            shell.warning("Create another lorebook first.");
             return;
         }
         LinearLayout body = Ui.column(c);
@@ -478,7 +477,7 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         for (boolean move : new boolean[] {true, false}) {
             buttons.addView(Ui.menuButton(c, (char) 0, move ? "Move" : "Copy", () -> {
                 if (target.selected() == 0) {
-                    shell.warning("Please select a target lorebook.");
+                    shell.warning("Choose a lorebook first.");
                     return;
                 }
                 shell.root.dismiss();

@@ -11,7 +11,7 @@ import java.util.List;
 final class Model {
     private Model() {}
 
-    static final String DEFAULT_AVATAR = "img/ai4.png";
+    static final String DEFAULT_AVATAR = Avatar.CHARACTER;
 
     /** A character list row: just enough to show it (the card loads when it's opened). */
     record Summary(long id, String name, boolean fav, String version, String excerpt, String avatar,

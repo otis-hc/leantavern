@@ -20,7 +20,8 @@ WIDTH, HEIGHT = 412, 915
 ST_DIR = pathlib.Path(sys.argv[1]).resolve()
 OUT = pathlib.Path(sys.argv[2]).resolve()
 PUBLIC = ST_DIR / "public"
-FIXTURES = pathlib.Path(__file__).with_name("fixtures.html").read_text()
+FIXTURES = pathlib.Path(__file__).with_name("fixtures.js").read_text()
+SAMPLE_AVATAR = pathlib.Path(__file__).parents[1] / "preview/assets/img/sample-avatar.png"
 
 # Common: no JS, so show what ST shows once loaded (Text Completion / KoboldCpp, connected chat).
 BASE_CSS = """
@@ -63,9 +64,7 @@ def page(drawer, extra_css):
     if drawer:
         html = re.sub(rf'(id="{drawer}"[^>]*class="[^"]*)closedDrawer', r"\1openDrawer", html)
     html = html.replace("</head>", f"<style>{BASE_CSS}{extra_css}</style></head>")
-    html = html.replace('<div id="chat">', '<div id="chat">' + FIXTURES.split("<!--characters-->")[0])
-    html = html.replace('<div id="rm_print_characters_block"', FIXTURES.split("<!--characters-->")[1]
-                        + '<div id="rm_print_characters_block"')
+    html = html.replace("</body>", f"<script>{FIXTURES}</script></body>")
     return html
 
 
@@ -79,7 +78,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path.startswith("/backgrounds/__default.jpg"):
             return str(ST_DIR / "default/content/backgrounds/bedroom clean.jpg")
         if path.startswith("/characters/"):
-            return str(ST_DIR / "default/content/default_Seraphina.png")
+            return str(SAMPLE_AVATAR)
         return super().translate_path(path)
 
     def do_GET(self):

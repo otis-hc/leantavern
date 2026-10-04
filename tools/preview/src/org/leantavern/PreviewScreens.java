@@ -9,15 +9,13 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 
-/** The screens tools/preview renders, with the same sample chat as tools/st-capture's fixtures. */
+/** The screens tools/preview renders, with the same sample chat as tools/st-capture/fixtures.js. */
 public final class PreviewScreens {
     private PreviewScreens() {}
 
-    private static final String GREETING = "*You wake with a start, recalling the events that led you deep into the "
-            + "forest and the beasts that assailed you. The memories fade as your eyes adjust to the soft glow "
-            + "emanating around the room.* \"Ah, you're awake at last. I was so worried, I found you bloodied and "
-            + "unconscious.\" *She walks over and clasps your hands in hers, warmth and comfort radiating from her "
-            + "touch.*";
+    private static final String GREETING = "*The door of the Lantern Inn swings shut behind you, and the rain stays "
+            + "outside.* \"You look soaked through, friend. Sit by the fire.\" *Marlo slides a bowl of stew across "
+            + "the counter and nods at the empty stool.*";
 
     public static List<String> names() {
         return List.of("chat", "ai-config", "api", "formatting", "world-info", "user-settings", "backgrounds",
@@ -27,18 +25,18 @@ public final class PreviewScreens {
 
     public static View build(String screen, Context c) throws JSONException {
         App app = new App(null, new JSONObject().put("persona.current", 1), null);
-        JSONObject card = new JSONObject().put("id", 1).put("name", "Seraphina")
-                .put("description", "Seraphina is a guardian of the Eldoria forest, a healer with magic in her hands.")
+        JSONObject card = new JSONObject().put("id", 1).put("name", "Marlo")
+                .put("description", "Marlo keeps the Lantern Inn at the crossroads, where travelers trade stories for a hot meal.")
                 .put("first_mes", GREETING).put("character_version", "1.0");
-        Model.Character seraphina = new Model.Character(1, "img/seraphina.png", card);
+        Model.Character marlo = new Model.Character(1, "img/sample-avatar.png", card);
         app.characters = List.of(
-                new Model.Summary(1, "Seraphina", true, "1.0", card.getString("description"), "img/seraphina.png",
-                        List.of("Fantasy", "Healer"), 3, 5, 2400),
+                new Model.Summary(1, "Marlo", true, "1.0", card.getString("description"), "img/sample-avatar.png",
+                        List.of("Fantasy", "Innkeeper"), 3, 5, 2400),
                 new Model.Summary(2, "Assistant", false, "", "A helpful assistant.", Model.DEFAULT_AVATAR,
                         List.of(), 1, 2, 300));
-        app.personas = List.of(Model.Persona.of(1, "User", "A traveler who got lost in the woods."),
+        app.personas = List.of(Model.Persona.of(1, "User", "A traveler caught in the rain."),
                 Model.Persona.of(2, "Wanderer", ""));
-        app.lorebooks = List.of(new Model.Lorebook(1, "Eldoria", 3));
+        app.lorebooks = List.of(new Model.Lorebook(1, "Lantern Inn", 3));
         app.settings.put("world_info.active", new org.json.JSONArray().put(1));
         Shell shell = new Shell(c, app);
         // A still frame: everything already where it ends up.
@@ -47,21 +45,21 @@ public final class PreviewScreens {
             shell.chat.showRecent(List.of());
         } else if (screen.equals("welcome")) {
             shell.chat.showRecent(List.of(
-                    new Model.Chat(4, 1, "", 2, 12, 5300, "\"Rest now. Your wounds are healing, but slowly.\" *She "
-                            + "gently presses you back onto the bed and sits beside you.*"),
+                    new Model.Chat(4, 1, "", 2, 12, 5300, "\"Eat first. The stairs creak, but the bed doesn't.\" *He "
+                            + "wipes the counter and pulls up a stool.*"),
                     new Model.Chat(2, 2, "Recipes", 1, 4, 900, "Here are three ideas for dinner tonight."),
-                    new Model.Chat(3, 1, "", 1, 40, 21000, "\"The forest remembers.\""),
-                    new Model.Chat(5, 1, "", 3, 2, 400, "*You wake with a start.*")));
+                    new Model.Chat(3, 1, "", 1, 40, 21000, "\"Every traveler leaves a story here.\""),
+                    new Model.Chat(5, 1, "", 3, 2, 400, "*The door swings shut behind you.*")));
         } else {
-            app.character = seraphina;
+            app.character = marlo;
             app.chatId = 1;
             List<Model.Message> chat = new ArrayList<>();
-            chat.add(new Model.Message(1, "Seraphina", false, false, List.of(GREETING), 0));
+            chat.add(new Model.Message(1, "Marlo", false, false, List.of(GREETING), 0));
             chat.add(new Model.Message(2, "User", true, false,
-                    List.of("\"Where am I?\" *I try to sit up, wincing.*"), 0));
-            chat.add(new Model.Message(3, "Seraphina", false, false, List.of("...",
-                    "\"You're in my glade, safe within the Eldoria forest.\" *She gently presses you back onto the "
-                            + "bed.* \"Rest now. Your wounds are healing, but slowly.\"", "..."), 1));
+                    List.of("\"Thanks. Is there a room for the night?\" *I shake the rain off my coat.*"), 0));
+            chat.add(new Model.Message(3, "Marlo", false, false, List.of("...",
+                    "\"Last one upstairs, with a window over the river.\" *He sets a brass key beside your bowl.* "
+                            + "\"Eat first. The stairs creak, but the bed doesn't.\"", "..."), 1));
             app.chat = chat;
             app.onChat.run();
             if (screen.equals("chat-edit")) shell.chat.edit(chat.get(1));
@@ -75,14 +73,14 @@ public final class PreviewScreens {
                 WorldInfoPanel wi = (WorldInfoPanel) shell.panels[Shell.Drawer.WORLD_INFO.ordinal()];
                 wi.edit(1);
                 wi.setEntries(List.of(
-                        new JSONObject().put("id", 1).put("book_id", 1).put("comment", "Eldoria")
-                                .put("keys", new org.json.JSONArray().put("Eldoria").put("forest"))
-                                .put("content", "Eldoria is an ancient forest guarded by Seraphina.")
+                        new JSONObject().put("id", 1).put("book_id", 1).put("comment", "Lantern Inn")
+                                .put("keys", new org.json.JSONArray().put("Lantern").put("inn"))
+                                .put("content", "The Lantern Inn stands where the river road meets the highway.")
                                 .put("position", "at_depth").put("role", "user"),
-                        new JSONObject().put("id", 2).put("book_id", 1).put("comment", "The glade")
-                                .put("constant", true).put("content", "A hidden glade with a healing spring."),
+                        new JSONObject().put("id", 2).put("book_id", 1).put("comment", "The cellar")
+                                .put("constant", true).put("content", "Cider barrels, and a door that stays locked."),
                         new JSONObject().put("id", 3).put("book_id", 1).put("enabled", false)
-                                .put("keys", new org.json.JSONArray().put("beasts"))));
+                                .put("keys", new org.json.JSONArray().put("river"))));
                 if (screen.equals("world-info-entry")) wi.openAll(true);
             }
             case "user-settings" -> shell.show(Shell.Drawer.USER_SETTINGS);
@@ -92,7 +90,7 @@ public final class PreviewScreens {
             case "characters" -> {
                 app.character = null;
                 shell.show(Shell.Drawer.CHARACTERS);
-                app.character = seraphina;
+                app.character = marlo;
             }
             case "character-edit" -> shell.show(Shell.Drawer.CHARACTERS);
             case "options" -> shell.options();

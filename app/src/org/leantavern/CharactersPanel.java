@@ -495,11 +495,11 @@ final class CharactersPanel implements Shell.Panel {
 
         f.drawer("Creator's Notes", true, false, d -> {
             String notes = card.string("creator_notes", "");
-            d.note(notes.isEmpty() ? "No Creator's Notes provided." : notes);
+            d.note(notes.isEmpty() ? "The creator left no notes." : notes);
         });
 
         f.add(Ui.body(c, "Description"), Ui.margins(c, Ui.fill(), 0, 8, 0, 0));
-        f.textarea("description", "Describe your character's physical and mental traits here.", 9);
+        f.textarea("description", "Who is this character? Looks, personality, background...", 9);
         TextView descTokens = f.add(alignEnd(Ui.small(c, COUNTING)));
 
         LinearLayout firstHead = Ui.row(c);
@@ -507,7 +507,7 @@ final class CharactersPanel implements Shell.Panel {
         firstHead.addView(new View(c), Ui.weight(1));
         firstHead.addView(Ui.menuButton(c, (char) 0, "Alt. Greetings", () -> Popups.greetings(shell, card)));
         f.add(firstHead, Ui.margins(c, Ui.fill(), 0, 8, 0, 0));
-        f.textarea("first_mes", "This will be the first message from the character that starts every chat.", 9);
+        f.textarea("first_mes", "What the character says to open each new chat.", 9);
         TextView firstTokens = f.add(alignEnd(Ui.small(c, COUNTING)));
 
         Runnable count = () -> shell.app.countTokens(List.of(card.string("description", ""),

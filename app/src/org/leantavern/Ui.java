@@ -69,7 +69,7 @@ final class Ui {
 
     static TextView icon(Context c, char glyph, float sp, int color) {
         TextView t = new TextView(c);
-        t.setText(String.valueOf(glyph));
+        t.setText(Markup.icon(glyph));
         t.setTypeface(St.icons());
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);

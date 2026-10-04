@@ -198,7 +198,7 @@ final class LoreEntry {
         logic.setListener(i -> entry.put("logic", LOGIC.get(i)));
         keys.addView(labeled("Logic", logic), Ui.margins(c, Ui.wrap(), 4, 0, 4, 0));
         body.addView(keys, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
-        body.addView(labeled("Optional Filter", keys("secondary_keys", "Keywords or Regexes (ignored if empty)")),
+        body.addView(labeled("Optional Filter", keys("secondary_keys", "Keywords or regexes; empty means no filter")),
                 Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
 
         List<View> overrides = new ArrayList<>();
@@ -239,7 +239,7 @@ final class LoreEntry {
         flags.addView(left, Ui.weight(1));
         flags.addView(right, Ui.weight(1));
         body.addView(flags, Ui.fill());
-        EditText content = Ui.textPole(c, "What this keyword should mean to the AI, sent verbatim", 8);
+        EditText content = Ui.textPole(c, "The text the AI gets when this entry triggers", 8);
         content.setText(entry.string("content", ""));
         Runnable count = () -> shell.app.countTokens(List.of(entry.string("content", "")),
                 n -> tokens.setText("(Tokens: " + n.get(0) + ")  UID: " + id()));
@@ -256,7 +256,7 @@ final class LoreEntry {
         groupHead.addView(Ui.small(c, "Inclusion Group"), Ui.weight(1));
         groupHead.addView(nestedCheck("Prioritize", "group", "prioritize"));
         body.addView(groupHead, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
-        EditText groups = Ui.textPole(c, "Only one entry with the same label will be activated", 1);
+        EditText groups = Ui.textPole(c, "Entries sharing a group: only one gets in", 1);
         groups.setText(group.optString("names"));
         groups.addTextChangedListener(Ui.onText(t -> putNested("group", "names", t)));
         body.addView(groups, Ui.poleMargins(c));
@@ -321,7 +321,7 @@ final class LoreEntry {
                 labels.add(v.startsWith("t:") ? "#" + v.substring(2) : v.substring(2));
             }
         }
-        Chips chips = new Chips(c, values, labels, chosen, "Tie this entry to specific characters or characters with specific tags");
+        Chips chips = new Chips(c, values, labels, chosen, "Characters or tags this entry is limited to");
         chips.setListener(v -> {
             JSONArray names = new JSONArray();
             JSONArray tags = new JSONArray();

@@ -8,10 +8,10 @@ use crate::model::{Character, Message, Persona, PersonaPosition};
 use crate::world::Activated;
 
 pub(crate) const DEFAULT_MAIN_PROMPT: &str =
-    "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}.";
-pub(crate) const DEFAULT_ENHANCE_PROMPT: &str = "If you have more knowledge of {{char}}, add to the character's lore and personality to enhance them but keep the Character Sheet's definitions absolute.";
+    "You are {{char}} in a fictional roleplay with {{user}}. Write {{char}}'s next message.";
+pub(crate) const DEFAULT_ENHANCE_PROMPT: &str = "Use what you know about {{char}} to flesh out their lore and personality, but never contradict the character sheet.";
 pub(crate) const DEFAULT_CONTINUE_NUDGE: &str =
-    "[Continue your last message without repeating its original content.]";
+    "[Pick up your last message where it stopped. Don't repeat what's already there.]";
 /// Where the chat goes in the order.
 pub(crate) const CHAT_HISTORY: &str = "chatHistory";
 /// `SillyTavern`'s default order, and whether each prompt starts enabled.

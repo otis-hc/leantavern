@@ -22,9 +22,12 @@ import java.util.UUID;
 final class PromptManager {
     static final String ORDER = "openai.prompt_order";
     static final String CUSTOM = "openai.custom_prompts";
-    static final String DEFAULT_MAIN = "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}.";
-    static final String DEFAULT_ENHANCE = "If you have more knowledge of {{char}}, add to the character's lore and "
-            + "personality to enhance them but keep the Character Sheet's definitions absolute.";
+    static final String DEFAULT_MAIN =
+            "You are {{char}} in a fictional roleplay with {{user}}. Write {{char}}'s next message.";
+    static final String DEFAULT_ENHANCE = "Use what you know about {{char}} to flesh out their lore and personality, "
+            + "but never contradict the character sheet.";
+    static final String DEFAULT_CONTINUE_NUDGE =
+            "[Pick up your last message where it stopped. Don't repeat what's already there.]";
 
     /** A built-in prompt: its identifier (as the core knows it), name, setting with its text, default. */
     private record Builtin(String id, String name, String key, String def, boolean on) {}
@@ -301,7 +304,7 @@ final class PromptManager {
         Select role = null;
         if (b == null) {
             body.addView(Ui.h4(c, "Name"));
-            name = Ui.textPole(c, "A name for this prompt", 1);
+            name = Ui.textPole(c, "Name this prompt", 1);
             name.setText(own.optString("name"));
             body.addView(name, Ui.poleMargins(c));
             body.addView(Ui.h4(c, "Role"));

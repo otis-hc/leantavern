@@ -95,13 +95,13 @@ final class Popups {
     static void advancedDefinitions(Shell shell, Settings card) {
         Form f = new Form(shell.c, card);
         f.drawer("Prompt Overrides", false, false, d -> {
-            d.note("Insert {{original}} into either box to include the respective default prompt from system settings.");
+            d.note("These replace the global prompts for this character. Write {{original}} to keep the global text in.");
             d.h4("Main Prompt");
             d.textarea("system_prompt", "", 3);
             d.h4("Post-History Instructions");
             d.textarea("post_history_instructions", "", 3);
         });
-        f.drawer("Creator's Metadata (Not sent with the AI Prompt)", false, false, d -> {
+        f.drawer("Creator's Metadata (the AI never sees this)", false, false, d -> {
             d.h4("Created by");
             d.input("creator", "");
             d.h4("Character Version");
@@ -110,12 +110,12 @@ final class Popups {
             d.textarea("creator_notes", "", 3);
         });
         f.h4("Personality summary");
-        f.textarea("personality", "(A brief description of the personality)", 3);
+        f.textarea("personality", "(Their personality in a few words)", 3);
         f.h4("Scenario");
-        f.textarea("scenario", "(Circumstances and context of the interaction)", 3);
+        f.textarea("scenario", "(Where and how the chat takes place)", 3);
         f.h4("Examples of dialogue");
-        f.note("Important to set the character's writing style.");
-        f.textarea("mes_example", "(Examples of chat dialog. Begin each example with <START> on a new line.)", 5);
+        f.note("These shape how the character talks.");
+        f.textarea("mes_example", "(Sample exchanges. Put <START> on its own line before each one.)", 5);
         characterNote(f, card);
         LinearLayout done = Ui.row(f.c);
         done.setGravity(Gravity.CENTER);
@@ -131,7 +131,7 @@ final class Popups {
         JSONObject note = card.object("depth_prompt");
         Runnable save = () -> card.put("depth_prompt", note);
         f.h4("Character's Note");
-        EditText text = f.add(Ui.textPole(c, "(Text to be inserted in-chat @ designated depth and role)", 3),
+        EditText text = f.add(Ui.textPole(c, "(Text placed into the chat at the depth and role below)", 3),
                 Ui.poleMargins(c));
         text.setText(note.optString("prompt"));
         text.addTextChangedListener(Ui.onText(t -> {

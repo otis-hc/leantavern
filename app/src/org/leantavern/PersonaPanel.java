@@ -22,7 +22,7 @@ final class PersonaPanel implements Shell.Panel {
             "In-chat @ Depth");
     private static final List<String> POSITION_KEYS = List.of("none", "prompt", "at_depth");
     private static final List<String> ROLES = List.of("system", "user", "assistant");
-    private static final List<String> NAME_AND_TITLE = List.of("Enter a name for this persona:",
+    private static final List<String> NAME_AND_TITLE = List.of("Persona name:",
             "Persona Title (optional, display only)");
 
     private final Shell shell;
@@ -209,7 +209,7 @@ final class PersonaPanel implements Shell.Panel {
         LinearLayout r = Ui.row(c);
         r.addView(Ui.oneLine(Ui.bold(Ui.text(c, p.name(), 17, St.BODY))), Ui.weight(1));
         button(r, Icon.PENCIL, () -> Popups.fields(shell, "Rename Persona", List.of(
-                "Enter a new name for this persona:", NAME_AND_TITLE.get(1)), List.of(p.name(), p.title()),
+                NAME_AND_TITLE.get(0), NAME_AND_TITLE.get(1)), List.of(p.name(), p.title()),
                 v -> app.savePersona(latest(p).with("name", v.get(0)).with("title", v.get(1)), false)));
         button(r, Icon.SYNC, () -> {
             if (app.chatId == 0) {
@@ -248,7 +248,7 @@ final class PersonaPanel implements Shell.Panel {
         App app = shell.app;
         var c = f.c;
         f.h4("Persona Description");
-        EditText description = f.add(Ui.textPole(c, "Example:\n[{{user}} is a 28-year-old Romanian cat girl.]", 8),
+        EditText description = f.add(Ui.textPole(c, "Example:\n[{{user}} is a retired sailor who runs a bookshop by the harbor.]", 8),
                 Ui.poleMargins(c));
         description.setText(p.description());
 

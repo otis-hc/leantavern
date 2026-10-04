@@ -11,7 +11,7 @@ and looks like SillyTavern's.
 - **Android 11+ (API 30), arm64**
 - **Any OpenAI-compatible server**: hosted APIs, or a backend on the phone or your local network
 - **Encrypted at rest**, with the key held by the Android Keystore
-- **AGPL-3.0**, like SillyTavern
+- **0BSD**: use it for anything, no conditions
 
 ## How it differs from SillyTavern
 
@@ -193,4 +193,13 @@ with SillyTavern's in `build/render/compare/`.
 
 ## License
 
-[AGPL-3.0-only](LICENSE). LeanTavern isn't affiliated with the SillyTavern project.
+Licensed under the [0BSD license](LICENSE).
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
+this project shall be licensed as above, without any additional terms or conditions.
+
+Fonts, icons, libraries and data by others are credited in [NOTICE.md](NOTICE.md).
+
+LeanTavern is an independent project, not affiliated with or endorsed by SillyTavern. It contains
+no SillyTavern code: it reimplements SillyTavern's behavior and file formats for compatibility.
+"SillyTavern" is used only to describe what LeanTavern is compatible with.

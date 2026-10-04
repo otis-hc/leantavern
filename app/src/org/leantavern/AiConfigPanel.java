@@ -162,8 +162,7 @@ final class AiConfigPanel implements Shell.Panel {
         f.h4("Max Response Length (tokens)");
         f.number("openai.max_tokens", "300");
         f.checkNote("openai.stream", "Streaming", true,
-                "Display the response bit by bit as it is generated. When this is off, responses will be displayed "
-                        + "all at once when they are complete.");
+                "Show the reply word by word while it's written. Off: it appears in one piece once it's done.");
         f.rangeBlock(new Form.Spec("openai.temp", "Temperature", 0, 2, 0.01, 1));
         f.rangeBlock(new Form.Spec("openai.top_p", "Top P", 0, 1, 0.01, 1));
         f.note("Other samplers: API Connections → Additional Parameters.");
@@ -178,8 +177,7 @@ final class AiConfigPanel implements Shell.Panel {
         });
         f.drawer("Utility Prompts", false, false, d -> {
             d.h4("World Info format template");
-            d.note("Wraps activated World Info entries before inserting into the prompt. Use {0} to mark a place "
-                    + "where the content is inserted.");
+            d.note("Text around the triggered World Info entries in the prompt. {0} is where the entries go.");
             d.textarea("openai.wi_format", "", 2, "{0}");
             d.h4("Scenario format template");
             d.textarea("openai.scenario_format", "", 2, "{{scenario}}");
@@ -190,23 +188,22 @@ final class AiConfigPanel implements Shell.Panel {
             d.h4("New Example Chat");
             d.textarea("openai.new_example_chat_prompt", "", 2, "[Example Chat]");
             d.h4("Continue nudge");
-            d.textarea("openai.continue_nudge_prompt", "", 2,
-                    "[Continue your last message without repeating its original content.]");
+            d.textarea("openai.continue_nudge_prompt", "", 2, PromptManager.DEFAULT_CONTINUE_NUDGE);
         });
         f.h4("Seed");
-        f.note("Set to get deterministic results. Use -1 for random seed.");
+        f.note("The same seed gives the same reply each time, if the server supports it. -1 picks a new one.");
         f.number("openai.seed", "-1");
         f.drawer("Character Names Behavior", false, false, d -> d.radio("openai.names_behavior",
                 List.of("None", "Default", "Message Content"), List.of(
-                        "Never add character name prefixes.",
-                        "Add prefixes for messages sent as a past persona.",
-                        "Prepend character names to message contents."), "Default"));
+                        "Messages go without names.",
+                        "Names only on messages from a persona you no longer use.",
+                        "Every message starts with its sender's name."), "Default"));
         f.drawer("Continue Postfix", false, false, d -> d.radio("openai.continue_postfix",
                 List.of("None", "Space", "Newline", "Double Newline"), null, "Space"));
         f.checkNote("openai.continue_prefill", "Continue prefill", false,
                 "Continue sends the last message as it is, instead of with an instruction after it.");
         f.checkNote("openai.squash_system_messages", "Squash system messages", false,
-                "Combines consecutive system messages into one (excluding example dialogues).");
+                "Join system messages that follow each other into one. Example dialogues stay as they are.");
         f.labeledSelect("Reasoning Effort", "openai.reasoning_effort",
                 List.of("Auto", "Minimum", "Low", "Medium", "High", "Maximum"), "Auto");
         f.labeledSelect("Verbosity", "openai.verbosity", List.of("Auto", "Low", "Medium", "High"), "Auto");

@@ -43,7 +43,7 @@ final class App {
     List<Model.Message> chat = new ArrayList<>();
     List<Model.Persona> personas = new ArrayList<>();
     List<Model.Lorebook> lorebooks = new ArrayList<>();
-    String userAvatar = "img/user-default.png";
+    String userAvatar = Avatar.USER;
     /** The persona locked to the open chat, 0 for none. */
     long chatPersona;
     List<String> models = new ArrayList<>();
@@ -510,7 +510,7 @@ final class App {
         boolean changed = settings.number("persona.current", 0) != id;
         settings.put("persona.current", id);
         if (changed && settings.flag("persona.show_notifications", true)) {
-            onInfo.accept("Your messages will now be sent as " + userName() + ".");
+            onInfo.accept("You're now chatting as " + userName() + ".");
         }
         onPersonas.run();
     }

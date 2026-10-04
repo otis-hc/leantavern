@@ -211,7 +211,7 @@ final class ChatView extends ScrollView {
         buttons.addView(editButton(Icon.CHECK, St.OK_GREEN70, true, this::save));
         buttons.addView(editButton(Icon.COPY, St.BLUR_TINT, true, () -> copy(draft)));
         buttons.addView(editButton(Icon.TRASH_CAN, St.BLUR_TINT, true, () -> Popups.confirm(shell,
-                "Are you sure you want to delete this message?", "Delete", () -> {
+                "Delete this message?", "Delete", () -> {
                     editingId = 0;
                     app.deleteMessage(m.id());
                 })));
@@ -297,7 +297,7 @@ final class ChatView extends ScrollView {
         Context c = getContext();
         LinearLayout block = Ui.column(c);
         block.setPadding(Ui.dp(c, 10), Ui.dp(c, 10), Ui.dp(c, 10), Ui.dp(c, 10));
-        TextView how = Ui.bold(Ui.body(c, "How to start chatting?"));
+        TextView how = Ui.bold(Ui.body(c, "Getting started"));
         how.setTextSize(St.FONT * 1.1f);
         block.addView(how, Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
         block.addView(Ui.body(c, "1. Connect to an API.\n2. Pick a character."), Ui.fill());
@@ -405,7 +405,7 @@ final class ChatView extends ScrollView {
             app.settings.put(RECENT + "pinned", a);
             refresh();
         }), Ui.margins(c, Ui.wrap(), 5, 0, 0, 0));
-        head.addView(chatAction(Icon.EDIT, false, () -> Popups.text(shell, "Enter the new name for the chat:",
+        head.addView(chatAction(Icon.EDIT, false, () -> Popups.text(shell, "Rename this chat:",
                 chat.title(), 1, name -> {
                     if (!name.isBlank()) app.renameChat(chat.id(), name.trim(), this::refresh);
                 })), Ui.margins(c, Ui.wrap(), 5, 0, 0, 0));

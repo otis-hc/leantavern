@@ -87,7 +87,7 @@ final class Shell {
         LinearLayout sheld = Ui.column(c);
         chat = new ChatView(this);
         sheld.addView(chat, new LinearLayout.LayoutParams(-1, 0, 1));
-        input = Ui.textPole(c, "Not connected to API!", 1);
+        input = Ui.textPole(c, "Connect to an API first", 1);
         form = sendForm();
         sheld.addView(form, Ui.margins(c, Ui.fill(), 0, 1, 0, 0));
         body.addView(sheld, new FrameLayout.LayoutParams(-1, -1));
@@ -109,7 +109,7 @@ final class Shell {
             if (panels[Drawer.WORLD_INFO.ordinal()] instanceof WorldInfoPanel p) p.refresh();
         };
         app.onConnection = () -> {
-            input.setHint(app.connected ? "Type a message..." : "Not connected to API!");
+            input.setHint(app.connected ? "Type a message..." : "Connect to an API first");
             if (panels[Drawer.API.ordinal()] instanceof ApiPanel p) p.refresh();
         };
         app.onError = this::error;

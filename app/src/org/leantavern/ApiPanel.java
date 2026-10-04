@@ -38,7 +38,7 @@ final class ApiPanel implements Shell.Panel {
 
         f.h4("API Key (optional)");
         key = secretRow(f, "api.key");
-        f.note("For privacy reasons, your API key will be hidden after you click 'Connect'.");
+        f.note("Once saved, the key can't be shown again, only replaced or removed.");
 
         f.h4("Model");
         model = f.input("api.model", "Enter a Model ID");
