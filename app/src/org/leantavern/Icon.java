@@ -89,6 +89,8 @@ final class Icon {
     static final char SPARKLES = '\ue2ca';
     static final char COPY = '\uf0c5';
     static final char ELLIPSIS = '\uf141';
+    static final char CODE_BRANCH = '\uf126';
+    static final char GHOST = '\uf6e2';
     static final char CHEVRON_UP = '\uf077';
     static final char SHIELD_HALVED = '\uf3ed';
 }

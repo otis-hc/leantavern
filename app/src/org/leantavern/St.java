@@ -25,6 +25,7 @@ final class St {
     static final int BLACK50 = 0x80000000;
     static final int BLACK70 = 0xB3000000;
     static final int WHITE30 = 0x4DFFFFFF;
+    static final int GREY30 = 0xFF323232;
     static final int GREY30A = 0x4D323232;
     static final int CRIMSON70 = 0xB3640000;
     static final int OK_GREEN70 = 0xB3006400;

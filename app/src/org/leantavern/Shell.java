@@ -86,7 +86,13 @@ final class Shell {
         FrameLayout body = new FrameLayout(c);
         LinearLayout sheld = Ui.column(c);
         chat = new ChatView(this);
-        sheld.addView(chat, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout chatFrame = new FrameLayout(c);
+        chatFrame.addView(chat, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams jumpAt = (FrameLayout.LayoutParams) chat.jump.getLayoutParams();
+        jumpAt.gravity = Gravity.BOTTOM | Gravity.END;
+        jumpAt.setMargins(0, 0, Ui.dp(c, 12), Ui.dp(c, 12));
+        chatFrame.addView(chat.jump, jumpAt);
+        sheld.addView(chatFrame, new LinearLayout.LayoutParams(-1, 0, 1));
         input = Ui.textPole(c, "Connect to an API first", 1);
         form = sendForm();
         sheld.addView(form, Ui.margins(c, Ui.fill(), 0, 1, 0, 0));

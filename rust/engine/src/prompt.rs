@@ -274,13 +274,12 @@ fn history(
     fill: &impl Fn(&str) -> String,
 ) -> Vec<ChatMessage> {
     let mut history = Vec::new();
-    for m in input.history.iter().rev() {
-        let named = !m.is_system
-            && match input.names {
-                Names::Never => false,
-                Names::PastPersonas => m.is_user && m.name != input.persona.name,
-                Names::Always => true,
-            };
+    for m in input.history.iter().rev().filter(|m| !m.is_system) {
+        let named = match input.names {
+            Names::Never => false,
+            Names::PastPersonas => m.is_user && m.name != input.persona.name,
+            Names::Always => true,
+        };
         let content = if named {
             format!("{}: {}", m.name, fill(m.text()))
         } else {
@@ -291,10 +290,10 @@ fn history(
         };
         budget = left;
         history.push(ChatMessage {
-            role: match (m.is_system, m.is_user) {
-                (true, _) => Role::System,
-                (_, true) => Role::User,
-                _ => Role::Assistant,
+            role: if m.is_user {
+                Role::User
+            } else {
+                Role::Assistant
             },
             content,
         });
@@ -391,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn lore_goes_in_place_and_history_fits_the_budget() {
+    fn lore_goes_in_place_and_history_skips_hidden_and_fits_the_budget() {
         let mut rng = rand::rng();
         let key = word(&mut rng);
         let character = Character {
@@ -407,6 +406,11 @@ mod tests {
         };
         let filler: String = (0..400).map(|_| 'x').collect();
         let mut history: Vec<Message> = (0..50).map(|_| say(filler.clone())).collect();
+        let hidden = format!("{} {}", word(&mut rng), word(&mut rng));
+        history.push(Message {
+            is_system: true,
+            ..say(hidden.clone())
+        });
         history.push(say(format!("about {key} today")));
         let persona = Persona {
             name: "Ann".into(),
@@ -450,5 +454,6 @@ mod tests {
         assert!(out.len() < 52);
         assert_eq!(out.iter().rev().nth(1).unwrap().content, "deep");
         assert!(out.last().unwrap().content.contains(&key));
+        assert!(out.iter().all(|m| !m.content.contains(&hidden)));
     }
 }

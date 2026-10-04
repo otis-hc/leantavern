@@ -83,6 +83,7 @@ fn characters(store: &Store, method: &str, args: &Value) -> Result<Value> {
             }
         }
         "chats.create" => json!(new_chat(store, id(args)?)?),
+        "chats.branch" => json!(branch_chat(store, id(args)?)?),
         "chats.recent" => {
             let a: Recent = arg(args)?;
             json!(store.recent_chats(a.max, &a.pinned)?)
@@ -141,6 +142,12 @@ fn messages(store: &Store, method: &str, args: &Value) -> Result<Value> {
             } else {
                 m.push_swipe(a.text);
             }
+            m
+        }
+        "messages.hide" => {
+            let a: Hide = arg(args)?;
+            let mut m = store.message(a.id)?;
+            m.is_system = a.hidden;
             m
         }
         "messages.rename_user" => {
@@ -227,6 +234,33 @@ fn new_chat(store: &Store, character_id: i64) -> Result<i64> {
         store.save_message(&greeting)?;
     }
     Ok(chat)
+}
+
+/// A branch of the chat up to `message_id`, named as `SillyTavern` does: "<chat> - Branch #<n>",
+/// the first free `n`, with any earlier branch suffix taken off.
+fn branch_chat(store: &Store, message_id: i64) -> Result<i64> {
+    let chat_id = store.message(message_id)?.chat_id;
+    let chats = store.chats(store.chat_character(chat_id)?)?;
+    let title = chats
+        .iter()
+        .find(|c| c.id == chat_id)
+        .map(|c| {
+            if c.name.is_empty() {
+                format!("Chat #{}", c.number)
+            } else {
+                c.name.clone()
+            }
+        })
+        .unwrap_or_default();
+    let base = match title.rsplit_once(" - Branch #") {
+        Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => &title,
+    };
+    let name = (1..=chats.len().saturating_add(1))
+        .map(|n| format!("{base} - Branch #{n}"))
+        .find(|name| chats.iter().all(|c| c.name != *name))
+        .unwrap_or_default();
+    store.branch_chat(message_id, &name)
 }
 
 /// The persona a chat opens with: the one locked to it, else those locked to its character (more
@@ -328,6 +362,12 @@ struct Send {
 struct Edit {
     id: i64,
     text: String,
+}
+
+#[derive(Deserialize)]
+struct Hide {
+    id: i64,
+    hidden: bool,
 }
 
 #[derive(Deserialize)]

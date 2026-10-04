@@ -42,15 +42,24 @@ final class Model {
         }
     }
 
-    /** One message (no timestamp); {@code swipes} are its alternative replies and {@code swipeId} the one shown. */
-    record Message(long id, String name, boolean isUser, boolean isSystem, List<String> swipes, int swipeId) {
+    /**
+     * One message (no timestamp); {@code swipes} are its alternative replies and {@code swipeId} the
+     * one shown. {@code reasoning} is each swipe's, by the same index.
+     */
+    record Message(long id, String name, boolean isUser, boolean isSystem, List<String> swipes, int swipeId,
+            List<String> reasoning) {
         String text() {
             return swipeId < swipes.size() ? swipes.get(swipeId) : "";
         }
 
+        String thoughts() {
+            return swipeId < reasoning.size() ? reasoning.get(swipeId) : "";
+        }
+
         static Message of(JSONObject o) {
             return new Message(o.optLong("id"), o.optString("name"), o.optBoolean("is_user"),
-                    o.optBoolean("is_system"), strings(o.optJSONArray("swipes")), o.optInt("swipe_id"));
+                    o.optBoolean("is_system"), strings(o.optJSONArray("swipes")), o.optInt("swipe_id"),
+                    strings(o.optJSONArray("reasoning")));
         }
     }
 

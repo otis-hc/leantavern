@@ -11,9 +11,12 @@ mkdir -p "$OUT/app" "$OUT/compare"
 CLASSES=$(mktemp -d)
 trap 'rm -rf "$CLASSES"' EXIT
 CP=$(ls "$L"/*.jar | grep -v -e runtime -e resources | paste -sd:)
-# App code builds against layoutlib's framework classes here, instead of android.jar.
+# App code builds against layoutlib's framework classes here, instead of android.jar. The activity
+# and the file picker use APIs layoutlib lacks: tools/preview/stubs stands in for them.
 javac -nowarn -encoding UTF-8 -cp "$CP" -d "$CLASSES" \
-    $(find app/src tools/preview/src -maxdepth 5 -name '*.java' -not -name 'MainActivity.java' -not -name 'Vault.java')
+    $(find app/src -maxdepth 5 -name '*.java' -not -name 'MainActivity.java' -not -name 'Vault.java' \
+        -not -name 'Documents.java') \
+    $(find tools/preview/src tools/preview/stubs -maxdepth 5 -name '*.java')
 RUN=(java -Xmx2g -cp "$CLASSES:$CP" org.leantavern.preview.Preview)
 SCREENS=("$@")
 [ $# -gt 0 ] || mapfile -t SCREENS < <("${RUN[@]}" --list)

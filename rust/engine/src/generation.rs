@@ -79,16 +79,27 @@ impl Engine {
         let store = Arc::clone(&self.store);
         let log = Arc::clone(&self.log);
         let task = self.runtime.spawn(async move {
+            let mut seen_field = None;
             let result = api::chat(&backend, &messages, &sampling, &log, |delta| {
                 if let Some(job) = lock(&jobs).as_mut() {
                     match delta {
                         Delta::Text(t) => job.text.push_str(t),
-                        Delta::Reasoning(r) => job.reasoning.push_str(r),
+                        Delta::Reasoning(r, field) => {
+                            job.reasoning.push_str(r);
+                            seen_field = Some(field);
+                        }
                     }
                 }
             })
             .await;
             drop(messages);
+            if let Some(field) = seen_field.filter(|f| *f != backend.reasoning_field) {
+                let learned = json!({ "url": backend.url, "field": field });
+                let saved = lock(&store).set_setting(config::REASONING_FIELD, &learned);
+                if let Err(e) = saved {
+                    log.write("error", || format!("saving the reasoning field: {e}"));
+                }
+            }
             if let Err(e) = &result {
                 log.write("error", || format!("generation: {e}"));
             }
@@ -400,7 +411,7 @@ fn finish(job: &mut Job, store: &Store, error: Option<Error>) {
     }
     job.finished = true;
     job.error = error.map(|e| e.to_string());
-    if job.text.trim().is_empty() {
+    if job.text.trim().is_empty() && job.reasoning.trim().is_empty() {
         return;
     }
     match save(job, store) {
@@ -431,6 +442,12 @@ fn save(job: &Job, store: &Store) -> Result<Message> {
         Mode::New | Mode::Swipe => {
             m.swipes.push(job.text.to_string());
             m.swipe_id = m.swipes.len().saturating_sub(1);
+        }
+    }
+    if !job.reasoning.is_empty() {
+        m.reasoning.resize(m.swipes.len(), String::new());
+        if let Some(r) = m.reasoning.get_mut(m.swipe_id) {
+            r.push_str(&job.reasoning);
         }
     }
     m.id = store.save_message(&m)?;

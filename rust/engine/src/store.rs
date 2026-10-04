@@ -412,6 +412,26 @@ impl Store {
         Ok(renamed)
     }
 
+    /// A new chat named `name` for the same character and persona, holding a copy of the messages
+    /// up to and including `message_id`; returns its id.
+    pub(crate) fn branch_chat(&self, message_id: i64, name: &str) -> Result<i64> {
+        let chat_id = self.message(message_id)?.chat_id;
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO chats (character_id, name, used, persona)
+             SELECT character_id, ?2, (SELECT max(used) + 1 FROM chats), persona FROM chats WHERE id = ?1",
+            params![chat_id, name],
+        )?;
+        let branch = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO messages (chat_id, data)
+             SELECT ?1, data FROM messages WHERE chat_id = ?2 AND id <= ?3 ORDER BY id",
+            params![branch, chat_id, message_id],
+        )?;
+        tx.commit()?;
+        Ok(branch)
+    }
+
     pub(crate) fn delete_chat(&self, id: i64) -> Result<()> {
         self.delete("chats", id)
     }
@@ -796,6 +816,48 @@ mod tests {
         }
         let wrong: [u8; KEY_BYTES] = rng.random();
         assert!(Store::open(&path, &wrong).is_err());
+    }
+
+    #[test]
+    fn a_branch_copies_the_chat_up_to_the_message() {
+        let mut rng = rand::rng();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db"), &rng.random()).unwrap();
+        let character_id = store.save_character(&Character::default()).unwrap();
+        let chat_id = store.create_chat(character_id, "").unwrap();
+        store
+            .lock_chat_persona(chat_id, rng.random_range(1..1000))
+            .unwrap();
+        let ids: Vec<i64> = (0..rng.random_range(2..20))
+            .map(|_| {
+                let m = Message {
+                    chat_id,
+                    is_system: rng.random(),
+                    swipes: vec![random_text(&mut rng, 50)],
+                    ..Default::default()
+                };
+                store.save_message(&m).unwrap()
+            })
+            .collect();
+        let at = rng.random_range(0..ids.len());
+        let name = random_text(&mut rng, 20);
+
+        let branch = store.branch_chat(*ids.get(at).unwrap(), &name).unwrap();
+        let strip = |list: Vec<Message>| -> Vec<(bool, Vec<String>)> {
+            list.into_iter().map(|m| (m.is_system, m.swipes)).collect()
+        };
+        let mut expected = strip(store.messages(chat_id, usize::MAX, 0).unwrap());
+        expected.truncate(at + 1);
+        assert_eq!(
+            strip(store.messages(branch, usize::MAX, 0).unwrap()),
+            expected
+        );
+        let newest = store.chats(character_id).unwrap().remove(0);
+        assert_eq!((newest.id, newest.name), (branch, name));
+        assert_eq!(
+            store.chat_persona(branch).unwrap(),
+            store.chat_persona(chat_id).unwrap()
+        );
     }
 
     #[test]

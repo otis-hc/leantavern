@@ -30,6 +30,8 @@ final class App {
 
     private static final long SAVE_DELAY_MS = 400;
     private static final long POLL_MS = 80;
+    /** Messages loaded at a time, as SillyTavern's "# Messages to Load". */
+    private static final int PAGE = 100;
 
     final Core core;
     final Settings settings;
@@ -41,6 +43,9 @@ final class App {
     Model.Character character;
     long chatId;
     List<Model.Message> chat = new ArrayList<>();
+    /** How many of the latest messages are loaded, and whether there are older ones. */
+    private int loaded = PAGE;
+    boolean olderMessages;
     List<Model.Persona> personas = new ArrayList<>();
     List<Model.Lorebook> lorebooks = new ArrayList<>();
     String userAvatar = Avatar.USER;
@@ -55,6 +60,7 @@ final class App {
     /** The generation in flight: its mode ("new", "swipe", "continue") and the text so far. */
     String generating;
     String streamText = "";
+    String streamReasoning = "";
 
     Runnable onChat = () -> {};
     Runnable onCharacters = () -> {};
@@ -201,6 +207,7 @@ final class App {
 
     void openChat(long id) {
         chatId = id;
+        loaded = PAGE;
         autoSelectPersona(id);
         reloadChat();
     }
@@ -209,14 +216,22 @@ final class App {
     void reloadChat() {
         if (chatId == 0) return;
         long id = chatId;
-        call("messages.list", args("chat_id", id), json -> {
+        int limit = loaded;
+        call("messages.list", args("chat_id", id, "limit", limit), json -> {
             try {
                 chat = Model.list(json, Model.Message::of);
             } catch (JSONException e) {
                 throw new IllegalStateException(e);
             }
+            olderMessages = chat.size() >= limit;
             onChat.run();
         });
+    }
+
+    /** Loads another page of older messages. */
+    void loadOlder() {
+        loaded += PAGE;
+        reloadChat();
     }
 
     void newChat() {
@@ -286,10 +301,10 @@ final class App {
 
     /** Shows another swipe of the last reply; past the last one, generates a new one. */
     void swipe(int delta) {
-        if (chat.isEmpty() || generating != null) return;
+        if (!lastIsReply() || generating != null) return;
         Model.Message last = chat.get(chat.size() - 1);
         int next = last.swipeId() + delta;
-        if (last.isUser() || next < 0) return;
+        if (next < 0) return;
         if (next >= last.swipes().size()) {
             generate("swipe");
             return;
@@ -305,8 +320,11 @@ final class App {
         generate(lastIsReply() ? "continue" : "new");
     }
 
-    private boolean lastIsReply() {
-        return !chat.isEmpty() && !chat.get(chat.size() - 1).isUser();
+    /** The last message is a reply that can be swiped or continued: not the user's, not hidden. */
+    boolean lastIsReply() {
+        if (chat.isEmpty()) return false;
+        Model.Message last = chat.get(chat.size() - 1);
+        return !last.isUser() && !last.isSystem();
     }
 
     void editMessage(long id, String text) {
@@ -325,6 +343,16 @@ final class App {
         call("messages.delete", args("id", id), m -> reloadChat());
     }
 
+    /** Hidden messages stay in the chat but are left out of the prompt. */
+    void hideMessage(long id, boolean hidden) {
+        call("messages.hide", args("id", id, "hidden", hidden), m -> reloadChat());
+    }
+
+    /** Opens a new chat holding a copy of this one up to the message. */
+    void branchChat(long messageId) {
+        call("chats.branch", args("id", messageId), id -> openChat(Long.parseLong(id)));
+    }
+
 
     // --- Generation ---
 
@@ -332,6 +360,7 @@ final class App {
         if (character == null || generating != null || core == null) return;
         generating = mode;
         streamText = "";
+        streamReasoning = "";
         onChat.run();
         flushSettings();
         call("generate.start", args("chat_id", chatId, "mode", mode), r -> poll(), this::generationEnded);
@@ -340,6 +369,7 @@ final class App {
     private void generationEnded() {
         generating = null;
         streamText = "";
+        streamReasoning = "";
         onChat.run();
     }
 
@@ -358,12 +388,14 @@ final class App {
             }
             if (state.optBoolean("running")) {
                 streamText = state.optString("text");
+                streamReasoning = state.optString("reasoning");
                 onStream.run();
                 main.postDelayed(this::poll, POLL_MS);
                 return;
             }
             generating = null;
             streamText = "";
+            streamReasoning = "";
             if (!state.isNull("error")) onError.accept(state.optString("error"));
             if (!state.isNull("warning")) onWarning.accept(state.optString("warning"));
             reloadChat();
@@ -376,9 +408,11 @@ final class App {
         List<Model.Message> out = new ArrayList<>(chat);
         Model.Message last = out.isEmpty() ? null : out.get(out.size() - 1);
         boolean onLast = last != null && !generating.equals("new");
-        String text = onLast && generating.equals("continue") ? last.text() + streamText : streamText;
+        boolean continuing = onLast && generating.equals("continue");
+        String text = continuing ? last.text() + streamText : streamText;
+        String thoughts = continuing ? last.thoughts() + streamReasoning : streamReasoning;
         Model.Message live = new Model.Message(onLast ? last.id() : 0, character.name(), false, false,
-                List.of(text.isEmpty() ? "..." : text), 0);
+                List.of(text.isEmpty() && thoughts.isEmpty() ? "..." : text), 0, List.of(thoughts));
         if (onLast) {
             out.set(out.size() - 1, live);
         } else {

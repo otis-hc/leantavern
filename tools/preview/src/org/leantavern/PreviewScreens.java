@@ -54,12 +54,12 @@ public final class PreviewScreens {
             app.character = marlo;
             app.chatId = 1;
             List<Model.Message> chat = new ArrayList<>();
-            chat.add(new Model.Message(1, "Marlo", false, false, List.of(GREETING), 0));
+            chat.add(new Model.Message(1, "Marlo", false, false, List.of(GREETING), 0, List.of()));
             chat.add(new Model.Message(2, "User", true, false,
-                    List.of("\"Thanks. Is there a room for the night?\" *I shake the rain off my coat.*"), 0));
+                    List.of("\"Thanks. Is there a room for the night?\" *I shake the rain off my coat.*"), 0, List.of()));
             chat.add(new Model.Message(3, "Marlo", false, false, List.of("...",
                     "\"Last one upstairs, with a window over the river.\" *He sets a brass key beside your bowl.* "
-                            + "\"Eat first. The stairs creak, but the bed doesn't.\"", "..."), 1));
+                            + "\"Eat first. The stairs creak, but the bed doesn't.\"", "..."), 1, List.of()));
             app.chat = chat;
             app.onChat.run();
             if (screen.equals("chat-edit")) shell.chat.edit(chat.get(1));

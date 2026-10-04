@@ -27,7 +27,12 @@ pub(crate) struct Backend {
     pub(crate) model: String,
     pub(crate) proxy: Option<Proxy>,
     pub(crate) extra: Extra,
+    /// Where this server puts reasoning: one of [`REASONING_FIELDS`].
+    pub(crate) reasoning_field: &'static str,
 }
+
+/// The message fields servers use for reasoning, the first the most common.
+pub(crate) const REASONING_FIELDS: [&str; 2] = ["reasoning_content", "reasoning"];
 
 /// "Additional Parameters": what the user adds to or takes out of every request.
 #[derive(Debug, Clone, Default)]
@@ -99,7 +104,8 @@ impl Default for Sampling {
 /// A piece of the reply as it arrives.
 pub(crate) enum Delta<'a> {
     Text(&'a str),
-    Reasoning(&'a str),
+    /// Reasoning, and the field (of [`REASONING_FIELDS`]) it came in.
+    Reasoning(&'a str, &'static str),
 }
 
 /// Lists the server's models.
@@ -140,6 +146,7 @@ pub(crate) async fn chat(
         messages,
         sampling,
         &backend.extra,
+        backend.reasoning_field,
     ))?);
     let request = client(backend.proxy.as_ref())?
         .post(url)
@@ -154,8 +161,8 @@ pub(crate) async fn chat(
         let message = parsed
             .pointer("/choices/0/message")
             .ok_or_else(|| response_error(&parsed))?;
-        if let Some(r) = reasoning(message) {
-            on_delta(Delta::Reasoning(r));
+        if let Some((r, field)) = reasoning(message) {
+            on_delta(Delta::Reasoning(r, field));
         }
         on_delta(Delta::Text(text(message)));
         return Ok(());
@@ -214,8 +221,8 @@ fn handle_event(line: &[u8], on_delta: &mut impl FnMut(Delta<'_>)) -> Result<boo
         return Err(Error::Invalid(format!("server error: {}", error_text(e))));
     }
     if let Some(delta) = event.pointer("/choices/0/delta") {
-        if let Some(r) = reasoning(delta) {
-            on_delta(Delta::Reasoning(r));
+        if let Some((r, field)) = reasoning(delta) {
+            on_delta(Delta::Reasoning(r, field));
         }
         on_delta(Delta::Text(text(delta)));
     }
@@ -229,20 +236,50 @@ fn text(message: &Value) -> &str {
         .unwrap_or_default()
 }
 
-fn reasoning(message: &Value) -> Option<&str> {
-    message
-        .get("reasoning_content")
-        .or_else(|| message.get("reasoning"))
-        .and_then(Value::as_str)
+fn reasoning(message: &Value) -> Option<(&str, &'static str)> {
+    REASONING_FIELDS
+        .into_iter()
+        .find_map(|field| Some((message.get(field)?.as_str()?, field)))
 }
 
-fn request_body(model: &str, messages: &[ChatMessage], s: &Sampling, extra: &Extra) -> Value {
+/// The messages as sent. A last assistant message holding a `<thinking>` block is the model's
+/// reasoning so far: the block moves to `reasoning_field`, so the model carries it on.
+fn messages_json(messages: &[ChatMessage], reasoning_field: &str) -> Value {
+    let mut out = json!(messages);
+    if let Some(last) = messages.last().filter(|m| m.role == Role::Assistant)
+        && let Some((content, thinking)) = split_thinking(&last.content)
+        && let Some(sent) = out
+            .as_array_mut()
+            .and_then(|a| a.last_mut())
+            .and_then(Value::as_object_mut)
+    {
+        sent.insert("content".into(), json!(content));
+        sent.insert(reasoning_field.into(), json!(thinking));
+    }
+    out
+}
+
+/// The text around the first `<thinking>` block, and the block's inside, which runs to the end
+/// when it isn't closed.
+fn split_thinking(text: &str) -> Option<(String, &str)> {
+    let (before, rest) = text.split_once("<thinking>")?;
+    let (inside, after) = rest.split_once("</thinking>").unwrap_or((rest, ""));
+    Some((format!("{before}{after}"), inside))
+}
+
+fn request_body(
+    model: &str,
+    messages: &[ChatMessage],
+    s: &Sampling,
+    extra: &Extra,
+    reasoning_field: &str,
+) -> Value {
     let neutral = Sampling::default();
     let mut body = Map::new();
     if !model.is_empty() {
         body.insert("model".into(), json!(model));
     }
-    body.insert("messages".into(), json!(messages));
+    body.insert("messages".into(), messages_json(messages, reasoning_field));
     body.insert("max_tokens".into(), json!(s.max_tokens));
     body.insert("stream".into(), json!(s.stream));
     for (name, value, default) in [
@@ -555,7 +592,13 @@ mod tests {
             role: Role::User,
             content: "hi".into(),
         }];
-        let neutral = request_body("", &messages, &Sampling::default(), &Extra::default());
+        let neutral = request_body(
+            "",
+            &messages,
+            &Sampling::default(),
+            &Extra::default(),
+            REASONING_FIELDS[0],
+        );
         let keys: Vec<&str> = neutral
             .as_object()
             .unwrap()
@@ -577,12 +620,45 @@ mod tests {
                 exclude: vec!["stream".into()],
                 headers: Vec::new(),
             },
+            REASONING_FIELDS[0],
         );
         assert_eq!(changed.get("temperature"), Some(&json!(temperature)));
         assert_eq!(changed.get("model"), Some(&json!("m")));
         assert_eq!(changed.get("top_k"), Some(&json!(40)));
         assert_eq!(changed.get("stream"), None);
         assert_eq!(changed.as_object().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn a_last_assistant_thinking_block_goes_to_the_reasoning_field() {
+        let mut rng = rand::rng();
+        let mut word = || -> String {
+            (0..rng.random_range(4..12))
+                .map(|_| rng.random_range('a'..='z'))
+                .collect()
+        };
+        let (before, thought, after, field) = (word(), word(), word(), word());
+        let say = |role, content: String| ChatMessage { role, content };
+        let mut messages = vec![
+            say(Role::Assistant, format!("<thinking>{thought}</thinking>")),
+            say(Role::User, word()),
+            say(Role::Assistant, format!("{before}<thinking>{thought}")),
+        ];
+        let sent = messages_json(&messages, &field);
+        assert_eq!(sent.pointer("/0"), Some(&json!(messages.first())));
+        assert_eq!(
+            sent.pointer("/2"),
+            Some(&json!({ "role": "assistant", "content": before, field.as_str(): thought }))
+        );
+
+        let closed = format!("{before}<thinking>{thought}</thinking>{after}");
+        messages.push(say(Role::Assistant, closed));
+        let sent = messages_json(&messages, &field);
+        assert_eq!(sent.pointer("/3/content"), Some(&json!(before + &after)));
+        assert_eq!(sent.pointer(&format!("/3/{field}")), Some(&json!(thought)));
+
+        messages.push(say(Role::User, format!("<thinking>{thought}")));
+        assert_eq!(messages_json(&messages, &field), json!(messages));
     }
 
     #[test]

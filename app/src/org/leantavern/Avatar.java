@@ -58,13 +58,15 @@ final class Avatar extends View {
         });
     }
 
+    /** {@code sizeDp} unless the layout sets an exact size. */
     @Override
     protected void onMeasure(int w, int h) {
-        setMeasuredDimension(size, size);
+        setMeasuredDimension(resolveSize(size, w), resolveSize(size, h));
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
+        int size = Math.min(getWidth(), getHeight());
         float r = size / 2f;
         clip.reset();
         clip.addCircle(r, r, r, Path.Direction.CW);

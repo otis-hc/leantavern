@@ -1,7 +1,7 @@
 //! The app's settings, stored as one flat JSON object (`{"openai.temp": 0.7, ...}`), read with
 //! types and defaults: a missing or malformed value is its default, never an error.
 
-use crate::api::{Backend, Extra, Proxy, ProxyKind};
+use crate::api::{Backend, Extra, Proxy, ProxyKind, REASONING_FIELDS};
 use crate::error::{Error, Result};
 use crate::model::Persona;
 use crate::store::Store;
@@ -9,6 +9,9 @@ use serde_json::Value;
 
 /// The settings row's key.
 pub(crate) const SETTINGS: &str = "settings";
+/// The reasoning field a server last replied with: `{"url": ..., "field": ...}`. Learned by the
+/// engine, so it lives apart from the app's settings.
+pub(crate) const REASONING_FIELD: &str = "api.reasoning_field";
 
 pub(crate) struct Config(Value);
 
@@ -113,6 +116,14 @@ pub(crate) fn backend(store: &Store) -> Result<Backend> {
         })
     })
     .transpose()?;
+    let learned = store.setting(REASONING_FIELD)?.unwrap_or_default();
+    let reasoning_field = REASONING_FIELDS
+        .into_iter()
+        .find(|f| {
+            learned.get("url") == Some(&Value::from(url.as_str()))
+                && learned.get("field") == Some(&Value::from(*f))
+        })
+        .unwrap_or(REASONING_FIELDS[0]);
     Ok(Backend {
         url,
         key: store.secret("api.key")?.unwrap_or_default(),
@@ -136,6 +147,7 @@ pub(crate) fn backend(store: &Store) -> Result<Backend> {
                 .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect(),
         },
+        reasoning_field,
     })
 }
 

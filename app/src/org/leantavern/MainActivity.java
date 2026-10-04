@@ -153,7 +153,10 @@ public final class MainActivity extends Activity {
         };
     }
 
-    /** A tap outside the focused field (not on another field) hides the keyboard and drops the focus. */
+    /**
+     * A tap outside the focused field (not on another field) hides the keyboard and drops the focus;
+     * a tap outside a message's open actions closes them.
+     */
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
         View before = getCurrentFocus();
@@ -161,15 +164,18 @@ public final class MainActivity extends Activity {
         if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
             downX = e.getRawX();
             downY = e.getRawY();
-        } else if (e.getActionMasked() == MotionEvent.ACTION_UP && before instanceof EditText field
-                && getCurrentFocus() == field) {
-            int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+            return handled;
+        }
+        if (e.getActionMasked() != MotionEvent.ACTION_UP) return handled;
+        int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        boolean tap = Math.abs(e.getRawX() - downX) < slop && Math.abs(e.getRawY() - downY) < slop;
+        int x = (int) e.getRawX();
+        int y = (int) e.getRawY();
+        if (tap && shell != null) shell.chat.tappedAt(x, y);
+        if (before instanceof EditText field && getCurrentFocus() == field) {
             Rect bounds = new Rect();
             // A keyword box counts as its field.
             (field.getParent() instanceof Chips box ? box : field).getGlobalVisibleRect(bounds);
-            boolean tap = Math.abs(e.getRawX() - downX) < slop && Math.abs(e.getRawY() - downY) < slop;
-            int x = (int) e.getRawX();
-            int y = (int) e.getRawY();
             if (tap && !bounds.contains(x, y) && (shell == null || !shell.inSendForm(x, y))) {
                 getSystemService(InputMethodManager.class).hideSoftInputFromWindow(field.getWindowToken(), 0);
                 field.clearFocus();
