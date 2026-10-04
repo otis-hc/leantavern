@@ -1,0 +1,627 @@
+//! Everything the app keeps, in one `SQLCipher` database: pages and WAL are encrypted, temp data and
+//! the WAL index stay in memory, nothing else is written. Records are JSON in a `data` column next
+//! to the columns they're listed, sorted or joined by. No clock time is stored anywhere: recency is a counter (`chats.used`).
+
+use crate::error::{Error, Result};
+use crate::model::{Character, CharacterSummary, Chat, LoreEntry, Lorebook, Message, Persona};
+use rusqlite::{Connection, OptionalExtension, ToSql, params};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::fmt::Write;
+use std::path::Path;
+use zeroize::Zeroizing;
+
+/// Length of the database key: 256 bits, used raw by `SQLCipher`.
+pub const KEY_BYTES: usize = 32;
+
+const EXCERPT_CHARS: usize = 120;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS characters (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    fav INTEGER NOT NULL,
+    version TEXT NOT NULL,
+    excerpt TEXT NOT NULL,
+    data TEXT NOT NULL,
+    avatar BLOB
+);
+CREATE TABLE IF NOT EXISTS chats (
+    id INTEGER PRIMARY KEY,
+    character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    used INTEGER NOT NULL,
+    persona INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY,
+    chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS personas (id INTEGER PRIMARY KEY, name TEXT NOT NULL, data TEXT NOT NULL, avatar BLOB);
+CREATE TABLE IF NOT EXISTS lorebooks (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS lore_entries (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chats_by_character ON chats(character_id, used);
+CREATE INDEX IF NOT EXISTS messages_by_chat ON messages(chat_id, id);
+CREATE INDEX IF NOT EXISTS entries_by_book ON lore_entries(book_id);
+PRAGMA user_version = 2;
+";
+
+/// Changes from each older `user_version` to the next.
+const MIGRATIONS: [&str; 1] = ["ALTER TABLE chats ADD COLUMN persona INTEGER NOT NULL DEFAULT 0;"];
+
+pub(crate) struct Store {
+    db: Connection,
+}
+
+impl Store {
+    /// Opens (or creates) the database at `path`, encrypted with the raw 256-bit `key`.
+    pub(crate) fn open(path: &Path, key: &[u8; KEY_BYTES]) -> Result<Self> {
+        // Exclusive locking keeps WAL's index in memory: no unencrypted `-shm` file. One from an
+        // older version or a killed run is stale and goes.
+        let shm = path.with_extension("db-shm");
+        if shm.exists() {
+            std::fs::remove_file(shm)?;
+        }
+        let db = Connection::open(path)?;
+        // No SQLCipher log (it would reach logcat), and its memory wiped on free.
+        db.execute_batch("PRAGMA cipher_log_level = NONE; PRAGMA cipher_memory_security = ON;")?;
+        let mut hex = Zeroizing::new(String::new());
+        for b in key {
+            let _ = write!(hex, "{b:02x}");
+        }
+        // The raw-key form skips SQLCipher's passphrase KDF: the key is already random.
+        db.execute_batch(&Zeroizing::new(format!(
+            "PRAGMA key = \"x'{}'\";",
+            hex.as_str()
+        )))?;
+        db.execute_batch(
+            "PRAGMA locking_mode = EXCLUSIVE; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;
+             PRAGMA temp_store = MEMORY; PRAGMA journal_mode = WAL;",
+        )?;
+        let version: u16 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > 0 {
+            for step in MIGRATIONS
+                .iter()
+                .skip(usize::from(version).saturating_sub(1))
+            {
+                db.execute_batch(step)?;
+            }
+        }
+        db.execute_batch(SCHEMA)?;
+        Ok(Self { db })
+    }
+
+    // --- Settings and secrets ---
+
+    pub(crate) fn setting(&self, key: &str) -> Result<Option<serde_json::Value>> {
+        let raw: Option<Zeroizing<String>> = self
+            .db
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0).map(Zeroizing::new)
+            })
+            .optional()?;
+        Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
+    }
+
+    pub(crate) fn set_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, Zeroizing::new(value.to_string()).as_str()],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn secret(&self, key: &str) -> Result<Option<Zeroizing<String>>> {
+        Ok(self
+            .db
+            .query_row("SELECT value FROM secrets WHERE key = ?1", [key], |r| {
+                r.get(0).map(Zeroizing::new)
+            })
+            .optional()?)
+    }
+
+    /// An empty `value` removes the secret.
+    pub(crate) fn set_secret(&self, key: &str, value: &str) -> Result<()> {
+        if value.is_empty() {
+            self.db
+                .execute("DELETE FROM secrets WHERE key = ?1", [key])?;
+        } else {
+            self.db.execute(
+                "INSERT INTO secrets (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?;
+        }
+        Ok(())
+    }
+
+    // --- Characters ---
+
+    pub(crate) fn characters(&self) -> Result<Vec<CharacterSummary>> {
+        let mut stmt = self.db.prepare(
+            "SELECT c.id, c.name, c.fav, c.version, c.excerpt, json_extract(c.data, '$.tags'),
+                    (SELECT count(*) FROM chats WHERE character_id = c.id),
+                    (SELECT coalesce(max(used), 0) FROM chats WHERE character_id = c.id),
+                    length(c.data)
+             FROM characters c ORDER BY c.name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                CharacterSummary {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    fav: r.get(2)?,
+                    character_version: r.get(3)?,
+                    excerpt: r.get(4)?,
+                    tags: Vec::new(),
+                    chats: r.get(6)?,
+                    recent: r.get(7)?,
+                    size: r.get(8)?,
+                },
+                r.get::<_, Option<String>>(5)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (mut summary, tags) = row?;
+            if let Some(tags) = tags {
+                summary.tags = serde_json::from_str(&tags)?;
+            }
+            Ok(summary)
+        })
+        .collect()
+    }
+
+    pub(crate) fn character(&self, id: i64) -> Result<Character> {
+        self.one("SELECT id, data FROM characters WHERE id = ?1", id)
+    }
+
+    /// Inserts when `id` is 0, otherwise replaces; returns the id.
+    pub(crate) fn save_character(&self, c: &Character) -> Result<i64> {
+        let excerpt: String = c.description.chars().take(EXCERPT_CHARS).collect();
+        self.upsert(
+            "characters",
+            c.id,
+            c,
+            &[
+                ("name", &c.name),
+                ("fav", &c.fav),
+                ("version", &c.version),
+                ("excerpt", &excerpt),
+            ],
+        )
+    }
+
+    /// Every tag on any character, sorted, each once.
+    pub(crate) fn tags(&self) -> Result<Vec<String>> {
+        let all: Vec<Character> = self.all("SELECT id, data FROM characters", [])?;
+        let tags: std::collections::BTreeSet<String> =
+            all.into_iter().flat_map(|c| c.tags).collect();
+        Ok(tags.into_iter().collect())
+    }
+
+    /// Renames a tag on every character (`to` `None`: takes it off them); returns how many changed.
+    pub(crate) fn retag(&self, from: &str, to: Option<&str>) -> Result<usize> {
+        let all: Vec<Character> = self.all("SELECT id, data FROM characters", [])?;
+        let mut changed = 0_usize;
+        for mut c in all {
+            if !c.tags.iter().any(|t| t == from) {
+                continue;
+            }
+            c.tags.retain(|t| t != from);
+            if let Some(to) = to
+                && !c.tags.iter().any(|t| t == to)
+            {
+                c.tags.push(to.to_owned());
+            }
+            self.save_character(&c)?;
+            changed = changed.saturating_add(1);
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn delete_character(&self, id: i64) -> Result<()> {
+        self.delete("characters", id)
+    }
+
+    // --- Chats and messages ---
+
+    /// The character's chats, most recently used first.
+    pub(crate) fn chats(&self, character_id: i64) -> Result<Vec<Chat>> {
+        let mut stmt = self.db.prepare(
+            "SELECT c.id, c.name,
+                    (SELECT count(*) FROM chats WHERE character_id = c.character_id AND id <= c.id),
+                    (SELECT count(*) FROM messages WHERE chat_id = c.id),
+                    (SELECT data FROM messages WHERE chat_id = c.id ORDER BY id DESC LIMIT 1)
+             FROM chats c WHERE c.character_id = ?1 ORDER BY c.used DESC",
+        )?;
+        let rows = stmt.query_map([character_id], |r| {
+            Ok((
+                Chat {
+                    id: r.get(0)?,
+                    character_id,
+                    name: r.get(1)?,
+                    number: r.get(2)?,
+                    messages: r.get(3)?,
+                    last: String::new(),
+                },
+                r.get::<_, Option<String>>(4)?.map(Zeroizing::new),
+            ))
+        })?;
+        rows.map(|row| {
+            let (mut chat, last) = row?;
+            if let Some(data) = last {
+                let m: Message = serde_json::from_str(&data)?;
+                chat.last = m.text().chars().take(EXCERPT_CHARS).collect();
+            }
+            Ok(chat)
+        })
+        .collect()
+    }
+
+    pub(crate) fn latest_chat(&self, character_id: i64) -> Result<Option<i64>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT id FROM chats WHERE character_id = ?1 ORDER BY used DESC LIMIT 1",
+                [character_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn chat_character(&self, chat_id: i64) -> Result<i64> {
+        self.db
+            .query_row(
+                "SELECT character_id FROM chats WHERE id = ?1",
+                [chat_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| Error::Invalid(format!("no chat {chat_id}")))
+    }
+
+    pub(crate) fn create_chat(&self, character_id: i64, name: &str) -> Result<i64> {
+        self.db.execute(
+            "INSERT INTO chats (character_id, name, used)
+             VALUES (?1, ?2, (SELECT coalesce(max(used), 0) + 1 FROM chats))",
+            params![character_id, name],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// The persona locked to the chat, 0 for none.
+    pub(crate) fn chat_persona(&self, chat_id: i64) -> Result<i64> {
+        Ok(self
+            .db
+            .query_row("SELECT persona FROM chats WHERE id = ?1", [chat_id], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    pub(crate) fn lock_chat_persona(&self, chat_id: i64, persona: i64) -> Result<()> {
+        self.db.execute(
+            "UPDATE chats SET persona = ?2 WHERE id = ?1",
+            params![chat_id, persona],
+        )?;
+        Ok(())
+    }
+
+    /// Names every user message in the chat `name`; returns how many there were.
+    pub(crate) fn rename_user_messages(&self, chat_id: i64, name: &str) -> Result<usize> {
+        let mut renamed = 0_usize;
+        for mut m in self.messages(chat_id, usize::MAX, 0)? {
+            if m.is_user && m.name != name {
+                name.clone_into(&mut m.name);
+                self.upsert("messages", m.id, &m, &[("chat_id", &m.chat_id)])?;
+                renamed = renamed.saturating_add(1);
+            }
+        }
+        Ok(renamed)
+    }
+
+    pub(crate) fn delete_chat(&self, id: i64) -> Result<()> {
+        self.delete("chats", id)
+    }
+
+    /// Up to `limit` messages before `before` (0: the newest), oldest first.
+    pub(crate) fn messages(&self, chat_id: i64, limit: usize, before: i64) -> Result<Vec<Message>> {
+        let before = if before <= 0 { i64::MAX } else { before };
+        let mut stmt = self.db.prepare(
+            "SELECT id, data FROM messages WHERE chat_id = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![chat_id, before, i64::try_from(limit).unwrap_or(i64::MAX)],
+            id_and_data,
+        )?;
+        let mut list: Vec<Message> = rows
+            .map(|row| {
+                let (id, data) = row?;
+                let mut m: Message = serde_json::from_str(&data)?;
+                m.id = id;
+                m.chat_id = chat_id;
+                Ok(m)
+            })
+            .collect::<Result<_>>()?;
+        list.reverse();
+        Ok(list)
+    }
+
+    pub(crate) fn message(&self, id: i64) -> Result<Message> {
+        let mut m: Message = self.one("SELECT id, data FROM messages WHERE id = ?1", id)?;
+        m.chat_id = self
+            .db
+            .query_row("SELECT chat_id FROM messages WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })?;
+        Ok(m)
+    }
+
+    /// Saves the message and moves its chat to the front of the recently used; returns the id.
+    pub(crate) fn save_message(&self, m: &Message) -> Result<i64> {
+        let id = self.upsert("messages", m.id, m, &[("chat_id", &m.chat_id)])?;
+        self.db.execute(
+            "UPDATE chats SET used = (SELECT max(used) + 1 FROM chats) WHERE id = ?1",
+            [m.chat_id],
+        )?;
+        Ok(id)
+    }
+
+    pub(crate) fn delete_message(&self, id: i64) -> Result<()> {
+        self.delete("messages", id)
+    }
+
+    // --- Personas ---
+
+    pub(crate) fn personas(&self) -> Result<Vec<Persona>> {
+        self.all(
+            "SELECT id, data FROM personas ORDER BY name COLLATE NOCASE",
+            [],
+        )
+    }
+
+    pub(crate) fn persona(&self, id: i64) -> Result<Option<Persona>> {
+        self.one("SELECT id, data FROM personas WHERE id = ?1", id)
+            .map(Some)
+            .or_else(|e| match e {
+                Error::Db(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                e => Err(e),
+            })
+    }
+
+    pub(crate) fn save_persona(&self, p: &Persona) -> Result<i64> {
+        self.upsert("personas", p.id, p, &[("name", &p.name)])
+    }
+
+    /// Refuses to delete the last persona: there's always one to speak as.
+    pub(crate) fn delete_persona(&self, id: i64) -> Result<()> {
+        let count: i64 = self
+            .db
+            .query_row("SELECT count(*) FROM personas", [], |r| r.get(0))?;
+        if count <= 1 {
+            return Err(Error::Invalid("you need at least one persona".into()));
+        }
+        self.delete("personas", id)
+    }
+
+    // --- Lorebooks ---
+
+    pub(crate) fn lorebooks(&self) -> Result<Vec<Lorebook>> {
+        let mut stmt = self.db.prepare(
+            "SELECT b.id, b.name, (SELECT count(*) FROM lore_entries WHERE book_id = b.id)
+             FROM lorebooks b ORDER BY b.name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Lorebook {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                entries: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn save_lorebook(&self, id: i64, name: &str) -> Result<i64> {
+        self.db.execute(
+            "INSERT INTO lorebooks (id, name) VALUES (NULLIF(?1, 0), ?2)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name",
+            params![id, name],
+        )?;
+        Ok(if id == 0 {
+            self.db.last_insert_rowid()
+        } else {
+            id
+        })
+    }
+
+    pub(crate) fn delete_lorebook(&self, id: i64) -> Result<()> {
+        self.delete("lorebooks", id)
+    }
+
+    pub(crate) fn entries(&self, book_id: i64) -> Result<Vec<LoreEntry>> {
+        let mut list: Vec<LoreEntry> = self.all(
+            "SELECT id, data FROM lore_entries WHERE book_id = ?1 ORDER BY id",
+            [book_id],
+        )?;
+        for e in &mut list {
+            e.book_id = book_id;
+        }
+        Ok(list)
+    }
+
+    pub(crate) fn save_entry(&self, e: &LoreEntry) -> Result<i64> {
+        self.upsert("lore_entries", e.id, e, &[("book_id", &e.book_id)])
+    }
+
+    pub(crate) fn delete_entry(&self, id: i64) -> Result<()> {
+        self.delete("lore_entries", id)
+    }
+
+    // --- Helpers ---
+
+    fn one<T: DeserializeOwned + HasId>(&self, sql: &str, id: i64) -> Result<T> {
+        let (id, data) = self.db.query_row(sql, [id], id_and_data)?;
+        let mut item: T = serde_json::from_str(&data)?;
+        item.set_id(id);
+        Ok(item)
+    }
+
+    fn all<T: DeserializeOwned + HasId>(
+        &self,
+        sql: &str,
+        args: impl rusqlite::Params,
+    ) -> Result<Vec<T>> {
+        let mut stmt = self.db.prepare(sql)?;
+        let rows = stmt.query_map(args, id_and_data)?;
+        rows.map(|row| {
+            let (id, data) = row?;
+            let mut item: T = serde_json::from_str(&data)?;
+            item.set_id(id);
+            Ok(item)
+        })
+        .collect()
+    }
+
+    /// Inserts when `id` is 0, otherwise replaces. `table` and the column names are compile-time
+    /// names, never user input.
+    fn upsert(
+        &self,
+        table: &str,
+        id: i64,
+        item: &impl Serialize,
+        columns: &[(&str, &dyn ToSql)],
+    ) -> Result<i64> {
+        if id < 0 {
+            return Err(Error::Invalid(format!("bad id {id}")));
+        }
+        let data = Zeroizing::new(serde_json::to_string(item)?);
+        let (mut names, mut marks, mut sets) = (String::new(), String::new(), String::new());
+        // ?1 and ?2 are the id and the JSON.
+        for ((name, _), mark) in columns.iter().zip(3_usize..) {
+            // Writing to a String can't fail.
+            let _ = write!(names, ", {name}");
+            let _ = write!(marks, ", ?{mark}");
+            let _ = write!(sets, ", {name} = excluded.{name}");
+        }
+        let sql = format!(
+            "INSERT INTO {table} (id, data{names}) VALUES (NULLIF(?1, 0), ?2{marks})
+             ON CONFLICT(id) DO UPDATE SET data = excluded.data{sets}"
+        );
+        let data = data.as_str();
+        let mut args: Vec<&dyn ToSql> = vec![&id, &data];
+        args.extend(columns.iter().map(|(_, v)| *v));
+        self.db.execute(&sql, args.as_slice())?;
+        Ok(if id == 0 {
+            self.db.last_insert_rowid()
+        } else {
+            id
+        })
+    }
+
+    fn delete(&self, table: &str, id: i64) -> Result<()> {
+        self.db
+            .execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])?;
+        Ok(())
+    }
+}
+
+fn id_and_data(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Zeroizing<String>)> {
+    Ok((r.get(0)?, Zeroizing::new(r.get(1)?)))
+}
+
+/// Records keep their row id in the JSON-free `id` column.
+trait HasId {
+    fn set_id(&mut self, id: i64);
+}
+
+macro_rules! has_id {
+    ($($t:ty),*) => {$(impl HasId for $t {
+        fn set_id(&mut self, id: i64) {
+            self.id = id;
+        }
+    })*};
+}
+
+has_id!(Character, Message, Persona, LoreEntry);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::RngExt;
+
+    fn random_text(rng: &mut impl rand::Rng, len: usize) -> String {
+        (0..len)
+            .map(|_| rng.random_range('\u{20}'..='\u{2fff}'))
+            .collect()
+    }
+
+    #[test]
+    fn records_survive_reopen_and_need_the_key() {
+        let mut rng = rand::rng();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let key: [u8; KEY_BYTES] = rng.random();
+
+        let character = Character {
+            name: random_text(&mut rng, 12),
+            description: random_text(&mut rng, 400),
+            alternate_greetings: vec![random_text(&mut rng, 50); 3],
+            ..Default::default()
+        };
+        let message = Message {
+            swipes: vec![random_text(&mut rng, 200), random_text(&mut rng, 200)],
+            swipe_id: 1,
+            ..Default::default()
+        };
+        let secret = random_text(&mut rng, 40);
+        {
+            let store = Store::open(&path, &key).unwrap();
+            let character_id = store.save_character(&character).unwrap();
+            let chat_id = store.create_chat(character_id, "").unwrap();
+            store.create_chat(character_id, "").unwrap();
+            store
+                .save_message(&Message {
+                    chat_id,
+                    ..message.clone()
+                })
+                .unwrap();
+            store.set_secret("api.key", &secret).unwrap();
+        }
+
+        let store = Store::open(&path, &key).unwrap();
+        let id = store.characters().unwrap().first().unwrap().id;
+        assert_eq!(store.character(id).unwrap(), Character { id, ..character });
+        // The first chat was used last, so it leads, still numbered by when it was started.
+        let chats = store.chats(id).unwrap();
+        let chat = chats.first().unwrap();
+        assert_eq!((chat.number, chat.messages), (1, 1));
+        assert_eq!(
+            store
+                .messages(chat.id, 10, 0)
+                .unwrap()
+                .first()
+                .unwrap()
+                .text(),
+            message.text()
+        );
+        assert_eq!(store.secret("api.key").unwrap().as_deref(), Some(&secret));
+
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            let file = file.unwrap().path();
+            assert_ne!(file.extension().unwrap(), "db-shm");
+            let raw = std::fs::read(file).unwrap();
+            assert!(!raw.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        }
+        let wrong: [u8; KEY_BYTES] = rng.random();
+        assert!(Store::open(&path, &wrong).is_err());
+    }
+}

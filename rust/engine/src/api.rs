@@ -1,0 +1,562 @@
+//! Talking to OpenAI-compatible servers (`GET {base}/models`, `POST {base}/chat/completions`).
+//!
+//! Requests carry only what the server needs: no User-Agent, Origin, Referer, cookies or client
+//! identifiers, and only the sampler values the user moved off their neutral defaults. Each
+//! operation gets a fresh client, so nothing (connections, TLS sessions) links one to the next.
+
+use crate::error::{Error, Result};
+use crate::log::{self, Log};
+use rustls::crypto::CryptoProvider;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::fmt::Write;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use url::{Host, Url};
+use zeroize::Zeroizing;
+
+/// Bodies above this are refused: a misbehaving server can't fill the phone's memory.
+const MAX_BODY: usize = 8 << 20;
+
+/// The OpenAI-compatible server the user set up in the API panel.
+pub(crate) struct Backend {
+    /// Base URL, e.g. `http://127.0.0.1:5000/v1`.
+    pub(crate) url: String,
+    pub(crate) key: Zeroizing<String>,
+    pub(crate) model: String,
+    pub(crate) proxy: Option<Proxy>,
+    pub(crate) extra: Extra,
+}
+
+/// "Additional Parameters": what the user adds to or takes out of every request.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Extra {
+    /// Merged into the chat completion body, over what the app sets.
+    pub(crate) body: Map<String, Value>,
+    /// Body keys never sent.
+    pub(crate) exclude: Vec<String>,
+    pub(crate) headers: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProxyKind {
+    Http,
+    /// SOCKS5 with DNS resolved by the proxy (`socks5h`), so lookups don't leak around it.
+    Socks5,
+}
+
+pub(crate) struct Proxy {
+    pub(crate) kind: ProxyKind,
+    /// `host:port`.
+    pub(crate) address: String,
+    pub(crate) user: String,
+    pub(crate) password: Zeroizing<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Role {
+    #[default]
+    System,
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct ChatMessage {
+    pub(crate) role: Role,
+    pub(crate) content: String,
+}
+
+/// Generation settings. Values at their neutral default aren't sent.
+#[derive(Debug, Clone)]
+pub(crate) struct Sampling {
+    pub(crate) max_tokens: u32,
+    pub(crate) stream: bool,
+    pub(crate) temperature: f64,
+    pub(crate) top_p: f64,
+    /// Negative: random.
+    pub(crate) seed: i64,
+    pub(crate) reasoning_effort: Option<&'static str>,
+    pub(crate) verbosity: Option<&'static str>,
+}
+
+impl Default for Sampling {
+    fn default() -> Self {
+        Self {
+            max_tokens: 300,
+            stream: true,
+            temperature: 1.0,
+            top_p: 1.0,
+            seed: -1,
+            reasoning_effort: None,
+            verbosity: None,
+        }
+    }
+}
+
+/// A piece of the reply as it arrives.
+pub(crate) enum Delta<'a> {
+    Text(&'a str),
+    Reasoning(&'a str),
+}
+
+/// Lists the server's models.
+pub(crate) async fn models(backend: &Backend, log: &Log) -> Result<Vec<String>> {
+    let url = join(&endpoint(&backend.url, backend.proxy.is_some())?, "models");
+    let request = client(backend.proxy.as_ref())?.get(url);
+    let body = read(send(backend, request, log).await?).await?;
+    log.write("response body", || log::body(&body));
+    let parsed: Value = serde_json::from_slice(&body)?;
+    let mut ids: Vec<String> = parsed
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    Ok(ids)
+}
+
+/// Runs one chat completion, handing the reply to `on_delta` piece by piece (all at once when not
+/// streaming).
+pub(crate) async fn chat(
+    backend: &Backend,
+    messages: &[ChatMessage],
+    sampling: &Sampling,
+    log: &Log,
+    mut on_delta: impl FnMut(Delta<'_>),
+) -> Result<()> {
+    let url = join(
+        &endpoint(&backend.url, backend.proxy.is_some())?,
+        "chat/completions",
+    );
+    let body = Zeroizing::new(serde_json::to_vec(&request_body(
+        &backend.model,
+        messages,
+        sampling,
+        &backend.extra,
+    ))?);
+    let request = client(backend.proxy.as_ref())?
+        .post(url)
+        .header("content-type", "application/json")
+        .body(body.to_vec());
+    let response = send(backend, request, log).await?;
+
+    if !sampling.stream {
+        let body = read(response).await?;
+        log.write("response body", || log::body(&body));
+        let parsed: Value = serde_json::from_slice(&body)?;
+        if let Some(message) = parsed.pointer("/choices/0/message") {
+            if let Some(r) = reasoning(message) {
+                on_delta(Delta::Reasoning(r));
+            }
+            on_delta(Delta::Text(text(message)));
+        }
+        return Ok(());
+    }
+
+    let mut raw = log.on().then(|| Zeroizing::new(Vec::new()));
+    let result = events(response, &mut on_delta, raw.as_deref_mut()).await;
+    if let Some(raw) = raw {
+        log.write("response stream", || log::body(&raw));
+    }
+    result
+}
+
+/// Server-sent events: `data: {json}` lines, ending with `data: [DONE]`. The start of the raw
+/// stream is copied to `raw`, for the debug log.
+async fn events(
+    mut response: reqwest::Response,
+    on_delta: &mut impl FnMut(Delta<'_>),
+    mut raw: Option<&mut Vec<u8>>,
+) -> Result<()> {
+    let mut pending = Zeroizing::new(Vec::new());
+    let mut total: usize = 0;
+    while let Some(chunk) = response.chunk().await? {
+        total = total.saturating_add(chunk.len());
+        if total > MAX_BODY {
+            return Err(Error::Invalid("reply too large".into()));
+        }
+        if let Some(raw) = raw.as_deref_mut() {
+            let room = log::MAX_ENTRY.saturating_sub(raw.len());
+            raw.extend(chunk.iter().take(room));
+        }
+        pending.extend_from_slice(&chunk);
+        while let Some(end) = pending.iter().position(|&b| b == b'\n') {
+            let line: Zeroizing<Vec<u8>> = Zeroizing::new(pending.drain(..=end).collect());
+            let Some(data) = line.trim_ascii().strip_prefix(b"data:") else {
+                continue;
+            };
+            let data = data.trim_ascii();
+            if data == b"[DONE]" {
+                return Ok(());
+            }
+            let event: Value = serde_json::from_slice(data)?;
+            if let Some(e) = event.get("error") {
+                return Err(Error::Invalid(format!("server error: {}", error_text(e))));
+            }
+            if let Some(delta) = event.pointer("/choices/0/delta") {
+                if let Some(r) = reasoning(delta) {
+                    on_delta(Delta::Reasoning(r));
+                }
+                on_delta(Delta::Text(text(delta)));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn text(message: &Value) -> &str {
+    message
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+fn reasoning(message: &Value) -> Option<&str> {
+    message
+        .get("reasoning_content")
+        .or_else(|| message.get("reasoning"))
+        .and_then(Value::as_str)
+}
+
+fn request_body(model: &str, messages: &[ChatMessage], s: &Sampling, extra: &Extra) -> Value {
+    let neutral = Sampling::default();
+    let mut body = Map::new();
+    if !model.is_empty() {
+        body.insert("model".into(), json!(model));
+    }
+    body.insert("messages".into(), json!(messages));
+    body.insert("max_tokens".into(), json!(s.max_tokens));
+    body.insert("stream".into(), json!(s.stream));
+    for (name, value, default) in [
+        ("temperature", s.temperature, neutral.temperature),
+        ("top_p", s.top_p, neutral.top_p),
+    ] {
+        if value.total_cmp(&default).is_ne() {
+            body.insert(name.into(), json!(value));
+        }
+    }
+    if s.seed >= 0 {
+        body.insert("seed".into(), json!(s.seed));
+    }
+    for (name, value) in [
+        ("reasoning_effort", s.reasoning_effort),
+        ("verbosity", s.verbosity),
+    ] {
+        if let Some(v) = value {
+            body.insert(name.into(), json!(v));
+        }
+    }
+    body.extend(extra.body.clone());
+    for key in &extra.exclude {
+        body.remove(key);
+    }
+    Value::Object(body)
+}
+
+fn authorize(
+    request: reqwest::RequestBuilder,
+    backend: &Backend,
+) -> Result<reqwest::RequestBuilder> {
+    if backend.key.is_empty() {
+        return Ok(request);
+    }
+    let value = Zeroizing::new(format!("Bearer {}", backend.key.trim()));
+    let mut header = reqwest::header::HeaderValue::from_str(&value)
+        .map_err(|_| Error::Invalid("the API key has characters a request can't carry".into()))?;
+    header.set_sensitive(true);
+    Ok(request.header(reqwest::header::AUTHORIZATION, header))
+}
+
+async fn send(
+    backend: &Backend,
+    request: reqwest::RequestBuilder,
+    log: &Log,
+) -> Result<reqwest::Response> {
+    let mut request = authorize(request, backend)?;
+    for (name, value) in &backend.extra.headers {
+        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| Error::Invalid(format!("bad header name {name}")))?;
+        let mut value = reqwest::header::HeaderValue::from_str(value)
+            .map_err(|_| Error::Invalid(format!("bad value for header {name}")))?;
+        // Kept out of the debug log when it looks like a credential.
+        let lower = name.as_str();
+        value.set_sensitive(
+            ["auth", "key", "token", "secret", "cookie"]
+                .iter()
+                .any(|s| lower.contains(s)),
+        );
+        request = request.header(name, value);
+    }
+    let (client, request) = request.build_split();
+    let request = request?;
+    log.write("request", || describe(&request, backend.proxy.as_ref()));
+    let response = client.execute(request).await?;
+    let status = response.status();
+    log.write("response", || {
+        let mut text = status.to_string();
+        for (name, value) in response.headers() {
+            let _ = write!(
+                text,
+                "\n{name}: {}",
+                String::from_utf8_lossy(value.as_bytes())
+            );
+        }
+        text
+    });
+    if status.is_success() {
+        return Ok(response);
+    }
+    let body = read(response).await.unwrap_or_default();
+    log.write("response body", || log::body(&body));
+    let detail = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("error").map(error_text))
+        .unwrap_or_else(|| String::from_utf8_lossy(&body).chars().take(300).collect());
+    Err(Error::Invalid(format!(
+        "server answered {status}: {detail}"
+    )))
+}
+
+/// The request as sent, minus what's marked sensitive (the API key).
+fn describe(request: &reqwest::Request, proxy: Option<&Proxy>) -> String {
+    let mut text = format!("{} {}", request.method(), request.url());
+    if let Some(p) = proxy {
+        let _ = write!(text, "\nvia {:?} proxy {}", p.kind, p.address.trim());
+    }
+    for (name, value) in request.headers() {
+        let shown = if value.is_sensitive() {
+            "[hidden]".into()
+        } else {
+            String::from_utf8_lossy(value.as_bytes())
+        };
+        let _ = write!(text, "\n{name}: {shown}");
+    }
+    if let Some(body) = request.body().and_then(reqwest::Body::as_bytes) {
+        text.push_str("\n\n");
+        text.push_str(&log::body(body));
+    }
+    text
+}
+
+fn error_text(e: &Value) -> String {
+    e.get("message")
+        .and_then(Value::as_str)
+        .map_or_else(|| e.to_string(), str::to_owned)
+}
+
+async fn read(mut response: reqwest::Response) -> Result<Zeroizing<Vec<u8>>> {
+    let mut body = Zeroizing::new(Vec::new());
+    while let Some(chunk) = response.chunk().await? {
+        if body.len().saturating_add(chunk.len()) > MAX_BODY {
+            return Err(Error::Invalid("reply too large".into()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// TLS 1.3 only, AES-256-GCM only, FIPS-approved key exchange preferring post-quantum hybrids.
+fn tls_provider() -> CryptoProvider {
+    use rustls::crypto::aws_lc_rs::{cipher_suite, default_provider, kx_group};
+    CryptoProvider {
+        cipher_suites: vec![cipher_suite::TLS13_AES_256_GCM_SHA384],
+        kx_groups: vec![
+            kx_group::X25519MLKEM768,
+            kx_group::SECP256R1MLKEM768,
+            kx_group::MLKEM1024,
+            kx_group::MLKEM768,
+            kx_group::SECP384R1,
+            kx_group::SECP256R1,
+        ],
+        ..default_provider()
+    }
+}
+
+/// TLS through rustls on AWS-LC's FIPS module, with Mozilla's roots compiled in: certificates the
+/// device trusts (user-added or MDM CAs) are never trusted here. No session resumption, so
+/// connections can't be linked. Refuses to run unless the whole configuration is FIPS.
+fn tls_config() -> Result<rustls::ClientConfig> {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(tls_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| Error::Invalid(e.to_string()))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.resumption = rustls::client::Resumption::disabled();
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    if !tls.fips() {
+        return Err(Error::Invalid("TLS isn't running in FIPS mode".into()));
+    }
+    Ok(tls)
+}
+
+fn client(proxy: Option<&Proxy>) -> Result<reqwest::Client> {
+    let tls = tls_config()?;
+    let builder = reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .connect_timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false);
+    let builder = match proxy {
+        Some(p) => builder.proxy(reqwest::Proxy::all(proxy_url(p)?.as_str())?),
+        None => builder.no_proxy(),
+    };
+    Ok(builder.build()?)
+}
+
+fn proxy_url(p: &Proxy) -> Result<Zeroizing<String>> {
+    let scheme = match p.kind {
+        ProxyKind::Http => "http",
+        ProxyKind::Socks5 => "socks5h",
+    };
+    let mut url = Url::parse(&format!("{scheme}://{}", p.address.trim()))
+        .map_err(|e| Error::Invalid(format!("bad proxy address: {e}")))?;
+    if url.port().is_none() || url.path() != "/" {
+        return Err(Error::Invalid("proxy address must be host:port".into()));
+    }
+    if !p.user.is_empty() {
+        let bad = |()| Error::Invalid("bad proxy credentials".into());
+        url.set_username(&p.user).map_err(bad)?;
+        url.set_password(Some(&p.password)).map_err(bad)?;
+    }
+    Ok(Zeroizing::new(url.into()))
+}
+
+/// `base` + `/path`, keeping the base's own path (`/v1`).
+fn join(base: &Url, path: &str) -> Url {
+    let mut url = base.clone();
+    let joined = format!("{}/{path}", base.path().trim_end_matches('/'));
+    url.set_path(&joined);
+    url
+}
+
+/// Accepts `https` anywhere, and plain `http` only to this device or the local network, where
+/// self-hosted backends usually run without TLS, or to Tor (`.onion`) and I2P (`.i2p`) addresses,
+/// whose own transport is end-to-end encrypted. Those need `proxied`: only a proxy reaches them.
+pub(crate) fn endpoint(raw: &str, proxied: bool) -> Result<Url> {
+    let url = Url::parse(raw.trim()).map_err(|e| Error::Invalid(format!("bad URL: {e}")))?;
+    let tld = match url.host() {
+        Some(Host::Domain(d)) => d.rsplit_once('.').map_or(d, |(_, tld)| tld),
+        _ => "",
+    };
+    let overlay = tld == "onion" || tld == "i2p";
+    if overlay && !proxied {
+        return Err(Error::Invalid(format!(
+            ".{tld} addresses are only reachable through a proxy (Tor: SOCKS5 127.0.0.1:9050, \
+             I2P: HTTP 127.0.0.1:4444)"
+        )));
+    }
+    let local = match url.host() {
+        Some(Host::Ipv4(ip)) => is_local(IpAddr::V4(ip)),
+        Some(Host::Ipv6(ip)) => is_local(IpAddr::V6(ip)),
+        Some(Host::Domain(d)) => d == "localhost" || tld == "local" || tld == "lan",
+        None => false,
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(Error::Invalid(
+            "put the API key in its own field, not in the URL".into(),
+        ));
+    }
+    match url.scheme() {
+        "https" => Ok(url),
+        "http" if local || overlay => Ok(url),
+        "http" => Err(Error::Invalid(
+            "plain http is only allowed to this device, the local network, .onion and .i2p".into(),
+        )),
+        other => Err(Error::Invalid(format!("unsupported scheme {other}"))),
+    }
+}
+
+const fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::RngExt;
+
+    #[test]
+    fn plain_http_only_reaches_local_and_overlay_hosts() {
+        let mut rng = rand::rng();
+        for _ in 0..100 {
+            let port: u16 = rng.random_range(1..=u16::MAX);
+            let lan = format!(
+                "http://192.168.{}.{}:{port}/v1",
+                rng.random::<u8>(),
+                rng.random::<u8>()
+            );
+            let public = format!(
+                "http://{}.{}.8.8:{port}",
+                rng.random_range(1..=9),
+                rng.random::<u8>()
+            );
+            assert!(endpoint(&lan, false).is_ok(), "{lan}");
+            assert!(endpoint(&public, true).is_err(), "{public}");
+            assert!(endpoint(&public.replacen("http", "https", 1), false).is_ok());
+            let hidden: String = (0..56).map(|_| rng.random_range('a'..='z')).collect();
+            for tld in ["onion", "i2p"] {
+                let url = format!("http://{hidden}.{tld}:{port}/v1");
+                assert!(endpoint(&url, true).is_ok(), "{url}");
+                assert!(endpoint(&url, false).is_err(), "{url}");
+            }
+        }
+        assert!(endpoint("http://localhost:5001", false).is_ok());
+        assert!(endpoint("http://[::1]:8080", false).is_ok());
+        assert!(endpoint("ftp://127.0.0.1", false).is_err());
+    }
+
+    #[test]
+    fn tls_runs_in_fips_mode() {
+        assert!(tls_config().is_ok());
+    }
+
+    #[test]
+    fn body_sends_only_what_the_user_changed() {
+        let mut rng = rand::rng();
+        let messages = [ChatMessage {
+            role: Role::User,
+            content: "hi".into(),
+        }];
+        let neutral = request_body("", &messages, &Sampling::default(), &Extra::default());
+        let keys: Vec<&str> = neutral
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["max_tokens", "messages", "stream"]);
+
+        let temperature = rng.random_range(0.0..0.99);
+        let changed = request_body(
+            "m",
+            &messages,
+            &Sampling {
+                temperature,
+                ..Default::default()
+            },
+            &Extra {
+                body: Map::from_iter([("top_k".to_owned(), json!(40))]),
+                exclude: vec!["stream".into()],
+                headers: Vec::new(),
+            },
+        );
+        assert_eq!(changed.get("temperature"), Some(&json!(temperature)));
+        assert_eq!(changed.get("model"), Some(&json!("m")));
+        assert_eq!(changed.get("top_k"), Some(&json!(40)));
+        assert_eq!(changed.get("stream"), None);
+        assert_eq!(changed.as_object().unwrap().len(), 5);
+    }
+}

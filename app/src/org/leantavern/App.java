@@ -1,0 +1,580 @@
+package org.leantavern;
+
+import android.os.Handler;
+import android.os.Looper;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.function.Consumer;
+
+/**
+ * What the screen shows: settings, characters, personas, lorebooks and the open chat. Everything
+ * goes through the core in the background; the UI listens through the callbacks. Without a core
+ * (previews) it only keeps state.
+ */
+final class App {
+    /** Device-side key protection, implemented by the activity; null in previews. */
+    interface Security {
+        boolean requiresAuth();
+
+        /** Where the keys live: "StrongBox", "TEE" or "Software". */
+        String level();
+
+        void setRequireAuth(boolean on, Runnable done, Consumer<String> failed);
+    }
+
+    private static final long SAVE_DELAY_MS = 400;
+    private static final long POLL_MS = 80;
+
+    final Core core;
+    final Settings settings;
+    final Security security;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable flushSettings = this::flushSettings;
+
+    List<Model.Summary> characters = new ArrayList<>();
+    Model.Character character;
+    long chatId;
+    List<Model.Message> chat = new ArrayList<>();
+    List<Model.Persona> personas = new ArrayList<>();
+    List<Model.Lorebook> lorebooks = new ArrayList<>();
+    String userAvatar = "img/user-default.png";
+    /** The persona locked to the open chat, 0 for none. */
+    long chatPersona;
+    List<String> models = new ArrayList<>();
+    boolean connected;
+    boolean connecting;
+    /** Counts connection checks, so a stale one's answer is dropped. */
+    private int connection;
+
+    /** The generation in flight: its mode ("new", "swipe", "continue") and the text so far. */
+    String generating;
+    String streamText = "";
+
+    Runnable onChat = () -> {};
+    Runnable onCharacters = () -> {};
+    Runnable onPersonas = () -> {};
+    Runnable onLorebooks = () -> {};
+    Runnable onStream = () -> {};
+    Runnable onConnection = () -> {};
+    Consumer<String> onError = m -> {};
+    Consumer<String> onInfo = m -> {};
+    /** Several personas are locked to the character: the UI asks which. */
+    java.util.function.BiConsumer<List<Model.Persona>, Consumer<Long>> onChoosePersona = (list, pick) -> {};
+
+    App(Core core, JSONObject settings, Security security) {
+        this.core = core;
+        this.security = security;
+        this.settings = new Settings(settings, () -> {
+            main.removeCallbacks(flushSettings);
+            main.postDelayed(flushSettings, SAVE_DELAY_MS);
+        });
+    }
+
+    // --- Plumbing ---
+
+    private <T> void run(Callable<T> work, Consumer<T> done) {
+        run(work, done, null);
+    }
+
+    /** {@code failed} runs before the error is shown. */
+    private <T> void run(Callable<T> work, Consumer<T> done, Runnable failed) {
+        if (core == null) return;
+        Async.run(work, done, e -> {
+            if (failed != null) failed.run();
+            onError.accept(e.getMessage());
+        });
+    }
+
+    private void call(String method, JSONObject args, Consumer<String> done) {
+        call(method, args, done, null);
+    }
+
+    private void call(String method, JSONObject args, Consumer<String> done, Runnable failed) {
+        run(() -> core.call(method, args == null ? "" : args.toString()), done, failed);
+    }
+
+    private static JSONObject args(Object... pairs) {
+        JSONObject o = new JSONObject();
+        try {
+            for (int i = 0; i < pairs.length; i += 2) o.put((String) pairs[i], pairs[i + 1]);
+        } catch (JSONException e) {
+            throw new IllegalArgumentException(e);
+        }
+        return o;
+    }
+
+    /** Saves pending setting changes now (also called when the app goes to the background). */
+    void flushSettings() {
+        main.removeCallbacks(flushSettings);
+        JSONObject snapshot;
+        try {
+            snapshot = new JSONObject(settings.json());
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        call("settings.set", args("key", "settings", "value", snapshot), null);
+    }
+
+    // --- Characters ---
+
+    void loadCharacters() {
+        run(() -> Model.list(core.call("characters.list", ""), Model.Summary::of), list -> {
+            characters = list;
+            onCharacters.run();
+        });
+    }
+
+    /** Opens the character's latest chat (a new one with its greeting if it has none). */
+    void open(long characterId) {
+        run(() -> {
+            JSONObject card = new JSONObject(core.call("characters.get", args("id", characterId).toString()));
+            long chat = Long.parseLong(core.call("chats.open", args("id", characterId).toString()));
+            return new Object[] {Model.Character.of(card), chat};
+        }, r -> {
+            character = (Model.Character) r[0];
+            openChat((Long) r[1]);
+        });
+    }
+
+    /** Creates ({@code id} 0) or updates a card; reopens it when it's the open one. */
+    void saveCharacter(JSONObject card, Consumer<Long> done) {
+        call("characters.save", card, id -> {
+            long saved = Long.parseLong(id);
+            loadCharacters();
+            if (character != null && character.id() == saved) {
+                try {
+                    character = Model.Character.of(new JSONObject(card.toString()).put("id", saved));
+                } catch (JSONException e) {
+                    throw new IllegalStateException(e);
+                }
+                onChat.run();
+            }
+            if (done != null) done.accept(saved);
+        });
+    }
+
+    void deleteCharacter(long id) {
+        call("characters.delete", args("id", id), r -> {
+            if (character != null && character.id() == id) closeChat();
+            loadCharacters();
+        });
+    }
+
+    // --- Chats ---
+
+    void openChat(long id) {
+        chatId = id;
+        autoSelectPersona(id);
+        reloadChat();
+    }
+
+    /** Loads the open chat's messages again. */
+    void reloadChat() {
+        if (chatId == 0) return;
+        long id = chatId;
+        call("messages.list", args("chat_id", id), json -> {
+            try {
+                chat = Model.list(json, Model.Message::of);
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+            onChat.run();
+        });
+    }
+
+    void newChat() {
+        if (character == null) return;
+        call("chats.create", args("id", character.id()), id -> openChat(Long.parseLong(id)));
+    }
+
+    void chats(Consumer<List<Model.Chat>> done) {
+        if (character == null) return;
+        run(() -> Model.list(core.call("chats.list", args("id", character.id()).toString()), Model.Chat::of), done);
+    }
+
+    void deleteChat(long id, Runnable done) {
+        call("chats.delete", args("id", id), r -> {
+            if (id == chatId) closeChat();
+            done.run();
+        });
+    }
+
+    void closeChat() {
+        character = null;
+        chatId = 0;
+        chatPersona = 0;
+        chat = new ArrayList<>();
+        onChat.run();
+    }
+
+    // --- Messages ---
+
+    /** Sends {@code text} (if any) and asks for a reply. */
+    void send(String text) {
+        if (character == null) {
+            onError.accept("Select a character first.");
+            return;
+        }
+        if (generating != null) return;
+        if (text.isEmpty()) {
+            generate("new");
+            return;
+        }
+        call("messages.send", args("chat_id", chatId, "text", text), m -> {
+            reloadChat();
+            generate("new");
+        });
+    }
+
+    /** Shows another swipe of the last reply; past the last one, generates a new one. */
+    void swipe(int delta) {
+        if (chat.isEmpty() || generating != null) return;
+        Model.Message last = chat.get(chat.size() - 1);
+        int next = last.swipeId() + delta;
+        if (last.isUser() || next < 0) return;
+        if (next >= last.swipes().size()) {
+            generate("swipe");
+            return;
+        }
+        call("messages.swipe", args("id", last.id(), "swipe_id", next), m -> reloadChat());
+    }
+
+    void regenerate() {
+        generate(lastIsReply() ? "swipe" : "new");
+    }
+
+    void continueReply() {
+        generate(lastIsReply() ? "continue" : "new");
+    }
+
+    private boolean lastIsReply() {
+        return !chat.isEmpty() && !chat.get(chat.size() - 1).isUser();
+    }
+
+    void editMessage(long id, String text) {
+        call("messages.edit", args("id", id, "text", text), m -> reloadChat());
+    }
+
+    void deleteMessage(long id) {
+        call("messages.delete", args("id", id), m -> reloadChat());
+    }
+
+
+    // --- Generation ---
+
+    private void generate(String mode) {
+        if (character == null || generating != null || core == null) return;
+        generating = mode;
+        streamText = "";
+        onChat.run();
+        flushSettings();
+        call("generate.start", args("chat_id", chatId, "mode", mode), r -> poll(), this::generationEnded);
+    }
+
+    private void generationEnded() {
+        generating = null;
+        streamText = "";
+        onChat.run();
+    }
+
+    void stop() {
+        if (generating == null) return;
+        call("generate.stop", null, null);
+    }
+
+    private void poll() {
+        call("generate.poll", null, json -> {
+            JSONObject state;
+            try {
+                state = new JSONObject(json);
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+            if (state.optBoolean("running")) {
+                streamText = state.optString("text");
+                onStream.run();
+                main.postDelayed(this::poll, POLL_MS);
+                return;
+            }
+            generating = null;
+            streamText = "";
+            if (!state.isNull("error")) onError.accept(state.optString("error"));
+            reloadChat();
+        }, this::generationEnded);
+    }
+
+    /** The chat as shown: while generating, the reply in progress is part of it. */
+    List<Model.Message> visible() {
+        if (generating == null || character == null) return chat;
+        List<Model.Message> out = new ArrayList<>(chat);
+        Model.Message last = out.isEmpty() ? null : out.get(out.size() - 1);
+        boolean onLast = last != null && !generating.equals("new");
+        String text = onLast && generating.equals("continue") ? last.text() + streamText : streamText;
+        Model.Message live = new Model.Message(onLast ? last.id() : 0, character.name(), false, false,
+                List.of(text.isEmpty() ? "..." : text), 0);
+        if (onLast) {
+            out.set(out.size() - 1, live);
+        } else {
+            out.add(live);
+        }
+        return out;
+    }
+
+    /** o200k_base token counts of {@code texts}, worked out on the device by the core. */
+    void countTokens(List<String> texts, Consumer<List<Integer>> done) {
+        run(() -> {
+            JSONArray counts = new JSONArray(core.call("tokens.count", args("texts", new JSONArray(texts)).toString()));
+            List<Integer> out = new ArrayList<>();
+            for (int i = 0; i < counts.length(); i++) out.add(counts.getInt(i));
+            return out;
+        }, done);
+    }
+
+    // --- Debug log ---
+
+    /** The core's in-memory debug log: {@code {on, dropped, entries: [{n, ms, kind, text}]}}. */
+    void debugLog(Consumer<JSONObject> done) {
+        run(() -> new JSONObject(core.call("log.get", "")), done);
+    }
+
+    void clearDebugLog(Runnable done) {
+        call("log.clear", null, r -> done.run());
+    }
+
+    // --- Personas ---
+
+    void loadPersonas() {
+        run(() -> Model.list(core.call("personas.list", ""), Model.Persona::of), list -> {
+            personas = list;
+            // There's always a persona to speak as.
+            if (list.isEmpty()) {
+                savePersona(Model.Persona.of(0, "User", ""), true);
+                return;
+            }
+            if (persona() == null) settings.put("persona.current", list.get(0).id());
+            onPersonas.run();
+        });
+    }
+
+    /** The selected persona, or null. */
+    Model.Persona persona() {
+        return persona((long) settings.number("persona.current", 0));
+    }
+
+    Model.Persona persona(long id) {
+        for (Model.Persona p : personas) if (p.id() == id) return p;
+        return null;
+    }
+
+    String userName() {
+        Model.Persona p = persona();
+        return p == null || p.name().isEmpty() ? "User" : p.name();
+    }
+
+    void savePersona(Model.Persona p, boolean select) {
+        call("personas.save", p.json(), id -> {
+            if (select) selectPersona(Long.parseLong(id));
+            loadPersonas();
+        });
+    }
+
+    /** Saves a persona's edits without reloading the list (the editor keeps its state). */
+    void updatePersona(Model.Persona p) {
+        for (int i = 0; i < personas.size(); i++) if (personas.get(i).id() == p.id()) personas.set(i, p);
+        call("personas.save", p.json(), null);
+    }
+
+    void deletePersona(long id) {
+        call("personas.delete", args("id", id), r -> {
+            if (settings.number("persona.default", 0) == id) settings.remove("persona.default");
+            if (chatPersona == id) chatPersona = 0;
+            loadPersonas();
+        });
+    }
+
+    /** Makes {@code id} the current persona; with "Auto-lock" on, also locks it to the open chat. */
+    void selectPersona(long id) {
+        settings.put("persona.current", id);
+        if (chatId != 0 && settings.flag("persona.auto_lock", false)) lockPersonaToChat(id);
+        onPersonas.run();
+    }
+
+    /**
+     * Locks a persona to a character (or unlocks it). Without "multiple connections", a character
+     * keeps one persona: the others let go of it.
+     */
+    void connectPersona(long personaId, long character, boolean lock) {
+        for (Model.Persona p : new ArrayList<>(personas)) {
+            boolean target = p.id() == personaId;
+            boolean has = p.characters().contains(character);
+            boolean want = target ? lock : has && (!lock || settings.flag("persona.allow_multi", false));
+            if (want == has) continue;
+            List<Long> next = new ArrayList<>(p.characters());
+            next.remove(character);
+            if (want) next.add(character);
+            updatePersona(p.with("characters", new JSONArray(next)));
+        }
+        onPersonas.run();
+    }
+
+    /** Renames a tag on every character ({@code to} null: takes it off them). */
+    void retag(String from, String to, Runnable done) {
+        call("characters.retag", args("from", from, "to", to == null ? JSONObject.NULL : to), r -> {
+            loadCharacters();
+            done.run();
+        });
+    }
+
+    /** Every tag on any character, for "Search / Create tags". */
+    void tags(Consumer<List<String>> done) {
+        run(() -> Model.strings(new JSONArray(core.call("characters.tags", ""))), done);
+    }
+
+    /** Locks {@code personaId} to the open chat (0 unlocks). */
+    void lockPersonaToChat(long personaId) {
+        if (chatId == 0) return;
+        chatPersona = personaId;
+        call("chats.lock_persona", args("chat_id", chatId, "persona_id", personaId), r -> onPersonas.run());
+    }
+
+    /** Names every user message in the open chat after the current persona. */
+    void syncUserNames() {
+        if (chatId == 0) return;
+        call("messages.rename_user", args("id", chatId), n -> {
+            onInfo.accept(n + " message(s) now sent as " + userName() + ".");
+            reloadChat();
+        });
+    }
+
+    /** On opening a chat: its locked persona, else the character's, else the default (as SillyTavern). */
+    private void autoSelectPersona(long chat) {
+        run(() -> new JSONObject(core.call("personas.for_chat", args("id", chat).toString())), found -> {
+            if (chat != chatId) return;
+            String source = found.optString("source");
+            List<Long> ids = new ArrayList<>();
+            JSONArray a = found.optJSONArray("personas");
+            for (int i = 0; a != null && i < a.length(); i++) ids.add(a.optLong(i));
+            chatPersona = source.equals("chat") ? ids.get(0) : 0;
+            if (ids.isEmpty()) {
+                onPersonas.run();
+                return;
+            }
+            if (ids.size() > 1 && settings.flag("persona.allow_multi", false)) {
+                List<Model.Persona> options = new ArrayList<>();
+                for (long id : ids) if (persona(id) != null) options.add(persona(id));
+                onChoosePersona.accept(options, this::switchTo);
+            } else {
+                switchTo(ids.get(0));
+            }
+        });
+    }
+
+    private void switchTo(long id) {
+        boolean changed = settings.number("persona.current", 0) != id;
+        settings.put("persona.current", id);
+        if (changed && settings.flag("persona.show_notifications", true)) {
+            onInfo.accept("Your messages will now be sent as " + userName() + ".");
+        }
+        onPersonas.run();
+    }
+
+    // --- Lorebooks ---
+
+    void loadLorebooks() {
+        run(() -> Model.list(core.call("lorebooks.list", ""), Model.Lorebook::of), list -> {
+            lorebooks = list;
+            onLorebooks.run();
+        });
+    }
+
+    void saveLorebook(long id, String name, Consumer<Long> done) {
+        call("lorebooks.save", args("id", id, "name", name), saved -> {
+            loadLorebooks();
+            if (done != null) done.accept(Long.parseLong(saved));
+        });
+    }
+
+    void deleteLorebook(long id) {
+        call("lorebooks.delete", args("id", id), r -> loadLorebooks());
+    }
+
+    void entries(long bookId, Consumer<List<JSONObject>> done) {
+        run(() -> Model.list(core.call("lore.entries", args("id", bookId).toString()), o -> o), done);
+    }
+
+    void saveEntry(JSONObject entry, Consumer<Long> done) {
+        call("lore.save", entry, id -> {
+            if (done != null) done.accept(Long.parseLong(id));
+        });
+    }
+
+    void deleteEntry(long id, Runnable done) {
+        call("lore.delete", args("id", id), r -> done.run());
+    }
+
+    /** Lorebooks active in every chat ("world_info.active"). */
+    List<Long> activeBooks() {
+        List<Long> out = new ArrayList<>();
+        JSONArray a = settings.array("world_info.active");
+        for (int i = 0; i < a.length(); i++) out.add(a.optLong(i));
+        return out;
+    }
+
+    void setBookActive(long id, boolean active) {
+        JSONArray next = new JSONArray();
+        for (long b : activeBooks()) if (b != id) next.put(b);
+        if (active) next.put(id);
+        settings.put("world_info.active", next);
+    }
+
+    // --- API ---
+
+    /** Stores a secret (API key, proxy password) in the core; it never comes back to the app. */
+    void setSecret(String key, String value, Runnable done) {
+        call("secrets.set", args("key", key, "value", value), r -> {
+            if (done != null) done.run();
+        });
+    }
+
+    void hasSecret(String key, Consumer<Boolean> done) {
+        call("secrets.has", args("key", key), r -> done.accept(Boolean.parseBoolean(r)));
+    }
+
+    /** Checks the server (listing its models); again to re-check. Ignored while a check is running. */
+    void connect() {
+        if (connecting || core == null) return;
+        connecting = true;
+        int attempt = ++connection;
+        onConnection.run();
+        flushSettings();
+        Async.run(() -> Model.strings(new JSONArray(core.call("api.models", ""))), list -> {
+            if (attempt != connection) return;
+            connecting = false;
+            models = list;
+            connected = true;
+            onConnection.run();
+        }, e -> {
+            if (attempt != connection) return;
+            connecting = false;
+            connected = false;
+            onConnection.run();
+            onError.accept(e.getMessage());
+        });
+    }
+
+    /** Forgets the connection (the server changed); a check still running is ignored. */
+    void disconnect() {
+        if (!connected && !connecting) return;
+        connection++;
+        connecting = false;
+        connected = false;
+        models = new ArrayList<>();
+        onConnection.run();
+    }
+}

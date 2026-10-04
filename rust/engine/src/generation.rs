@@ -1,0 +1,350 @@
+//! The reply being generated: at most one at a time, streamed into memory and saved to the chat
+//! when it ends (finished, failed or stopped). The app polls it.
+
+use crate::api::{self, ChatMessage, Delta, Sampling};
+use crate::config::{self, Config};
+use crate::error::{Error, Result};
+use crate::model::Message;
+use crate::store::Store;
+use crate::{Engine, lock, prompt};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use zeroize::Zeroizing;
+
+/// The most messages a prompt reads back.
+const HISTORY: usize = 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    /// A new reply.
+    New,
+    /// Another version of the last reply.
+    Swipe,
+    /// More of the last reply.
+    Continue,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub(crate) struct Generate {
+    chat_id: i64,
+    mode: Mode,
+}
+
+/// The generation in flight, until the app has seen it finish.
+pub(crate) struct Job {
+    chat_id: i64,
+    mode: Mode,
+    /// The reply being written to; 0 for a new one.
+    target: i64,
+    name: String,
+    /// What a continued reply gets before the new text, as the prompt showed it.
+    postfix: String,
+    text: Zeroizing<String>,
+    reasoning: Zeroizing<String>,
+    finished: bool,
+    error: Option<String>,
+    message: Option<Message>,
+    task: Option<tokio::task::AbortHandle>,
+}
+
+/// Everything a generation needs, read from the database up front.
+struct Request {
+    job: Job,
+    messages: Vec<ChatMessage>,
+    sampling: Sampling,
+    backend: api::Backend,
+}
+
+impl Engine {
+    pub(crate) fn start(&self, a: Generate) -> Result<()> {
+        if lock(&self.job).as_ref().is_some_and(|j| !j.finished) {
+            return Err(Error::Invalid("already generating".into()));
+        }
+        let Request {
+            job,
+            messages,
+            sampling,
+            backend,
+        } = prepare(&self.store(), a)?;
+
+        let mut slot = lock(&self.job);
+        if slot.as_ref().is_some_and(|j| !j.finished) {
+            return Err(Error::Invalid("already generating".into()));
+        }
+        let jobs = Arc::clone(&self.job);
+        let store = Arc::clone(&self.store);
+        let log = Arc::clone(&self.log);
+        let task = self.runtime.spawn(async move {
+            let result = api::chat(&backend, &messages, &sampling, &log, |delta| {
+                if let Some(job) = lock(&jobs).as_mut() {
+                    match delta {
+                        Delta::Text(t) => job.text.push_str(t),
+                        Delta::Reasoning(r) => job.reasoning.push_str(r),
+                    }
+                }
+            })
+            .await;
+            drop(messages);
+            if let Err(e) = &result {
+                log.write("error", || format!("generation: {e}"));
+            }
+            if let Some(job) = lock(&jobs).as_mut() {
+                finish(job, &lock(&store), result.err());
+            }
+        });
+        *slot = Some(Job {
+            task: Some(task.abort_handle()),
+            ..job
+        });
+        drop(slot);
+        Ok(())
+    }
+
+    /// The reply so far. Once it reports finishing, the job is gone.
+    pub(crate) fn poll(&self) -> Value {
+        let mut slot = lock(&self.job);
+        let Some(job) = slot.as_ref() else {
+            return json!({ "running": false });
+        };
+        let out = json!({
+            "running": !job.finished,
+            "chat_id": job.chat_id,
+            "text": job.text.as_str(),
+            "reasoning": job.reasoning.as_str(),
+            "error": job.error,
+            "message": job.message,
+        });
+        if job.finished {
+            *slot = None;
+        }
+        drop(slot);
+        out
+    }
+
+    /// Stops the generation, keeping what arrived.
+    pub(crate) fn stop(&self) {
+        let mut slot = lock(&self.job);
+        if let Some(job) = slot.as_mut()
+            && !job.finished
+        {
+            if let Some(task) = job.task.take() {
+                task.abort();
+            }
+            self.log.write("event", || "generation stopped".into());
+            finish(job, &self.store(), None);
+        }
+        drop(slot);
+    }
+}
+
+fn prepare(store: &Store, a: Generate) -> Result<Request> {
+    let s = Config::load(store)?;
+    let backend = config::backend(store)?;
+    let character = store.character(store.chat_character(a.chat_id)?)?;
+    let persona = config::persona(store)?;
+    let mut history = store.messages(a.chat_id, HISTORY, 0)?;
+    let last = history.last().filter(|m| !m.is_user && !m.is_system);
+    let target = match (a.mode, last) {
+        (Mode::New, _) => 0,
+        (_, Some(m)) => m.id,
+        _ => {
+            return Err(Error::Invalid(
+                "there's no reply to swipe or continue".into(),
+            ));
+        }
+    };
+    if a.mode == Mode::Swipe {
+        history.pop();
+    }
+    let mut books = s.ids("world_info.active");
+    for book in [character.world, persona.lorebook] {
+        if book != 0 && !books.contains(&book) {
+            books.push(book);
+        }
+    }
+    let mut lore = Vec::new();
+    for book in books {
+        lore.extend(store.entries(book)?);
+    }
+
+    let reply_tokens = s.count("openai.max_tokens", 300, 1, 1_048_576);
+    let (order, texts) = prompts(&s);
+    let postfix = match s.text("openai.continue_postfix", "Space").as_str() {
+        "None" => "",
+        "Newline" => "\n",
+        "Double Newline" => "\n\n",
+        _ => " ",
+    }
+    .to_owned();
+    let messages = prompt::build(&prompt::Input {
+        character: &character,
+        persona: &persona,
+        history: &history,
+        lore: &lore,
+        order: &order,
+        texts: &texts,
+        formats: prompt::Formats {
+            world_info: s.text("openai.wi_format", "{0}"),
+            scenario: s.text("openai.scenario_format", "{{scenario}}"),
+            personality: s.text("openai.personality_format", "{{personality}}"),
+            new_chat: s.text("openai.new_chat_prompt", "[Start a new Chat]"),
+            new_example_chat: s.text("openai.new_example_chat_prompt", "[Example Chat]"),
+            continue_nudge: s.text(
+                "openai.continue_nudge_prompt",
+                prompt::DEFAULT_CONTINUE_NUDGE,
+            ),
+        },
+        squash: s.flag("openai.squash_system_messages", false),
+        names: match s.text("openai.names_behavior", "Default").as_str() {
+            "None" => prompt::Names::Never,
+            "Message Content" => prompt::Names::Always,
+            _ => prompt::Names::PastPersonas,
+        },
+        continue_prefill: s.flag("openai.continue_prefill", false),
+        continue_postfix: &postfix,
+        context_tokens: s.count("openai.max_context", 4095, 1, 16_777_216),
+        reply_tokens,
+        world: prompt::WorldSettings {
+            depth: s.count("world_info.depth", 2, 0, 1000),
+            budget_percent: s.count("world_info.budget", 25, 1, 100),
+            case_sensitive: s.flag("world_info.case_sensitive", false),
+            whole_words: s.flag("world_info.match_whole_words", false),
+        },
+        continue_last: a.mode == Mode::Continue,
+    });
+    let sampling = sampling(&s, reply_tokens);
+    Ok(Request {
+        job: Job {
+            chat_id: a.chat_id,
+            mode: a.mode,
+            target,
+            name: character.name,
+            postfix,
+            text: Zeroizing::new(String::new()),
+            reasoning: Zeroizing::new(String::new()),
+            finished: false,
+            error: None,
+            message: None,
+            task: None,
+        },
+        messages,
+        sampling,
+        backend,
+    })
+}
+
+/// The request's generation settings.
+fn sampling(s: &Config, reply_tokens: usize) -> Sampling {
+    Sampling {
+        max_tokens: u32::try_from(reply_tokens).unwrap_or(u32::MAX),
+        stream: s.flag("openai.stream", true),
+        temperature: s.number("openai.temp", 1.0),
+        top_p: s.number("openai.top_p", 1.0),
+        seed: s.whole("openai.seed", -1, -1, i64::MAX),
+        // SillyTavern's mapping for custom OpenAI-compatible servers.
+        reasoning_effort: match s.text("openai.reasoning_effort", "Auto").as_str() {
+            "Minimum" | "Low" => Some("low"),
+            "Medium" => Some("medium"),
+            "High" | "Maximum" => Some("high"),
+            _ => None,
+        },
+        verbosity: match s.text("openai.verbosity", "Auto").as_str() {
+            "Low" => Some("low"),
+            "Medium" => Some("medium"),
+            "High" => Some("high"),
+            _ => None,
+        },
+    }
+}
+
+/// The prompt manager's enabled prompts in order, and the prompts with text of their own.
+fn prompts(s: &Config) -> (Vec<String>, Vec<prompt::Text>) {
+    let order = s
+        .value("openai.prompt_order")
+        .and_then(Value::as_array)
+        .map_or_else(
+            || {
+                prompt::DEFAULT_ORDER
+                    .iter()
+                    .filter(|(_, on)| *on)
+                    .map(|(id, _)| (*id).to_owned())
+                    .collect()
+            },
+            |list| {
+                list.iter()
+                    .filter(|p| p.get("enabled").and_then(Value::as_bool) != Some(false))
+                    .filter_map(|p| p.get("identifier").and_then(Value::as_str))
+                    .map(str::to_owned)
+                    .collect()
+            },
+        );
+    let text = |identifier: &str, content: String| prompt::Text {
+        identifier: identifier.to_owned(),
+        role: api::Role::System,
+        content,
+    };
+    let mut texts = vec![
+        text(
+            "main",
+            s.text("openai.main_prompt", prompt::DEFAULT_MAIN_PROMPT),
+        ),
+        text("nsfw", s.text("openai.nsfw_prompt", "")),
+        text("jailbreak", s.text("openai.jailbreak_prompt", "")),
+        text(
+            "enhanceDefinitions",
+            s.text(
+                "openai.enhance_definitions_prompt",
+                prompt::DEFAULT_ENHANCE_PROMPT,
+            ),
+        ),
+    ];
+    if let Some(custom) = s.value("openai.custom_prompts") {
+        texts.extend(Vec::<prompt::Text>::deserialize(custom).unwrap_or_default());
+    }
+    (order, texts)
+}
+
+/// Saves what the job produced (once, whoever gets here first: the task or `stop`).
+fn finish(job: &mut Job, store: &Store, error: Option<Error>) {
+    if job.finished {
+        return;
+    }
+    job.finished = true;
+    job.error = error.map(|e| e.to_string());
+    if job.text.trim().is_empty() {
+        return;
+    }
+    match save(job, store) {
+        Ok(m) => job.message = Some(m),
+        Err(e) => job.error = Some(e.to_string()),
+    }
+}
+
+fn save(job: &Job, store: &Store) -> Result<Message> {
+    let mut m = if job.target == 0 {
+        Message {
+            chat_id: job.chat_id,
+            name: job.name.clone(),
+            ..Default::default()
+        }
+    } else {
+        store.message(job.target)?
+    };
+    match job.mode {
+        Mode::Continue => match m.swipes.get_mut(m.swipe_id) {
+            Some(text) => {
+                text.push_str(&job.postfix);
+                text.push_str(&job.text);
+            }
+            None => m.swipes.push(job.text.to_string()),
+        },
+        Mode::New | Mode::Swipe => {
+            m.swipes.push(job.text.to_string());
+            m.swipe_id = m.swipes.len().saturating_sub(1);
+        }
+    }
+    m.id = store.save_message(&m)?;
+    Ok(m)
+}

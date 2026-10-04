@@ -1,0 +1,228 @@
+package org.leantavern;
+
+import android.content.Context;
+import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.textclassifier.TextClassifier;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+/** SillyTavern's building blocks ({@code .menu_button}, {@code .text_pole}, headers) on platform views. */
+final class Ui {
+    private Ui() {}
+
+    static int dp(Context c, float dp) {
+        return Math.round(dp * c.getResources().getDisplayMetrics().density);
+    }
+
+    // --- Text ---
+
+    static TextView text(Context c, CharSequence s, float sp, int color) {
+        TextView t = new TextView(c);
+        t.setText(s);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTextColor(color);
+        t.setTypeface(St.font(false, false));
+        t.setIncludeFontPadding(false);
+        t.setLineSpacing(0, 1.15f);
+        return t;
+    }
+
+    static TextView body(Context c, CharSequence s) {
+        return text(c, s, St.FONT, St.BODY);
+    }
+
+    static TextView small(Context c, CharSequence s) {
+        return text(c, s, St.FONT * 0.85f, St.BODY);
+    }
+
+    static TextView bold(TextView t) {
+        t.setTypeface(St.font(true, false));
+        return t;
+    }
+
+    static TextView h3(Context c, CharSequence s) {
+        return bold(text(c, s, 19, St.BODY));
+    }
+
+    static TextView h4(Context c, CharSequence s) {
+        TextView t = bold(text(c, s, St.FONT, St.BODY));
+        t.setPadding(0, dp(c, 5), 0, dp(c, 3));
+        return t;
+    }
+
+    static TextView oneLine(TextView t) {
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        return t;
+    }
+
+    static TextView icon(Context c, char glyph, float sp, int color) {
+        TextView t = new TextView(c);
+        t.setText(String.valueOf(glyph));
+        t.setTypeface(St.icons());
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTextColor(color);
+        t.setGravity(Gravity.CENTER);
+        t.setIncludeFontPadding(false);
+        return t;
+    }
+
+    /** A {@code .right_menu_button}: a bare, half-transparent icon. */
+    static TextView iconButton(Context c, char glyph, float sp, Runnable onClick) {
+        TextView t = icon(c, glyph, sp, St.BODY);
+        t.setAlpha(0.5f);
+        t.setPadding(dp(c, 3), dp(c, 3), dp(c, 3), dp(c, 3));
+        clickable(t, onClick);
+        return t;
+    }
+
+    // --- Layout ---
+
+    static LinearLayout column(Context c) {
+        LinearLayout l = new LinearLayout(c);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    static LinearLayout row(Context c) {
+        LinearLayout l = new LinearLayout(c);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    static LinearLayout.LayoutParams wrap() {
+        return new LinearLayout.LayoutParams(-2, -2);
+    }
+
+    static LinearLayout.LayoutParams fill() {
+        return new LinearLayout.LayoutParams(-1, -2);
+    }
+
+    static LinearLayout.LayoutParams weight(float w) {
+        return new LinearLayout.LayoutParams(0, -2, w);
+    }
+
+    static <T extends ViewGroup.MarginLayoutParams> T margins(Context c, T lp, int l, int t, int r, int b) {
+        lp.setMargins(dp(c, l), dp(c, t), dp(c, r), dp(c, b));
+        return lp;
+    }
+
+    static FrameLayout.LayoutParams frame(int w, int h, int gravity) {
+        return new FrameLayout.LayoutParams(w, h, gravity);
+    }
+
+    static View divider(Context c) {
+        View v = new View(c);
+        v.setBackgroundColor(St.BORDER);
+        v.setLayoutParams(new LinearLayout.LayoutParams(-1, Math.max(1, dp(c, 1))));
+        return v;
+    }
+
+    // --- Backgrounds ---
+
+    static GradientDrawable box(Context c, int fill, float radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(dp(c, radiusDp));
+        d.setStroke(Math.max(1, dp(c, 1)), St.BORDER);
+        return d;
+    }
+
+    /** {@code .standoutHeader}: the dark gradient bar with a hint of the quote color at its edge. */
+    static GradientDrawable standout(Context c) {
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TR_BL,
+                new int[] {St.QUOTE & 0x55FFFFFF, St.BLACK70, St.BLACK70, St.GREY30A, St.WHITE30});
+        d.setCornerRadius(dp(c, 10));
+        d.setStroke(Math.max(1, dp(c, 1)), St.BORDER);
+        return d;
+    }
+
+    static <V extends View> V clickable(V v, Runnable onClick) {
+        if (onClick != null) v.setOnClickListener(x -> onClick.run());
+        v.setClickable(true);
+        return v;
+    }
+
+    // --- Controls ---
+
+    /** {@code .menu_button} with a label, an icon, or both. */
+    static TextView menuButton(Context c, char glyph, CharSequence label, Runnable onClick) {
+        TextView t = text(c, label == null ? "" : label, St.FONT, St.BODY);
+        if (glyph != 0) {
+            CharSequence icon = Markup.icon(glyph);
+            t.setText(label == null ? icon : TextUtils.concat(icon, "  ", label));
+        }
+        t.setBackground(box(c, St.BLUR_TINT, 5));
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(c, 6), dp(c, 4), dp(c, 6), dp(c, 4));
+        t.setMinWidth(dp(c, label == null ? 30 : 0));
+        t.setMinHeight(dp(c, 28));
+        return clickable(t, onClick);
+    }
+
+    static LinearLayout.LayoutParams buttonMargins(Context c) {
+        return margins(c, wrap(), 0, 5, 5, 5);
+    }
+
+    /** {@code .text_pole}. */
+    static EditText textPole(Context c, CharSequence hint, int minLines) {
+        EditText e = new EditText(c);
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, St.FONT);
+        e.setTypeface(St.font(false, false));
+        e.setTextColor(St.BODY);
+        e.setHintTextColor(0x80DCDCD2);
+        e.setHint(hint);
+        e.setBackground(box(c, St.BLACK30, 5));
+        e.setPadding(dp(c, 5), dp(c, 3), dp(c, 5), dp(c, 3));
+        e.setIncludeFontPadding(false);
+        e.setMinHeight(0);
+        e.setMinimumHeight(0);
+        e.setGravity(Gravity.TOP | Gravity.START);
+        // Keep typed text out of the keyboard's learned words, the autofill service and the system's
+        // text classifier (selection actions, which can run in another app).
+        e.setImeOptions(e.getImeOptions() | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        e.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        e.setTextClassifier(TextClassifier.NO_OP);
+        if (minLines > 1) {
+            e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+            e.setMinLines(minLines);
+            e.setSingleLine(false);
+        } else {
+            e.setInputType(InputType.TYPE_CLASS_TEXT);
+            e.setMaxLines(1);
+        }
+        return e;
+    }
+
+    static TextWatcher onText(java.util.function.Consumer<String> changed) {
+        return new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                changed.accept(s.toString());
+            }
+        };
+    }
+
+    static LinearLayout.LayoutParams poleMargins(Context c) {
+        return margins(c, fill(), 0, 5, 0, 5);
+    }
+}

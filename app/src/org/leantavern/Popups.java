@@ -1,0 +1,348 @@
+package org.leantavern;
+
+import android.graphics.Typeface;
+import android.view.Gravity;
+import android.view.View;
+import android.view.textclassifier.TextClassifier;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.List;
+import java.util.function.Consumer;
+
+/** SillyTavern's popups and floating panels, shown over the page with {@link Overlay}. */
+final class Popups {
+    private Popups() {}
+
+
+    /** The popup frame: title, close button, scrolling body. */
+    static View frame(Shell shell, String title, View body) {
+        var c = shell.c;
+        LinearLayout col = Ui.column(c);
+        col.setBackground(Ui.box(c, St.BLUR_TINT, 10));
+        col.setPadding(Ui.dp(c, 10), Ui.dp(c, 8), Ui.dp(c, 10), Ui.dp(c, 10));
+        FrameLayout header = new FrameLayout(c);
+        TextView h = Ui.h3(c, title);
+        h.setGravity(Gravity.CENTER);
+        // Clear of the close button on both sides, so it stays centered.
+        h.setPadding(Ui.dp(c, 30), 0, Ui.dp(c, 30), 0);
+        header.addView(h, Ui.frame(-1, -2, Gravity.CENTER));
+        header.addView(Ui.iconButton(c, Icon.CIRCLE_XMARK, 20, shell.root::dismiss), Ui.frame(-2, -2, Gravity.END));
+        col.addView(header, Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
+        ScrollView scroll = new ScrollView(c);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(body);
+        col.addView(scroll, Ui.fill());
+        return col;
+    }
+
+    /** {@code #select_chat_popup}: the open character's chats, most recent first. */
+    static void chatHistory(Shell shell) {
+        var c = shell.c;
+        Model.Character ch = shell.app.character;
+        if (ch == null) {
+            shell.error("Select a character first.");
+            return;
+        }
+        LinearLayout body = Ui.column(c);
+        LinearLayout tools = Ui.row(c);
+        tools.addView(Ui.menuButton(c, Icon.PLUS, "New Chat", () -> {
+            shell.root.dismiss();
+            shell.app.newChat();
+        }), Ui.buttonMargins(c));
+        body.addView(tools);
+        LinearLayout list = Ui.column(c);
+        body.addView(list, Ui.fill());
+        shell.app.chats(chats -> {
+            for (Model.Chat chat : chats) list.addView(chatEntry(shell, chat));
+        });
+        shell.root.show(frame(shell, "Chat History: " + ch.name(), body), true);
+    }
+
+    private static View chatEntry(Shell shell, Model.Chat chat) {
+        var c = shell.c;
+        LinearLayout block = Ui.column(c);
+        block.setBackground(Ui.box(c, chat.id() == shell.app.chatId ? St.WHITE30 : St.BLACK30, 10));
+        block.setPadding(Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 8), Ui.dp(c, 6));
+        LinearLayout head = Ui.row(c);
+        String name = chat.name().isEmpty() ? "Chat #" + chat.number() : chat.name();
+        head.addView(Ui.oneLine(Ui.bold(Ui.body(c, name))), Ui.weight(1));
+        head.addView(Ui.small(c, chat.messages() + " 💬"), Ui.margins(c, Ui.wrap(), 6, 0, 6, 0));
+        head.addView(Ui.iconButton(c, Icon.SKULL, 14, () -> confirm(shell, "Delete this chat?", "Delete",
+                () -> shell.app.deleteChat(chat.id(), () -> {
+                    shell.root.dismiss();
+                    chatHistory(shell);
+                }))));
+        block.addView(head, Ui.fill());
+        TextView preview = Ui.text(c, chat.last(), St.FONT * 0.85f, St.EM);
+        preview.setMaxLines(2);
+        block.addView(preview, Ui.fill());
+        Ui.clickable(block, () -> {
+            shell.root.dismiss();
+            shell.app.openChat(chat.id());
+        });
+        block.setLayoutParams(Ui.margins(c, Ui.fill(), 0, 4, 0, 4));
+        return block;
+    }
+
+    /** {@code #character_popup}: the card fields that don't fit the side panel, edited in {@code card}. */
+    static void advancedDefinitions(Shell shell, Settings card) {
+        Form f = new Form(shell.c, card);
+        f.drawer("Prompt Overrides", false, false, d -> {
+            d.note("Insert {{original}} into either box to include the respective default prompt from system settings.");
+            d.h4("Main Prompt");
+            d.textarea("system_prompt", "", 3);
+            d.h4("Post-History Instructions");
+            d.textarea("post_history_instructions", "", 3);
+        });
+        f.drawer("Creator's Metadata (Not sent with the AI Prompt)", false, false, d -> {
+            d.h4("Created by");
+            d.input("creator", "");
+            d.h4("Character Version");
+            d.input("character_version", "");
+            d.h4("Creator's Notes");
+            d.textarea("creator_notes", "", 3);
+        });
+        f.h4("Personality summary");
+        f.textarea("personality", "(A brief description of the personality)", 3);
+        f.h4("Scenario");
+        f.textarea("scenario", "(Circumstances and context of the interaction)", 3);
+        f.h4("Examples of dialogue");
+        f.note("Important to set the character's writing style.");
+        f.textarea("mes_example", "(Examples of chat dialog. Begin each example with <START> on a new line.)", 5);
+        characterNote(f, card);
+        LinearLayout done = Ui.row(f.c);
+        done.setGravity(Gravity.CENTER);
+        done.addView(Ui.menuButton(f.c, (char) 0, "Close", shell.root::dismiss), Ui.buttonMargins(f.c));
+        f.add(done);
+        String name = card.string("name", "New character");
+        shell.root.show(frame(shell, name + " - Advanced Definitions", f.view()), false);
+    }
+
+    /** "Character's Note": text put into the chat at a depth, as a system, user or assistant message. */
+    private static void characterNote(Form f, Settings card) {
+        var c = f.c;
+        JSONObject note = card.object("depth_prompt");
+        Runnable save = () -> card.put("depth_prompt", note);
+        f.h4("Character's Note");
+        EditText text = f.add(Ui.textPole(c, "(Text to be inserted in-chat @ designated depth and role)", 3),
+                Ui.poleMargins(c));
+        text.setText(note.optString("prompt"));
+        text.addTextChangedListener(Ui.onText(t -> {
+            put(note, "prompt", t);
+            save.run();
+        }));
+        LinearLayout r = Ui.row(c);
+        r.addView(Ui.small(c, "@ Depth"), Ui.margins(c, Ui.wrap(), 0, 0, 6, 0));
+        EditText depth = Ui.textPole(c, "4", 1);
+        depth.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        depth.setText(String.valueOf(note.optInt("depth", 4)));
+        depth.addTextChangedListener(Ui.onText(t -> {
+            try {
+                put(note, "depth", Math.max(0, Integer.parseInt(t)));
+                save.run();
+            } catch (NumberFormatException ignored) {
+                // Half-typed; the last valid depth stays.
+            }
+        }));
+        r.addView(depth, Ui.weight(1));
+        r.addView(Ui.small(c, "Role"), Ui.margins(c, Ui.wrap(), 10, 0, 6, 0));
+        List<String> roles = List.of("system", "user", "assistant");
+        Select role = new Select(c, List.of("System", "User", "Assistant"),
+                Math.max(0, roles.indexOf(note.optString("role", "system"))));
+        role.setListener(i -> {
+            put(note, "role", roles.get(i));
+            save.run();
+        });
+        r.addView(role, Ui.weight(1.5f));
+        f.add(r, Ui.margins(c, Ui.fill(), 0, 2, 0, 4));
+    }
+
+    private static void put(JSONObject o, String key, Object value) {
+        try {
+            o.put(key, value);
+        } catch (org.json.JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The card's alternate greetings: each becomes another swipe of a new chat's first message. */
+    static void greetings(Shell shell, Settings card) {
+        var c = shell.c;
+        List<String> list = Model.strings(card.array("alternate_greetings"));
+        LinearLayout body = Ui.column(c);
+        Runnable save = () -> card.put("alternate_greetings", new JSONArray(list));
+        Runnable[] fill = new Runnable[1];
+        fill[0] = () -> {
+            body.removeAllViews();
+            for (int i = 0; i < list.size(); i++) {
+                int index = i;
+                LinearLayout head = Ui.row(c);
+                head.addView(Ui.bold(Ui.body(c, "Alternate Greeting #" + (i + 1))), Ui.weight(1));
+                head.addView(Ui.iconButton(c, Icon.TRASH, 15, () -> {
+                    list.remove(index);
+                    save.run();
+                    fill[0].run();
+                }));
+                body.addView(head, Ui.margins(c, Ui.fill(), 0, 6, 0, 0));
+                EditText text = Ui.textPole(c, "", 4);
+                text.setText(list.get(i));
+                text.addTextChangedListener(Ui.onText(t -> {
+                    list.set(index, t);
+                    save.run();
+                }));
+                body.addView(text, Ui.poleMargins(c));
+            }
+            if (list.isEmpty()) body.addView(Ui.text(c, "No alternate greetings yet.", St.FONT, St.EM));
+            LinearLayout add = Ui.row(c);
+            add.setGravity(Gravity.CENTER);
+            add.addView(Ui.menuButton(c, Icon.PLUS, "Add", () -> {
+                list.add("");
+                save.run();
+                fill[0].run();
+            }), Ui.buttonMargins(c));
+            body.addView(add, Ui.fill());
+        };
+        fill[0].run();
+        shell.root.show(frame(shell, "Alternate Greetings", body), false);
+    }
+
+    /** "Link to World Info": the lorebook the character always brings into its chats. */
+    static void linkLorebook(Shell shell, Settings card) {
+        var c = shell.c;
+        LinearLayout body = Ui.column(c);
+        long current = (long) card.number("world", 0);
+        body.addView(pick(shell, "None", current == 0, () -> card.put("world", 0)));
+        for (Model.Lorebook book : shell.app.lorebooks) {
+            body.addView(pick(shell, book.name(), book.id() == current, () -> card.put("world", book.id())));
+        }
+        if (shell.app.lorebooks.isEmpty()) {
+            body.addView(Ui.text(c, "No lorebooks yet: create one in World Info.", St.FONT, St.EM),
+                    Ui.margins(c, Ui.fill(), 0, 6, 0, 0));
+        }
+        shell.root.show(frame(shell, "Character Lore", body), true);
+    }
+
+    private static View pick(Shell shell, String label, boolean selected, Runnable action) {
+        var c = shell.c;
+        TextView item = Ui.body(c, label);
+        item.setPadding(Ui.dp(c, 10), Ui.dp(c, 8), Ui.dp(c, 10), Ui.dp(c, 8));
+        if (selected) item.setBackground(Ui.box(c, St.WHITE30, 5));
+        Ui.clickable(item, () -> {
+            action.run();
+            shell.root.dismiss();
+        });
+        return item;
+    }
+
+    /** A yes/no question; {@code action} runs on yes. */
+    static void confirm(Shell shell, String question, String yes, Runnable action) {
+        var c = shell.c;
+        LinearLayout body = Ui.column(c);
+        TextView q = Ui.body(c, question);
+        q.setGravity(Gravity.CENTER);
+        body.addView(q, Ui.margins(c, Ui.fill(), 0, 4, 0, 10));
+        LinearLayout buttons = Ui.row(c);
+        buttons.setGravity(Gravity.CENTER);
+        TextView ok = Ui.menuButton(c, (char) 0, yes, () -> {
+            shell.root.dismiss();
+            action.run();
+        });
+        ok.setBackground(Ui.box(c, St.CRIMSON70, 5));
+        buttons.addView(ok, Ui.buttonMargins(c));
+        buttons.addView(Ui.menuButton(c, (char) 0, "Cancel", shell.root::dismiss), Ui.buttonMargins(c));
+        body.addView(buttons, Ui.fill());
+        shell.root.show(frame(shell, "Are you sure?", body), true);
+    }
+
+    /** The core's debug log, newest last; Refresh and Clear update it in place. */
+    static void debugLog(Shell shell) {
+        var c = shell.c;
+        LinearLayout body = Ui.column(c);
+        TextView view = Ui.text(c, "Loading...", St.FONT * 0.75f, St.BODY);
+        view.setTypeface(Typeface.MONOSPACE);
+        view.setTextIsSelectable(true);
+        view.setTextClassifier(TextClassifier.NO_OP);
+        body.addView(view, Ui.fill());
+        Runnable load = () -> shell.app.debugLog(log -> view.setText(logText(log)));
+        LinearLayout buttons = Ui.row(c);
+        buttons.setGravity(Gravity.CENTER);
+        buttons.addView(Ui.menuButton(c, Icon.REPEAT, "Refresh", load), Ui.buttonMargins(c));
+        buttons.addView(Ui.menuButton(c, Icon.TRASH, "Clear", () -> shell.app.clearDebugLog(load)),
+                Ui.buttonMargins(c));
+        body.addView(buttons, Ui.fill());
+        shell.root.show(frame(shell, "Debug Log", body), false);
+        load.run();
+    }
+
+    private static CharSequence logText(JSONObject log) {
+        JSONArray entries = log.optJSONArray("entries");
+        StringBuilder text = new StringBuilder();
+        if (!log.optBoolean("on")) text.append("The debug log is off: turn it on in User Settings.\n");
+        if (log.optLong("dropped") > 0) text.append(log.optLong("dropped")).append(" older entries dropped.\n");
+        for (int i = 0; entries != null && i < entries.length(); i++) {
+            JSONObject e = entries.optJSONObject(i);
+            text.append("\n#").append(e.optLong("n")).append("  +").append(e.optLong("ms")).append(" ms  ")
+                    .append(e.optString("kind")).append('\n').append(e.optString("text")).append('\n');
+        }
+        return text.length() == 0 ? "Nothing logged yet." : text;
+    }
+
+    /**
+     * Labeled one-line fields (the first one required); {@code done} gets their texts on OK.
+     * SillyTavern's input popup with custom inputs.
+     */
+    static void fields(Shell shell, String title, List<String> labels, List<String> values,
+            Consumer<List<String>> done) {
+        var c = shell.c;
+        LinearLayout body = Ui.column(c);
+        List<EditText> inputs = new java.util.ArrayList<>();
+        for (int i = 0; i < labels.size(); i++) {
+            body.addView(Ui.small(c, labels.get(i)), Ui.margins(c, Ui.fill(), 0, i == 0 ? 0 : 6, 0, 0));
+            EditText e = Ui.textPole(c, "", 1);
+            e.setText(values.get(i));
+            inputs.add(e);
+            body.addView(e, Ui.poleMargins(c));
+        }
+        LinearLayout buttons = Ui.row(c);
+        buttons.setGravity(Gravity.CENTER);
+        buttons.addView(Ui.menuButton(c, Icon.CHECK, "OK", () -> {
+            List<String> out = new java.util.ArrayList<>();
+            for (EditText e : inputs) out.add(e.getText().toString().trim());
+            if (out.get(0).isEmpty()) {
+                shell.error(labels.get(0).replace(":", "") + " can't be empty.");
+                return;
+            }
+            shell.root.dismiss();
+            done.accept(out);
+        }), Ui.buttonMargins(c));
+        buttons.addView(Ui.menuButton(c, (char) 0, "Cancel", shell.root::dismiss), Ui.buttonMargins(c));
+        body.addView(buttons, Ui.fill());
+        shell.root.show(frame(shell, title, body), false);
+        inputs.get(0).requestFocus();
+    }
+
+    /** One text to write or change; {@code done} gets it on Save. */
+    static void text(Shell shell, String title, String initial, int lines, Consumer<String> done) {
+        var c = shell.c;
+        LinearLayout body = Ui.column(c);
+        EditText field = Ui.textPole(c, "", lines);
+        field.setText(initial);
+        body.addView(field, Ui.poleMargins(c));
+        LinearLayout buttons = Ui.row(c);
+        buttons.setGravity(Gravity.CENTER);
+        buttons.addView(Ui.menuButton(c, Icon.CHECK, "Save", () -> {
+            shell.root.dismiss();
+            done.accept(field.getText().toString());
+        }), Ui.buttonMargins(c));
+        buttons.addView(Ui.menuButton(c, (char) 0, "Cancel", shell.root::dismiss), Ui.buttonMargins(c));
+        body.addView(buttons, Ui.fill());
+        shell.root.show(frame(shell, title, body), false);
+    }
+}

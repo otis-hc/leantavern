@@ -1,0 +1,15 @@
+[package]
+name = "bridge"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+engine = { path = "../engine" }
+jni = "0.22"
+libc = "0.2"
+zeroize = "1"

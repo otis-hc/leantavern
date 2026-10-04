@@ -1,0 +1,229 @@
+//! `LeanTavern`'s core: storage, prompt building and the OpenAI-compatible client. The Android app
+//! talks to it through [`Engine::call`]: a method name and JSON arguments in, JSON out.
+//!
+//! Data is loaded when it's needed and dropped right after (`SillyTavern`'s lazy loading): the
+//! character list holds summaries, a chat loads its latest page, and generation reads the card,
+//! persona, lore and history from the database for that one request.
+
+#![forbid(elided_lifetimes_in_paths, unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+mod api;
+mod calls;
+mod config;
+mod error;
+mod generation;
+mod log;
+mod model;
+mod prompt;
+mod store;
+
+pub use error::{Error, Result};
+pub use store::KEY_BYTES;
+
+use serde_json::{Value, json};
+use std::fmt;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use store::Store;
+
+/// The open data and everything that works on it: made by [`Engine::open`], driven by
+/// [`Engine::call`].
+pub struct Engine {
+    store: Arc<Mutex<Store>>,
+    runtime: tokio::runtime::Runtime,
+    job: Arc<Mutex<Option<generation::Job>>>,
+    log: Arc<log::Log>,
+}
+
+/// Shows nothing of the data the engine holds.
+impl fmt::Debug for Engine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Engine").finish_non_exhaustive()
+    }
+}
+
+impl Engine {
+    /// Opens the data in `dir`, encrypted with `key`, creating it on first use.
+    ///
+    /// # Errors
+    ///
+    /// When `dir` can't be created, `key` doesn't open the database there, or the background
+    /// runtime can't start.
+    pub fn open(dir: &Path, key: &[u8; KEY_BYTES]) -> Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let store = Store::open(&dir.join("tavern.db"), key)?;
+        let debug = config::Config::load(&store)?.flag(DEBUG_LOG, false);
+        let engine = Self {
+            store: Arc::new(Mutex::new(store)),
+            runtime: tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()?,
+            job: Arc::new(Mutex::new(None)),
+            log: Arc::new(log::Log::new(debug)),
+        };
+        // Building o200k_base's tables takes a moment: do it before the first count needs it.
+        engine.runtime.spawn_blocking(|| prompt::count_tokens(""));
+        Ok(engine)
+    }
+
+    /// Runs one request: `method` with JSON `args` (empty for none), answered in JSON. Blocks:
+    /// never call it from the UI thread.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for an unknown method or bad arguments; otherwise what the database or
+    /// the server reported.
+    pub fn call(&self, method: &str, args: &str) -> Result<Value> {
+        let result = self.dispatch(method, args);
+        if let Err(e) = &result {
+            self.log.write("error", || format!("{method}: {e}"));
+        }
+        result
+    }
+
+    fn dispatch(&self, method: &str, args: &str) -> Result<Value> {
+        let args: Value = if args.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(args)?
+        };
+        match method {
+            "api.models" => {
+                let backend = config::backend(&self.store())?;
+                Ok(json!(
+                    self.runtime.block_on(api::models(&backend, &self.log))?
+                ))
+            }
+            "generate.start" => self.start(calls::arg(&args)?).map(|()| Value::Null),
+            "generate.poll" => Ok(self.poll()),
+            "generate.stop" => {
+                self.stop();
+                Ok(self.poll())
+            }
+            "log.get" => Ok(self.log.entries()),
+            "log.clear" => {
+                self.log.clear();
+                Ok(Value::Null)
+            }
+            "settings.set" => {
+                let result = calls::handle(&self.store(), method, &args)?;
+                if args.get("key").and_then(Value::as_str) == Some(config::SETTINGS) {
+                    let on = args.pointer(&format!("/value/{DEBUG_LOG}"));
+                    self.log.set(on.and_then(Value::as_bool).unwrap_or(false));
+                }
+                Ok(result)
+            }
+            _ => calls::handle(&self.store(), method, &args),
+        }
+    }
+
+    fn store(&self) -> MutexGuard<'_, Store> {
+        lock(&self.store)
+    }
+}
+
+/// The setting that turns the in-memory debug log on.
+const DEBUG_LOG: &str = "debug.log";
+
+/// A poisoned lock still guards consistent data here: every write is a whole value.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::RngExt;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    /// Answers one chat completion with `reply` streamed in two pieces; returns the request head.
+    fn serve_once(listener: TcpListener, reply: String) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                reader.read_line(&mut head).unwrap();
+            }
+            let length: usize = head
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse().unwrap())
+                })
+                .unwrap();
+            reader
+                .take(u64::try_from(length).unwrap())
+                .read_to_end(&mut Vec::new())
+                .unwrap();
+            let mut body = String::new();
+            for piece in <[&str; 2]>::from(reply.split_at(reply.len() / 2)) {
+                let event = json!({"choices": [{"delta": {"content": piece}}]});
+                body.push_str("data: ");
+                body.push_str(&event.to_string());
+                body.push_str("\n\n");
+            }
+            body.push_str("data: [DONE]\n\n");
+            let mut stream = stream;
+            write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
+            head
+        })
+    }
+
+    #[test]
+    fn a_reply_streams_into_the_chat_without_identifying_headers() {
+        let mut rng = rand::rng();
+        let reply: String = (0..rng.random_range(20..200))
+            .map(|_| rng.random_range('a'..='z'))
+            .collect();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = serve_once(listener, reply.clone());
+
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path(), &rng.random()).unwrap();
+        let call = |method: &str, args: Value| engine.call(method, &args.to_string()).unwrap();
+        call(
+            "settings.set",
+            json!({"key": "settings", "value": {"api.url": format!("http://127.0.0.1:{port}/v1")}}),
+        );
+        call("secrets.set", json!({"key": "api.key", "value": "k3y"}));
+        let character = call(
+            "characters.save",
+            json!({"name": "Sera", "first_mes": "Hi {{user}}."}),
+        );
+        let chat = call("chats.open", json!({"id": character}));
+        call("messages.send", json!({"chat_id": chat, "text": "hello"}));
+        call("generate.start", json!({"chat_id": chat, "mode": "new"}));
+        let done = loop {
+            let state = call("generate.poll", Value::Null);
+            if state.get("running") == Some(&json!(false)) {
+                break state;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(done.get("error"), Some(&Value::Null));
+
+        let messages = call("messages.list", json!({"chat_id": chat}));
+        let texts: Vec<&str> = messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m.pointer("/swipes/0").and_then(Value::as_str).unwrap())
+            .collect();
+        assert_eq!(texts, ["Hi User.", "hello", reply.as_str()]);
+        let head = server.join().unwrap().to_ascii_lowercase();
+        assert!(head.starts_with("post /v1/chat/completions "), "{head}");
+        assert!(head.contains("authorization: bearer k3y"));
+        for header in ["user-agent", "origin", "referer", "cookie", "x-"] {
+            assert!(
+                !head.contains(&format!("\r\n{header}")),
+                "sent {header}: {head}"
+            );
+        }
+    }
+}

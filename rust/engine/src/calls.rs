@@ -1,0 +1,310 @@
+//! The requests answered from the database alone, one function per area.
+
+use crate::config::{Config, persona};
+use crate::error::{Error, Result};
+use crate::model::{Character, LoreEntry, Message, Persona};
+use crate::prompt;
+use crate::store::Store;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
+
+/// Secrets the app may set. They're stored apart from settings and never read back by the app.
+const SECRETS: [&str; 2] = ["api.key", "proxy.password"];
+/// Messages loaded per page.
+const PAGE: usize = 100;
+
+pub(crate) fn handle(store: &Store, method: &str, args: &Value) -> Result<Value> {
+    match method.split_once('.').map_or(method, |(area, _)| area) {
+        "settings" | "secrets" | "tokens" => settings(store, method, args),
+        "characters" | "chats" => characters(store, method, args),
+        "messages" => messages(store, method, args),
+        "personas" => personas(store, method, args),
+        "lorebooks" | "lore" => lore(store, method, args),
+        _ => Err(unknown(method)),
+    }
+}
+
+fn settings(store: &Store, method: &str, args: &Value) -> Result<Value> {
+    Ok(match method {
+        "settings.get" => store
+            .setting(&arg::<Key>(args)?.key)?
+            .unwrap_or(Value::Null),
+        "settings.set" => {
+            let a: KeyValue = arg(args)?;
+            store.set_setting(&a.key, &a.value)?;
+            Value::Null
+        }
+        "secrets.set" => {
+            let a: Secret = arg(args)?;
+            if !SECRETS.contains(&a.key.as_str()) {
+                return Err(Error::Invalid(format!("unknown secret {}", a.key)));
+            }
+            store.set_secret(&a.key, a.value.trim())?;
+            Value::Null
+        }
+        "secrets.has" => json!(store.secret(&arg::<Key>(args)?.key)?.is_some()),
+        "tokens.count" => {
+            let a: Texts = arg(args)?;
+            let counts: Vec<usize> = a.texts.iter().map(|t| prompt::count_tokens(t)).collect();
+            json!(counts)
+        }
+        _ => return Err(unknown(method)),
+    })
+}
+
+fn characters(store: &Store, method: &str, args: &Value) -> Result<Value> {
+    Ok(match method {
+        "characters.list" => json!(store.characters()?),
+        "characters.tags" => json!(store.tags()?),
+        "characters.retag" => {
+            let a: Retag = arg(args)?;
+            json!(store.retag(&a.from, a.to.as_deref())?)
+        }
+        "characters.get" => json!(store.character(id(args)?)?),
+        "characters.save" => json!(store.save_character(&arg::<Character>(args)?)?),
+        "characters.delete" => {
+            store.delete_character(id(args)?)?;
+            Value::Null
+        }
+        "chats.list" => json!(store.chats(id(args)?)?),
+        "chats.open" => {
+            let character_id = id(args)?;
+            match store.latest_chat(character_id)? {
+                Some(chat) => json!(chat),
+                None => json!(new_chat(store, character_id)?),
+            }
+        }
+        "chats.create" => json!(new_chat(store, id(args)?)?),
+        "chats.delete" => {
+            store.delete_chat(id(args)?)?;
+            Value::Null
+        }
+        "chats.lock_persona" => {
+            let a: LockPersona = arg(args)?;
+            store.lock_chat_persona(a.chat_id, a.persona_id)?;
+            Value::Null
+        }
+        _ => return Err(unknown(method)),
+    })
+}
+
+fn messages(store: &Store, method: &str, args: &Value) -> Result<Value> {
+    let mut m = match method {
+        "messages.list" => {
+            let a: Page = arg(args)?;
+            return Ok(json!(store.messages(
+                a.chat_id,
+                a.limit.unwrap_or(PAGE),
+                a.before
+            )?));
+        }
+        "messages.delete" => {
+            store.delete_message(id(args)?)?;
+            return Ok(Value::Null);
+        }
+        "messages.send" => {
+            let a: Send = arg(args)?;
+            Message {
+                chat_id: a.chat_id,
+                name: persona(store)?.name,
+                is_user: true,
+                swipes: vec![a.text],
+                ..Default::default()
+            }
+        }
+        "messages.edit" => {
+            let a: Edit = arg(args)?;
+            let mut m = store.message(a.id)?;
+            match m.swipes.get_mut(m.swipe_id) {
+                Some(text) => *text = a.text,
+                None => m.swipes.push(a.text),
+            }
+            m
+        }
+        "messages.rename_user" => {
+            let chat_id = id(args)?;
+            return Ok(json!(
+                store.rename_user_messages(chat_id, &persona(store)?.name)?
+            ));
+        }
+        "messages.swipe" => {
+            let a: SwipeTo = arg(args)?;
+            let mut m = store.message(a.id)?;
+            if a.swipe_id >= m.swipes.len() {
+                return Err(Error::Invalid("no such swipe".into()));
+            }
+            m.swipe_id = a.swipe_id;
+            m
+        }
+        _ => return Err(unknown(method)),
+    };
+    m.id = store.save_message(&m)?;
+    Ok(json!(m))
+}
+
+fn personas(store: &Store, method: &str, args: &Value) -> Result<Value> {
+    Ok(match method {
+        "personas.list" => json!(store.personas()?),
+        "personas.for_chat" => for_chat(store, id(args)?)?,
+        "personas.save" => json!(store.save_persona(&arg::<Persona>(args)?)?),
+        "personas.delete" => {
+            store.delete_persona(id(args)?)?;
+            Value::Null
+        }
+        _ => return Err(unknown(method)),
+    })
+}
+
+fn lore(store: &Store, method: &str, args: &Value) -> Result<Value> {
+    Ok(match method {
+        "lorebooks.list" => json!(store.lorebooks()?),
+        "lorebooks.save" => {
+            let a: Named = arg(args)?;
+            json!(store.save_lorebook(a.id, &a.name)?)
+        }
+        "lorebooks.delete" => {
+            store.delete_lorebook(id(args)?)?;
+            Value::Null
+        }
+        "lore.entries" => json!(store.entries(id(args)?)?),
+        "lore.save" => json!(store.save_entry(&arg::<LoreEntry>(args)?)?),
+        "lore.delete" => {
+            store.delete_entry(id(args)?)?;
+            Value::Null
+        }
+        _ => return Err(unknown(method)),
+    })
+}
+
+/// A chat opened with the character's greeting (alternate greetings as its swipes).
+fn new_chat(store: &Store, character_id: i64) -> Result<i64> {
+    let c = store.character(character_id)?;
+    let chat = store.create_chat(character_id, "")?;
+    let user = persona(store)?.name;
+    let greetings: Vec<String> = std::iter::once(&c.first_mes)
+        .chain(&c.alternate_greetings)
+        .filter(|g| !g.trim().is_empty())
+        .map(|g| prompt::macros(g, &c.name, &user))
+        .collect();
+    if !greetings.is_empty() {
+        let greeting = Message {
+            chat_id: chat,
+            name: c.name,
+            swipes: greetings,
+            ..Default::default()
+        };
+        store.save_message(&greeting)?;
+    }
+    Ok(chat)
+}
+
+/// The persona a chat opens with: the one locked to it, else those locked to its character (more
+/// than one: the app asks), else the default persona; `source` says which.
+fn for_chat(store: &Store, chat_id: i64) -> Result<Value> {
+    let locked = store.chat_persona(chat_id)?;
+    if locked != 0 && store.persona(locked)?.is_some() {
+        return Ok(json!({ "source": "chat", "personas": [locked] }));
+    }
+    let character = store.chat_character(chat_id)?;
+    let connected: Vec<i64> = store
+        .personas()?
+        .into_iter()
+        .filter(|p| p.characters.contains(&character))
+        .map(|p| p.id)
+        .collect();
+    if !connected.is_empty() {
+        return Ok(json!({ "source": "character", "personas": connected }));
+    }
+    let default = Config::load(store)?.whole("persona.default", 0, 0, i64::MAX);
+    if default != 0 && store.persona(default)?.is_some() {
+        return Ok(json!({ "source": "default", "personas": [default] }));
+    }
+    Ok(json!({ "source": "", "personas": [] }))
+}
+
+fn unknown(method: &str) -> Error {
+    Error::Invalid(format!("unknown method {method}"))
+}
+
+pub(crate) fn arg<T: DeserializeOwned>(args: &Value) -> Result<T> {
+    T::deserialize(args).map_err(|e| Error::Invalid(format!("bad arguments: {e}")))
+}
+
+fn id(args: &Value) -> Result<i64> {
+    Ok(arg::<Id>(args)?.id)
+}
+
+#[derive(Deserialize)]
+struct Key {
+    key: String,
+}
+
+#[derive(Deserialize)]
+struct KeyValue {
+    key: String,
+    value: Value,
+}
+
+#[derive(Deserialize)]
+struct Secret {
+    key: String,
+    value: Zeroizing<String>,
+}
+
+#[derive(Deserialize)]
+struct Texts {
+    texts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Id {
+    id: i64,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    #[serde(default)]
+    id: i64,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Page {
+    chat_id: i64,
+    limit: Option<usize>,
+    #[serde(default)]
+    before: i64,
+}
+
+#[derive(Deserialize)]
+struct Send {
+    chat_id: i64,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct Edit {
+    id: i64,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct Retag {
+    from: String,
+    /// `None` takes the tag off.
+    to: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LockPersona {
+    chat_id: i64,
+    persona_id: i64,
+}
+
+#[derive(Deserialize)]
+struct SwipeTo {
+    id: i64,
+    swipe_id: usize,
+}

@@ -1,0 +1,143 @@
+package org.leantavern;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** What the core stores, as the UI sees it. JSON field names match the Rust side (and SillyTavern's). */
+final class Model {
+    private Model() {}
+
+    static final String DEFAULT_AVATAR = "img/ai4.png";
+
+    /** A character list row: just enough to show it (the card loads when it's opened). */
+    record Summary(long id, String name, boolean fav, String version, String excerpt, String avatar,
+            List<String> tags, long chats, long recent, long size) {
+        static Summary of(JSONObject o) {
+            return new Summary(o.optLong("id"), o.optString("name"), o.optBoolean("fav"),
+                    o.optString("character_version"), o.optString("excerpt"), o.optString("avatar", DEFAULT_AVATAR),
+                    strings(o.optJSONArray("tags")), o.optLong("chats"), o.optLong("recent"), o.optLong("size"));
+        }
+    }
+
+    /** A whole card; {@code data} is its JSON, edited in place by the character editor. */
+    record Character(long id, String avatar, JSONObject data) {
+        static Character of(JSONObject o) {
+            return new Character(o.optLong("id"), o.optString("avatar", DEFAULT_AVATAR), o);
+        }
+
+        String name() {
+            return data.optString("name");
+        }
+
+        String firstMes() {
+            return data.optString("first_mes");
+        }
+
+        String creatorNotes() {
+            return data.optString("creator_notes");
+        }
+    }
+
+    /** One message (no timestamp); {@code swipes} are its alternative replies and {@code swipeId} the one shown. */
+    record Message(long id, String name, boolean isUser, boolean isSystem, List<String> swipes, int swipeId) {
+        String text() {
+            return swipeId < swipes.size() ? swipes.get(swipeId) : "";
+        }
+
+        static Message of(JSONObject o) {
+            return new Message(o.optLong("id"), o.optString("name"), o.optBoolean("is_user"),
+                    o.optBoolean("is_system"), strings(o.optJSONArray("swipes")), o.optInt("swipe_id"));
+        }
+    }
+
+    /** A chat in the history list: most recently used first, numbered in the order they were started. */
+    record Chat(long id, String name, long number, long messages, String last) {
+        static Chat of(JSONObject o) {
+            return new Chat(o.optLong("id"), o.optString("name"), o.optLong("number"), o.optLong("messages"),
+                    o.optString("last"));
+        }
+    }
+
+    /**
+     * A persona; {@code data} is its whole JSON: name, description, where the description goes
+     * ("position": "none", "prompt" or "at_depth", with "depth" and "role"), its "lorebook" and the
+     * "characters" it's locked to.
+     */
+    record Persona(long id, JSONObject data) {
+        static Persona of(JSONObject o) {
+            return new Persona(o.optLong("id"), o);
+        }
+
+        static Persona of(long id, String name, String description) {
+            try {
+                return of(new JSONObject().put("id", id).put("name", name).put("description", description));
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        String name() {
+            return data.optString("name");
+        }
+
+        String description() {
+            return data.optString("description");
+        }
+
+        String title() {
+            return data.optString("title");
+        }
+
+        String position() {
+            return data.optString("position", "prompt");
+        }
+
+        long lorebook() {
+            return data.optLong("lorebook");
+        }
+
+        List<Long> characters() {
+            List<Long> out = new ArrayList<>();
+            JSONArray a = data.optJSONArray("characters");
+            for (int i = 0; a != null && i < a.length(); i++) out.add(a.optLong(i));
+            return out;
+        }
+
+        /** A copy with {@code key} set (id 0 and a new name make a duplicate). */
+        Persona with(String key, Object value) {
+            try {
+                JSONObject copy = new JSONObject(data.toString()).put(key, value);
+                return of(copy);
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        JSONObject json() {
+            return data;
+        }
+    }
+
+    record Lorebook(long id, String name, long entries) {
+        static Lorebook of(JSONObject o) {
+            return new Lorebook(o.optLong("id"), o.optString("name"), o.optLong("entries"));
+        }
+    }
+
+    static List<String> strings(JSONArray a) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; a != null && i < a.length(); i++) out.add(a.optString(i));
+        return out;
+    }
+
+    static <T> List<T> list(String json, java.util.function.Function<JSONObject, T> parse) throws JSONException {
+        JSONArray a = new JSONArray(json);
+        List<T> out = new ArrayList<>(a.length());
+        for (int i = 0; i < a.length(); i++) out.add(parse.apply(a.getJSONObject(i)));
+        return out;
+    }
+}
