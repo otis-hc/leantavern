@@ -136,10 +136,15 @@ final class Vault {
     private byte[] create() throws GeneralSecurityException, IOException {
         byte[] key = new byte[KEY_BYTES];
         new SecureRandom().nextBytes(key);
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, generate(ALIASES[0], false));
-        write(0, cipher, key);
-        return key;
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, generate(ALIASES[0], false));
+            write(0, cipher, key);
+            return key;
+        } catch (GeneralSecurityException | IOException e) {
+            Arrays.fill(key, (byte) 0);
+            throw e;
+        }
     }
 
     boolean requiresAuth() {

@@ -29,20 +29,31 @@ final class ApiPanel implements Shell.Panel {
         this.shell = shell;
         App app = shell.app;
         Form f = new Form(shell.c, app.settings);
-        f.h3("API");
-        f.note("Any OpenAI-compatible server.");
+        f.h3("API Connection");
+        f.note("Connect LeanTavern to any OpenAI-compatible server.");
 
-        f.h4("API URL");
+        LinearLayout connection = Ui.row(shell.c);
+        connection.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        connection.setBackground(Ui.box(shell.c, St.BLACK30, 8));
+        connection.setPadding(Ui.dp(shell.c, 10), Ui.dp(shell.c, 8), Ui.dp(shell.c, 10), Ui.dp(shell.c, 8));
+        dot = Ui.icon(shell.c, Icon.CIRCLE, 12, 0);
+        connection.addView(dot, Ui.margins(shell.c, Ui.wrap(), 0, 0, 8, 0));
+        status = Ui.body(shell.c, "");
+        connection.addView(status, Ui.weight(1));
+        f.add(connection, Ui.margins(shell.c, Ui.fill(), 0, 4, 0, 10));
+
+        f.standout("Server");
+        f.h4("Endpoint URL");
         f.note("Example: http://127.0.0.1:5000/v1");
-        uri(f.input("api.url", "")).addTextChangedListener(Ui.onText(t -> app.disconnect()));
+        uri(f.input("api.url", "https://example.com/v1")).addTextChangedListener(Ui.onText(t -> app.disconnect()));
 
-        f.h4("API Key (optional)");
+        f.h4("API key");
         key = secretRow(f, "api.key");
-        f.note("Once saved, the key can't be shown again, only replaced or removed.");
+        f.note("Optional for local servers.");
 
         f.h4("Model");
-        model = f.input("api.model", "Enter a Model ID");
-        models = new Select(f.c, List.of("-- Connect to the API --"), 0);
+        model = f.input("api.model", "Model ID (optional)");
+        models = new Select(f.c, List.of("Connect to load available models"), 0);
         models.setListener(i -> {
             if (!app.models.isEmpty()) model.setText(app.models.get(i));
         });
@@ -71,16 +82,9 @@ final class ApiPanel implements Shell.Panel {
         });
         proxyPassword = password[0];
 
-        LinearLayout buttons = Ui.row(shell.c);
-        connect = Ui.menuButton(shell.c, (char) 0, "Connect", this::connect);
-        buttons.addView(connect, Ui.buttonMargins(shell.c));
-        f.add(buttons);
-        LinearLayout row = Ui.row(shell.c);
-        dot = Ui.icon(shell.c, Icon.CIRCLE, 12, 0);
-        row.addView(dot, Ui.margins(shell.c, Ui.wrap(), 0, 0, 8, 0));
-        status = Ui.body(shell.c, "");
-        row.addView(status);
-        f.add(row, Ui.margins(shell.c, Ui.fill(), 0, 4, 0, 10));
+        connect = Ui.menuButton(shell.c, Icon.PLUG, "Connect", this::connect);
+        connect.setGravity(android.view.Gravity.CENTER);
+        f.add(connect, Ui.margins(shell.c, Ui.fill(), 0, 10, 0, 6));
         f.check("api.auto_connect", "Auto-connect to Last Server", false);
         view = f.scroll();
         refresh();
@@ -95,11 +99,12 @@ final class ApiPanel implements Shell.Panel {
     void refresh() {
         App app = shell.app;
         dot.setTextColor(app.connecting ? St.GOLDEN : app.connected ? 0xFF58B600 : 0xFFDD0000);
-        status.setText(app.connecting ? "Connecting..." : app.connected ? "Connected" : "Not connected...");
-        connect.setText(app.connecting ? "Connecting..." : "Connect");
+        String connected = app.models.size() == 1 ? "Connected · 1 model" : "Connected · " + app.models.size() + " models";
+        status.setText(app.connecting ? "Checking server..." : app.connected ? connected : "Not connected");
+        connect.setText(app.connecting ? "Connecting..." : app.connected ? "Reconnect" : "Connect");
         connect.setEnabled(!app.connecting);
         connect.setAlpha(app.connecting ? 0.5f : 1);
-        List<String> list = app.models.isEmpty() ? List.of("-- Connect to the API --") : new ArrayList<>(app.models);
+        List<String> list = app.models.isEmpty() ? List.of("Connect to load available models") : new ArrayList<>(app.models);
         models.setOptions(list, Math.max(0, list.indexOf(app.settings.string("api.model", ""))));
     }
 

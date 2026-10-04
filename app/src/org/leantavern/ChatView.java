@@ -367,6 +367,8 @@ final class ChatView extends ScrollView {
             if (i >= collapsed) {
                 extra.add(row);
                 row.setVisibility(expanded ? VISIBLE : GONE);
+            } else {
+                Anim.reveal(row, Math.min(i, 5) * 45L);
             }
             list.addView(row, Ui.margins(c, Ui.fill(), 0, 1, 0, 1));
         }
@@ -376,7 +378,11 @@ final class ChatView extends ScrollView {
         Ui.clickable(more, () -> {
             expanded = !expanded;
             more.animate().rotation(expanded ? 180 : 0).setDuration(Anim.reduced ? 0 : Anim.FAST).start();
-            for (View v : extra) Anim.slide(v, expanded);
+            for (int i = 0; i < extra.size(); i++) {
+                View row = extra.get(i);
+                Anim.slide(row, expanded);
+                if (expanded) Anim.reveal(row, Math.min(i, 5) * 35L);
+            }
         });
         LinearLayout.LayoutParams lp = Ui.margins(c, Ui.wrap(), 0, 5, 0, 0);
         lp.gravity = Gravity.CENTER_HORIZONTAL;

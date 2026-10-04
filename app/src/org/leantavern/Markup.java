@@ -31,6 +31,11 @@ final class Markup {
             }
             if (ch == '*' && i + 1 < text.length() && text.charAt(i + 1) == '*') {
                 if (boldFrom < 0) {
+                    if (text.indexOf("**", i + 2) < 0) {
+                        out.append("**");
+                        i++;
+                        continue;
+                    }
                     boldFrom = out.length();
                 } else {
                     style(out, boldFrom, Typeface.BOLD, italicFrom >= 0);
@@ -41,6 +46,10 @@ final class Markup {
             }
             if (ch == '*') {
                 if (italicFrom < 0) {
+                    if (text.indexOf('*', i + 1) < 0) {
+                        out.append(ch);
+                        continue;
+                    }
                     italicFrom = out.length();
                 } else {
                     style(out, italicFrom, Typeface.ITALIC, boldFrom >= 0);
@@ -64,6 +73,9 @@ final class Markup {
             }
             out.append(ch);
         }
+        if (boldFrom >= 0 && (italicFrom < 0 || boldFrom >= italicFrom)) out.insert(boldFrom, "**");
+        if (italicFrom >= 0) out.insert(italicFrom, "*");
+        if (boldFrom >= 0 && italicFrom >= 0 && boldFrom < italicFrom) out.insert(boldFrom, "**");
         return out;
     }
 

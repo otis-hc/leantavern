@@ -420,13 +420,14 @@ fn save(job: &Job, store: &Store) -> Result<Message> {
         store.message(job.target)?
     };
     match job.mode {
-        Mode::Continue => match m.swipes.get_mut(m.swipe_id) {
-            Some(text) => {
+        Mode::Continue => {
+            if let Some(text) = m.swipes.get_mut(m.swipe_id) {
                 text.push_str(&job.postfix);
                 text.push_str(&job.text);
+            } else {
+                m.push_swipe(job.text.to_string());
             }
-            None => m.swipes.push(job.text.to_string()),
-        },
+        }
         Mode::New | Mode::Swipe => {
             m.swipes.push(job.text.to_string());
             m.swipe_id = m.swipes.len().saturating_sub(1);

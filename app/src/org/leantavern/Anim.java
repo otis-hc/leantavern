@@ -36,6 +36,15 @@ final class Anim {
         v.animate().alpha(1).setDuration(reduced ? 0 : ms).setInterpolator(new LinearInterpolator()).start();
     }
 
+    /** A short, staggerable entrance for list items. */
+    static void reveal(View v, long delay) {
+        if (reduced) return;
+        v.setAlpha(0);
+        v.setTranslationY(Ui.dp(v.getContext(), 8));
+        v.animate().alpha(1).translationY(0).setStartDelay(delay).setDuration(POPUP)
+                .setInterpolator(new AccelerateDecelerateInterpolator()).start();
+    }
+
     static void fadeOut(View v, long ms, Runnable end) {
         v.animate().alpha(0).setDuration(reduced ? 0 : ms).setInterpolator(new LinearInterpolator())
                 .withEndAction(end).start();

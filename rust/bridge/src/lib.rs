@@ -76,6 +76,9 @@ extern "system" fn Java_org_leantavern_Core_nativeCall<'local>(
     args: JString<'local>,
 ) -> JString<'local> {
     native(&mut env, |env| {
+        if handle == 0 {
+            return Err(Failure("engine is not open".into()));
+        }
         // SAFETY: `handle` comes from nativeOpen and the engine lives for the rest of the process.
         let engine = unsafe { &*(handle as *const Engine) };
         let result = engine.call(&method.try_to_string(env)?, &args.try_to_string(env)?)?;

@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 pub const KEY_BYTES: usize = 32;
 
 const EXCERPT_CHARS: usize = 120;
+const SCHEMA_VERSION: u16 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -91,6 +92,11 @@ impl Store {
              PRAGMA temp_store = MEMORY; PRAGMA journal_mode = WAL;",
         )?;
         let version: u16 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(Error::Invalid(format!(
+                "database version {version} is newer than supported version {SCHEMA_VERSION}"
+            )));
+        }
         if version > 0 {
             for step in MIGRATIONS
                 .iter()
@@ -725,5 +731,23 @@ mod tests {
         }
         let wrong: [u8; KEY_BYTES] = rng.random();
         assert!(Store::open(&path, &wrong).is_err());
+    }
+
+    #[test]
+    fn refuses_a_database_from_a_newer_version() {
+        let mut rng = rand::rng();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("future.db");
+        let key: [u8; KEY_BYTES] = rng.random();
+        {
+            let store = Store::open(&path, &key).unwrap();
+            store
+                .db
+                .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+                .unwrap();
+        }
+
+        let error = Store::open(&path, &key).err().unwrap().to_string();
+        assert!(error.contains("newer than supported"), "{error}");
     }
 }

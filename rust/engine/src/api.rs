@@ -151,12 +151,13 @@ pub(crate) async fn chat(
         let body = read(response).await?;
         log.write("response body", || log::body(&body));
         let parsed: Value = serde_json::from_slice(&body)?;
-        if let Some(message) = parsed.pointer("/choices/0/message") {
-            if let Some(r) = reasoning(message) {
-                on_delta(Delta::Reasoning(r));
-            }
-            on_delta(Delta::Text(text(message)));
+        let message = parsed
+            .pointer("/choices/0/message")
+            .ok_or_else(|| response_error(&parsed))?;
+        if let Some(r) = reasoning(message) {
+            on_delta(Delta::Reasoning(r));
         }
+        on_delta(Delta::Text(text(message)));
         return Ok(());
     }
 
@@ -189,26 +190,36 @@ async fn events(
         pending.extend_from_slice(&chunk);
         while let Some(end) = pending.iter().position(|&b| b == b'\n') {
             let line: Zeroizing<Vec<u8>> = Zeroizing::new(pending.drain(..=end).collect());
-            let Some(data) = line.trim_ascii().strip_prefix(b"data:") else {
-                continue;
-            };
-            let data = data.trim_ascii();
-            if data == b"[DONE]" {
+            if handle_event(&line, on_delta)? {
                 return Ok(());
-            }
-            let event: Value = serde_json::from_slice(data)?;
-            if let Some(e) = event.get("error") {
-                return Err(Error::Invalid(format!("server error: {}", error_text(e))));
-            }
-            if let Some(delta) = event.pointer("/choices/0/delta") {
-                if let Some(r) = reasoning(delta) {
-                    on_delta(Delta::Reasoning(r));
-                }
-                on_delta(Delta::Text(text(delta)));
             }
         }
     }
-    Ok(())
+    if !pending.trim_ascii().is_empty() && handle_event(&pending, on_delta)? {
+        return Ok(());
+    }
+    Err(Error::Invalid("reply stream ended before [DONE]".into()))
+}
+
+fn handle_event(line: &[u8], on_delta: &mut impl FnMut(Delta<'_>)) -> Result<bool> {
+    let Some(data) = line.trim_ascii().strip_prefix(b"data:") else {
+        return Ok(false);
+    };
+    let data = data.trim_ascii();
+    if data == b"[DONE]" {
+        return Ok(true);
+    }
+    let event: Value = serde_json::from_slice(data)?;
+    if let Some(e) = event.get("error") {
+        return Err(Error::Invalid(format!("server error: {}", error_text(e))));
+    }
+    if let Some(delta) = event.pointer("/choices/0/delta") {
+        if let Some(r) = reasoning(delta) {
+            on_delta(Delta::Reasoning(r));
+        }
+        on_delta(Delta::Text(text(delta)));
+    }
+    Ok(false)
 }
 
 fn text(message: &Value) -> &str {
@@ -286,12 +297,7 @@ async fn send(
         let mut value = reqwest::header::HeaderValue::from_str(value)
             .map_err(|_| Error::Invalid(format!("bad value for header {name}")))?;
         // Kept out of the debug log when it looks like a credential.
-        let lower = name.as_str();
-        value.set_sensitive(
-            ["auth", "key", "token", "secret", "cookie"]
-                .iter()
-                .any(|s| lower.contains(s)),
-        );
+        value.set_sensitive(sensitive_header(name.as_str()));
         request = request.header(name, value);
     }
     let (client, request) = request.build_split();
@@ -302,11 +308,12 @@ async fn send(
     log.write("response", || {
         let mut text = status.to_string();
         for (name, value) in response.headers() {
-            let _ = write!(
-                text,
-                "\n{name}: {}",
+            let shown = if sensitive_header(name.as_str()) {
+                "[hidden]".into()
+            } else {
                 String::from_utf8_lossy(value.as_bytes())
-            );
+            };
+            let _ = write!(text, "\n{name}: {shown}");
         }
         text
     });
@@ -326,7 +333,12 @@ async fn send(
 
 /// The request as sent, minus what's marked sensitive (the API key).
 fn describe(request: &reqwest::Request, proxy: Option<&Proxy>) -> String {
-    let mut text = format!("{} {}", request.method(), request.url());
+    let mut shown_url = request.url().clone();
+    if shown_url.query().is_some() {
+        shown_url.set_query(Some("[hidden]"));
+    }
+    shown_url.set_fragment(None);
+    let mut text = format!("{} {shown_url}", request.method());
     if let Some(p) = proxy {
         let _ = write!(text, "\nvia {:?} proxy {}", p.kind, p.address.trim());
     }
@@ -343,6 +355,19 @@ fn describe(request: &reqwest::Request, proxy: Option<&Proxy>) -> String {
         text.push_str(&log::body(body));
     }
     text
+}
+
+fn sensitive_header(name: &str) -> bool {
+    ["auth", "key", "token", "secret", "cookie"]
+        .iter()
+        .any(|part| name.contains(part))
+}
+
+fn response_error(response: &Value) -> Error {
+    response.get("error").map_or_else(
+        || Error::Invalid("server response has no assistant message".into()),
+        |e| Error::Invalid(format!("server error: {}", error_text(e))),
+    )
 }
 
 fn error_text(e: &Value) -> String {
@@ -558,5 +583,40 @@ mod tests {
         assert_eq!(changed.get("top_k"), Some(&json!(40)));
         assert_eq!(changed.get("stream"), None);
         assert_eq!(changed.as_object().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn stream_events_deliver_a_final_line_and_recognize_the_terminator() {
+        let mut text = String::new();
+        assert!(
+            !handle_event(
+                br#"data: {"choices":[{"delta":{"content":"last"}}]}"#,
+                &mut |delta| {
+                    if let Delta::Text(part) = delta {
+                        text.push_str(part);
+                    }
+                },
+            )
+            .unwrap()
+        );
+        assert_eq!(text, "last");
+        assert!(handle_event(b"data: [DONE]", &mut |_| {}).unwrap());
+    }
+
+    #[test]
+    fn debug_metadata_hides_credentials() {
+        assert!(sensitive_header("set-cookie"));
+        assert!(sensitive_header("x-api-key"));
+        assert!(!sensitive_header("content-type"));
+
+        let request = client(None)
+            .unwrap()
+            .get("https://example.com/v1?api_key=secret")
+            .build()
+            .unwrap();
+        let shown = describe(&request, None);
+        assert!(shown.contains("hidden"));
+        assert!(!shown.contains("api_key"));
+        assert!(!shown.contains("secret"));
     }
 }

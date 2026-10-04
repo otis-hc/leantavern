@@ -110,6 +110,8 @@ final class Shell {
         };
         app.onConnection = () -> {
             input.setHint(app.connected ? "Type a message..." : "Connect to an API first");
+            TextView apiIcon = icons[Drawer.API.ordinal()];
+            apiIcon.setText(String.valueOf(app.connected ? Icon.PLUG : Icon.PLUG_EXCLAMATION));
             if (panels[Drawer.API.ordinal()] instanceof ApiPanel p) p.refresh();
         };
         app.onError = this::error;

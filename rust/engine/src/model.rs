@@ -101,6 +101,11 @@ impl Message {
     pub(crate) fn text(&self) -> &str {
         self.swipes.get(self.swipe_id).map_or("", String::as_str)
     }
+
+    pub(crate) fn push_swipe(&mut self, text: String) {
+        self.swipes.push(text);
+        self.swipe_id = self.swipes.len().saturating_sub(1);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -318,5 +323,28 @@ impl Default for LoreEntry {
             triggers: Vec::new(),
             display_index: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::RngExt;
+
+    #[test]
+    fn a_new_swipe_is_always_selected() {
+        let mut rng = rand::rng();
+        let existing = rng.random_range(0..20);
+        let mut message = Message {
+            swipes: (0..existing).map(|n| n.to_string()).collect(),
+            swipe_id: rng.random_range(20_usize..100),
+            ..Default::default()
+        };
+        let added = rng.random::<u64>().to_string();
+
+        message.push_swipe(added.clone());
+
+        assert_eq!(message.text(), added);
+        assert_eq!(message.swipe_id, existing);
     }
 }

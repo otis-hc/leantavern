@@ -130,9 +130,10 @@ fn messages(store: &Store, method: &str, args: &Value) -> Result<Value> {
         "messages.edit" => {
             let a: Edit = arg(args)?;
             let mut m = store.message(a.id)?;
-            match m.swipes.get_mut(m.swipe_id) {
-                Some(text) => *text = a.text,
-                None => m.swipes.push(a.text),
+            if let Some(text) = m.swipes.get_mut(m.swipe_id) {
+                *text = a.text;
+            } else {
+                m.push_swipe(a.text);
             }
             m
         }
