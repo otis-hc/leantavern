@@ -77,9 +77,15 @@ final class App {
         });
     }
 
+    /** Stops UI polling and destroys the core, saving a partial generation first. */
+    void close() {
+        main.removeCallbacksAndMessages(null);
+        core.close();
+    }
+
     // --- Plumbing ---
 
-    private <T> void run(Callable<T> work, Consumer<T> done) {
+    <T> void run(Callable<T> work, Consumer<T> done) {
         run(work, done, null);
     }
 
@@ -100,7 +106,26 @@ final class App {
         run(() -> core.call(method, args == null ? "" : args.toString()), done, failed);
     }
 
-    private static JSONObject args(Object... pairs) {
+    void importData(String method, byte[] data, Consumer<Long> done) {
+        run(() -> Long.parseLong(core.importData(method, "{}", data)), done);
+    }
+
+    void exportData(String method, long id, String format, Consumer<byte[]> done) {
+        run(() -> core.exportData(method, args("id", id, "format", format).toString()), done);
+    }
+
+    void importJson(String method, String name, byte[] data, Consumer<String> done) {
+        run(() -> {
+            JSONObject value = new JSONObject(new String(data, java.nio.charset.StandardCharsets.UTF_8));
+            return core.call(method, args("name", name, "data", value).toString());
+        }, done);
+    }
+
+    void exportJson(String method, JSONObject args, Consumer<byte[]> done) {
+        run(() -> core.call(method, args.toString()).getBytes(java.nio.charset.StandardCharsets.UTF_8), done);
+    }
+
+    static JSONObject args(Object... pairs) {
         JSONObject o = new JSONObject();
         try {
             for (int i = 0; i < pairs.length; i += 2) o.put((String) pairs[i], pairs[i + 1]);
@@ -125,9 +150,14 @@ final class App {
     // --- Characters ---
 
     void loadCharacters() {
+        loadCharacters(null);
+    }
+
+    void loadCharacters(Runnable done) {
         run(() -> Model.list(core.call("characters.list", ""), Model.Summary::of), list -> {
             characters = list;
             onCharacters.run();
+            if (done != null) done.run();
         });
     }
 
@@ -381,6 +411,10 @@ final class App {
     // --- Personas ---
 
     void loadPersonas() {
+        loadPersonas(null);
+    }
+
+    void loadPersonas(Runnable done) {
         run(() -> Model.list(core.call("personas.list", ""), Model.Persona::of), list -> {
             personas = list;
             // There's always a persona to speak as.
@@ -390,6 +424,7 @@ final class App {
             }
             if (persona() == null) settings.put("persona.current", list.get(0).id());
             onPersonas.run();
+            if (done != null) done.run();
         });
     }
 
@@ -518,9 +553,14 @@ final class App {
     // --- Lorebooks ---
 
     void loadLorebooks() {
+        loadLorebooks(null);
+    }
+
+    void loadLorebooks(Runnable done) {
         run(() -> Model.list(core.call("lorebooks.list", ""), Model.Lorebook::of), list -> {
             lorebooks = list;
             onLorebooks.run();
+            if (done != null) done.run();
         });
     }
 

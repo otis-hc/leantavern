@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::model::{Character, LoreEntry, Message, Persona};
 use crate::prompt;
 use crate::store::Store;
+use crate::transfer;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -17,7 +18,7 @@ const PAGE: usize = 100;
 
 pub(crate) fn handle(store: &Store, method: &str, args: &Value) -> Result<Value> {
     match method.split_once('.').map_or(method, |(area, _)| area) {
-        "settings" | "secrets" | "tokens" => settings(store, method, args),
+        "settings" | "secrets" | "tokens" | "presets" => settings(store, method, args),
         "characters" | "chats" => characters(store, method, args),
         "messages" => messages(store, method, args),
         "personas" => personas(store, method, args),
@@ -50,6 +51,11 @@ fn settings(store: &Store, method: &str, args: &Value) -> Result<Value> {
             let counts: Vec<usize> = a.texts.iter().map(|t| prompt::count_tokens(t)).collect();
             json!(counts)
         }
+        "presets.import" => {
+            let a: Import = arg(args)?;
+            transfer::import_preset(store, &a.name, &a.data)?
+        }
+        "presets.export" => transfer::export_preset(store, &arg::<Name>(args)?.name)?,
         _ => return Err(unknown(method)),
     })
 }
@@ -186,6 +192,11 @@ fn lore(store: &Store, method: &str, args: &Value) -> Result<Value> {
             store.delete_lorebook(id(args)?)?;
             Value::Null
         }
+        "lorebooks.import" => {
+            let a: Import = arg(args)?;
+            json!(transfer::import_lorebook(store, &a.name, &a.data)?)
+        }
+        "lorebooks.export" => transfer::export_lorebook(store, id(args)?)?,
         "lore.entries" => json!(store.entries(id(args)?)?),
         "lore.save" => json!(store.save_entry(&arg::<LoreEntry>(args)?)?),
         "lore.delete" => {
@@ -286,6 +297,17 @@ struct Named {
     #[serde(default)]
     id: i64,
     name: String,
+}
+
+#[derive(Deserialize)]
+struct Name {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Import {
+    name: String,
+    data: Value,
 }
 
 #[derive(Deserialize)]

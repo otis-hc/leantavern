@@ -115,7 +115,7 @@ final class CharactersPanel implements Shell.Panel {
         LinearLayout bar = Ui.row(c);
         bar.addView(Ui.menuButton(c, Icon.USER_PLUS, null, () -> edit(new JSONObject(), Model.DEFAULT_AVATAR)),
                 Ui.margins(c, Ui.wrap(), 0, 0, 4, 0));
-        bar.addView(Ui.menuButton(c, Icon.FILE_IMPORT, null, () -> shell.error("Importing cards isn't available yet.")),
+        bar.addView(Ui.menuButton(c, Icon.FILE_IMPORT, null, this::importCard),
                 Ui.margins(c, Ui.wrap(), 0, 0, 4, 0));
         Select sort = new Select(c, SORTS, Math.max(0, SORTS.indexOf(settings.string("characters.sort", "A-Z"))));
         bar.addView(sort, Ui.weight(1));
@@ -349,7 +349,7 @@ final class CharactersPanel implements Shell.Panel {
     private View entry(Model.Summary ch, Runnable refill) {
         var c = shell.c;
         LinearLayout r = Ui.row(c);
-        r.setGravity(Gravity.TOP);
+        r.setGravity(ch.excerpt().isBlank() ? Gravity.CENTER_VERTICAL : Gravity.TOP);
         r.setPadding(Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5));
         if (bulk) {
             Check box = new Check(c, selected.contains(ch.id()));
@@ -368,10 +368,12 @@ final class CharactersPanel implements Shell.Panel {
             name.addView(version);
         }
         text.addView(name, Ui.fill());
-        TextView description = Ui.text(c, ch.excerpt(), St.FONT * 0.85f, St.BODY);
-        description.setSingleLine(true);
-        description.setEllipsize(TextUtils.TruncateAt.END);
-        text.addView(description, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
+        if (!ch.excerpt().isBlank()) {
+            TextView description = Ui.text(c, ch.excerpt(), St.FONT * 0.85f, St.BODY);
+            description.setSingleLine(true);
+            description.setEllipsize(TextUtils.TruncateAt.END);
+            text.addView(description, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
+        }
         Flow tags = new Flow(c);
         for (String t : ch.tags()) {
             Tags.Tag tag = Tags.find(shell.app, t);
@@ -478,6 +480,8 @@ final class CharactersPanel implements Shell.Panel {
         if (creating) {
             button(buttons, Icon.USER_CHECK, () -> create(card));
         } else {
+            button(buttons, Icon.FILE_EXPORT, () -> exportCard(id, card.string("name", "Character"), "json"));
+            button(buttons, Icon.PANORAMA, () -> exportCard(id, card.string("name", "Character"), "png"));
             button(buttons, Icon.FACE_SMILE, () -> connectedPersonas(id));
             button(buttons, Icon.CLONE, () -> duplicate(card));
             TextView delete = button(buttons, Icon.SKULL, () -> Popups.confirm(shell,
@@ -534,6 +538,26 @@ final class CharactersPanel implements Shell.Panel {
         TextView b = Ui.menuButton(shell.c, icon, null, action);
         row.addView(b);
         return b;
+    }
+
+    private void importCard() {
+        MainActivity activity = (MainActivity) shell.c;
+        activity.documents.open(new String[] {"application/json", "image/png"}, picked ->
+                shell.app.importData("characters.import", picked.data(), id -> {
+                    shell.info("Character imported.");
+                    shell.app.loadCharacters(() -> {
+                        editing = true;
+                        shown = -1;
+                        shell.app.open(id);
+                    });
+                }));
+    }
+
+    private void exportCard(long id, String name, String format) {
+        shell.app.exportData("characters.export", id, format, data -> {
+            String type = format.equals("png") ? "image/png" : "application/json";
+            ((MainActivity) shell.c).documents.save(name + "." + format, type, data);
+        });
     }
 
     private void create(Settings card) {

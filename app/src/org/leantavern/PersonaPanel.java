@@ -42,6 +42,8 @@ final class PersonaPanel implements Shell.Panel {
                 NAME_AND_TITLE, List.of("", ""), v -> shell.app.savePersona(
                         Model.Persona.of(0, v.get(0), "").with("title", v.get(1)), true))),
                 Ui.margins(c, Ui.wrap(), 0, 0, 5, 0));
+        tools.addView(Ui.menuButton(c, Icon.FILE_IMPORT, null, this::importPersona),
+                Ui.margins(c, Ui.wrap(), 0, 0, 5, 0));
         EditText find = Ui.textPole(c, "Search...", 1);
         find.addTextChangedListener(Ui.onText(text -> {
             search = text;
@@ -221,6 +223,8 @@ final class PersonaPanel implements Shell.Panel {
         });
         button(r, Icon.GLOBE, () -> lorebook(p)).setTextColor(p.lorebook() != 0 ? St.GOLDEN : St.BODY);
         button(r, Icon.CLONE, () -> app.savePersona(latest(p).with("id", 0), true));
+        button(r, Icon.FILE_EXPORT, () -> exportPersona(p, "json"));
+        button(r, Icon.PANORAMA, () -> exportPersona(p, "png"));
         TextView delete = button(r, Icon.SKULL, () -> {
             if (app.personas.size() <= 1) {
                 shell.error("You need at least one persona.");
@@ -236,6 +240,22 @@ final class PersonaPanel implements Shell.Panel {
         TextView b = Ui.menuButton(shell.c, icon, null, action);
         r.addView(b, Ui.margins(shell.c, Ui.wrap(), 4, 0, 0, 0));
         return b;
+    }
+
+    private void importPersona() {
+        MainActivity activity = (MainActivity) shell.c;
+        activity.documents.open(new String[] {"application/json", "image/png"}, picked ->
+                shell.app.importData("personas.import", picked.data(), id -> {
+                    shell.info("Persona imported.");
+                    shell.app.loadPersonas(() -> shell.app.selectPersona(id));
+                }));
+    }
+
+    private void exportPersona(Model.Persona persona, String format) {
+        shell.app.exportData("personas.export", persona.id(), format, data -> {
+            String type = format.equals("png") ? "image/png" : "application/json";
+            ((MainActivity) shell.c).documents.save(persona.name() + "." + format, type, data);
+        });
     }
 
     /** The persona as last saved (edits on this screen replace the list's copy). */

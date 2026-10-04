@@ -133,6 +133,8 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
                     if (name.isBlank()) return;
                     app.saveLorebook(0, name.trim(), id -> edit(id));
                 })));
+        bar.addView(Ui.menuButton(c, Icon.FILE_IMPORT, null, this::importBook),
+                Ui.margins(c, Ui.wrap(), 5, 0, 0, 0));
         TextView or = Ui.small(c, "or");
         bar.addView(or, Ui.margins(c, Ui.wrap(), 5, 0, 5, 0));
         List<String> names = new ArrayList<>(List.of("--- Pick to Edit ---"));
@@ -146,6 +148,8 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         bar.addView(pick, Ui.weight(1));
         Model.Lorebook book = book();
         if (book != null) {
+            bar.addView(Ui.menuButton(c, Icon.FILE_EXPORT, null, () -> exportBook(book)),
+                    Ui.margins(c, Ui.wrap(), 5, 0, 0, 0));
             bar.addView(Ui.menuButton(c, Icon.PENCIL, null, () -> Popups.text(shell,
                     "Rename lorebook", book.name(), 1, name -> {
                         if (!name.isBlank()) app.saveLorebook(book.id(), name.trim(), null);
@@ -164,6 +168,23 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
             bar.addView(delete, Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
         }
         bookBar.addView(bar, Ui.fill());
+    }
+
+    private void importBook() {
+        MainActivity activity = (MainActivity) shell.c;
+        activity.documents.open(new String[] {"application/json"}, picked -> {
+            String name = Documents.stem(picked.name());
+            app.importJson("lorebooks.import", name, picked.data(), result -> {
+                long id = Long.parseLong(result);
+                shell.info("Lorebook imported.");
+                app.loadLorebooks(() -> edit(id));
+            });
+        });
+    }
+
+    private void exportBook(Model.Lorebook book) {
+        app.exportJson("lorebooks.export", App.args("id", book.id()), data ->
+                ((MainActivity) shell.c).documents.save(book.name() + ".json", "application/json", data));
     }
 
     /** SillyTavern's free name: "name (1)", "name (2)", ... */

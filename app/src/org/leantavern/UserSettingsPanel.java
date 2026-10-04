@@ -129,6 +129,12 @@ final class UserSettingsPanel implements Shell.Panel {
                     auth.setChecked(!on, false);
                     shell.error(m);
                 }));
+        f.labeledSelect("Lock after leaving:", "security.lock_timeout",
+                List.of("Immediately", "1 minute", "5 minutes", "15 minutes", "30 minutes", "1 hour",
+                        "Until restart"),
+                "5 minutes");
+        f.note("A response may keep streaming during this time. Locking saves what arrived, closes the "
+                + "database and removes its key from the app.");
     }
 
     @Override

@@ -85,3 +85,59 @@ extern "system" fn Java_org_leantavern_Core_nativeCall<'local>(
         Ok(env.new_string(result.to_string())?)
     })
 }
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_leantavern_Core_nativeImport<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JClass<'local>,
+    handle: jlong,
+    method: JString<'local>,
+    args: JString<'local>,
+    data: JByteArray<'local>,
+) -> JString<'local> {
+    native(&mut env, |env| {
+        if handle == 0 {
+            return Err(Failure("engine is not open".into()));
+        }
+        let engine = unsafe { &*(handle as *const Engine) };
+        let bytes = Zeroizing::new(env.convert_byte_array(&data)?);
+        let result = engine.import(
+            &method.try_to_string(env)?,
+            &args.try_to_string(env)?,
+            &bytes,
+        )?;
+        Ok(env.new_string(result.to_string())?)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_leantavern_Core_nativeExport<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JClass<'local>,
+    handle: jlong,
+    method: JString<'local>,
+    args: JString<'local>,
+) -> JByteArray<'local> {
+    native(&mut env, |env| {
+        if handle == 0 {
+            return Err(Failure("engine is not open".into()));
+        }
+        let engine = unsafe { &*(handle as *const Engine) };
+        let bytes = engine.export(&method.try_to_string(env)?, &args.try_to_string(env)?)?;
+        Ok(env.byte_array_from_slice(&bytes)?)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_leantavern_Core_nativeClose(
+    _: EnvUnowned<'_>,
+    _: JClass<'_>,
+    handle: jlong,
+) {
+    if handle == 0 {
+        return;
+    }
+    // SAFETY: `handle` came from `Box::into_raw` in `nativeOpen` and Java takes it only once.
+    let engine = unsafe { Box::from_raw(handle as *mut Engine) };
+    engine.close();
+}

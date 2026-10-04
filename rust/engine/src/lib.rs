@@ -17,6 +17,7 @@ mod log;
 mod model;
 mod prompt;
 mod store;
+mod transfer;
 mod world;
 
 pub use error::{Error, Result};
@@ -82,6 +83,39 @@ impl Engine {
             self.log.write("error", || format!("{method}: {e}"));
         }
         result
+    }
+
+    /// Imports a portable JSON or PNG document and returns the new record id.
+    ///
+    /// # Errors
+    ///
+    /// When the method, arguments, document format or embedded data is invalid.
+    pub fn import(&self, method: &str, args: &str, data: &[u8]) -> Result<Value> {
+        let args: Value = serde_json::from_str(args)?;
+        match method {
+            "characters.import" => transfer::import_character(&self.store(), &args, data),
+            "personas.import" => transfer::import_persona(&self.store(), &args, data),
+            _ => Err(Error::Invalid(format!("unknown import method {method}"))),
+        }
+    }
+
+    /// Exports a portable JSON or PNG document.
+    ///
+    /// # Errors
+    ///
+    /// When the method, arguments or requested format is invalid.
+    pub fn export(&self, method: &str, args: &str) -> Result<Vec<u8>> {
+        let args: Value = serde_json::from_str(args)?;
+        match method {
+            "characters.export" => transfer::export_character(&self.store(), &args),
+            "personas.export" => transfer::export_persona(&self.store(), &args),
+            _ => Err(Error::Invalid(format!("unknown export method {method}"))),
+        }
+    }
+
+    /// Stops any generation, saving what arrived, before the engine and database are dropped.
+    pub fn close(self) {
+        self.stop();
     }
 
     fn dispatch(&self, method: &str, args: &str) -> Result<Value> {

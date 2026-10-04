@@ -134,6 +134,8 @@ final class AiConfigPanel implements Shell.Panel {
             settings.put(PRESET, name);
             refresh();
         }));
+        button(f, r, Icon.FILE_IMPORT, this::importPreset);
+        button(f, r, Icon.FILE_EXPORT, this::exportPreset);
         button(f, r, Icon.RECYCLE, () -> Popups.confirm(shell, "Restore \"" + current()
                 + "\" as it was saved, losing unsaved changes?", "Restore", () -> apply(current())));
         button(f, r, Icon.TRASH, () -> {
@@ -148,6 +150,31 @@ final class AiConfigPanel implements Shell.Panel {
             });
         });
         f.add(r, Ui.margins(f.c, Ui.fill(), 0, 4, 0, 4));
+    }
+
+    private void importPreset() {
+        MainActivity activity = (MainActivity) shell.c;
+        activity.documents.open(new String[] {"application/json"}, picked -> {
+            String name = Documents.stem(picked.name());
+            shell.app.flushSettings();
+            shell.app.importJson("presets.import", name, picked.data(), ignored -> {
+                // Reload the sanitized stored value into the UI-owned settings object.
+                shell.app.run(() -> new JSONObject(shell.app.core.call("settings.get", "{\"key\":\"settings\"}")), all -> {
+                    JSONObject imported = all.optJSONObject(PRESETS);
+                    settings.put(PRESETS, imported == null ? new JSONObject() : imported);
+                    shell.info("Preset imported.");
+                    apply(name);
+                });
+            });
+        });
+    }
+
+    private void exportPreset() {
+        String name = current();
+        store(name, snapshot());
+        shell.app.flushSettings();
+        shell.app.exportJson("presets.export", App.args("name", name), data ->
+                ((MainActivity) shell.c).documents.save(name + ".json", "application/json", data));
     }
 
     private static void button(Form f, LinearLayout r, char icon, Runnable action) {

@@ -158,7 +158,9 @@ impl Store {
 
     pub(crate) fn characters(&self) -> Result<Vec<CharacterSummary>> {
         let mut stmt = self.db.prepare(
-            "SELECT c.id, c.name, c.fav, c.version, c.excerpt, json_extract(c.data, '$.tags'),
+            "SELECT c.id, c.name, c.fav, c.version,
+                    substr(coalesce(json_extract(c.data, '$.creator_notes'), ''), 1, 120),
+                    json_extract(c.data, '$.tags'),
                     (SELECT count(*) FROM chats WHERE character_id = c.id),
                     (SELECT coalesce(max(used), 0) FROM chats WHERE character_id = c.id),
                     length(c.data)
@@ -194,9 +196,27 @@ impl Store {
         self.one("SELECT id, data FROM characters WHERE id = ?1", id)
     }
 
+    pub(crate) fn character_avatar(&self, id: i64) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .query_row("SELECT avatar FROM characters WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .flatten())
+    }
+
+    pub(crate) fn set_character_avatar(&self, id: i64, avatar: &[u8]) -> Result<()> {
+        self.db.execute(
+            "UPDATE characters SET avatar = ?2 WHERE id = ?1",
+            params![id, avatar],
+        )?;
+        Ok(())
+    }
+
     /// Inserts when `id` is 0, otherwise replaces; returns the id.
     pub(crate) fn save_character(&self, c: &Character) -> Result<i64> {
-        let excerpt: String = c.description.chars().take(EXCERPT_CHARS).collect();
+        let excerpt: String = c.creator_notes.chars().take(EXCERPT_CHARS).collect();
         self.upsert(
             "characters",
             c.id,
@@ -500,6 +520,24 @@ impl Store {
         self.upsert("personas", p.id, p, &[("name", &p.name)])
     }
 
+    pub(crate) fn persona_avatar(&self, id: i64) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .query_row("SELECT avatar FROM personas WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .flatten())
+    }
+
+    pub(crate) fn set_persona_avatar(&self, id: i64, avatar: &[u8]) -> Result<()> {
+        self.db.execute(
+            "UPDATE personas SET avatar = ?2 WHERE id = ?1",
+            params![id, avatar],
+        )?;
+        Ok(())
+    }
+
     /// Refuses to delete the last persona: there's always one to speak as.
     pub(crate) fn delete_persona(&self, id: i64) -> Result<()> {
         let count: i64 = self
@@ -568,6 +606,23 @@ impl Store {
 
     pub(crate) fn save_entry(&self, e: &LoreEntry) -> Result<i64> {
         self.upsert("lore_entries", e.id, e, &[("book_id", &e.book_id)])
+    }
+
+    /// Inserts a fully validated imported book in one transaction.
+    pub(crate) fn import_lorebook(&self, name: &str, entries: &[LoreEntry]) -> Result<i64> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute("INSERT INTO lorebooks (name) VALUES (?1)", [name])?;
+        let book_id = tx.last_insert_rowid();
+        {
+            let mut statement =
+                tx.prepare("INSERT INTO lore_entries (book_id, data) VALUES (?1, ?2)")?;
+            for entry in entries {
+                let data = Zeroizing::new(serde_json::to_string(entry)?);
+                statement.execute(params![book_id, data.as_str()])?;
+            }
+        }
+        tx.commit()?;
+        Ok(book_id)
     }
 
     pub(crate) fn delete_entry(&self, id: i64) -> Result<()> {
@@ -682,6 +737,7 @@ mod tests {
         let character = Character {
             name: random_text(&mut rng, 12),
             description: random_text(&mut rng, 400),
+            creator_notes: random_text(&mut rng, 200),
             alternate_greetings: vec![random_text(&mut rng, 50); 3],
             ..Default::default()
         };
@@ -706,7 +762,16 @@ mod tests {
         }
 
         let store = Store::open(&path, &key).unwrap();
-        let id = store.characters().unwrap().first().unwrap().id;
+        let summary = store.characters().unwrap().remove(0);
+        let id = summary.id;
+        assert_eq!(
+            summary.excerpt,
+            character
+                .creator_notes
+                .chars()
+                .take(EXCERPT_CHARS)
+                .collect::<String>()
+        );
         assert_eq!(store.character(id).unwrap(), Character { id, ..character });
         // The first chat was used last, so it leads, still numbered by when it was started.
         let chats = store.chats(id).unwrap();

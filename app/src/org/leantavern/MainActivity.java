@@ -3,6 +3,10 @@ package org.leantavern;
 import android.app.Activity;
 import android.graphics.Rect;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.content.Intent;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -22,11 +26,19 @@ import java.io.File;
 import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
+    private static final String LOCK_TIMEOUT = "security.lock_timeout";
+
     private FrameLayout host;
     private Vault vault;
     private File data;
     private App app;
     private Shell shell;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private volatile long lockRequest;
+    private long lockAt = Long.MAX_VALUE;
+    private volatile boolean foreground;
+    private final Runnable lockWhenDue = this::lockWhenDue;
+    final Documents documents = new Documents(this);
     private float downX, downY;
 
     @Override
@@ -79,6 +91,16 @@ public final class MainActivity extends Activity {
         app.loadPersonas();
         app.loadLorebooks();
         if (app.settings.flag("api.auto_connect", false)) app.connect();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        foreground = true;
+        lockRequest++;
+        main.removeCallbacks(lockWhenDue);
+        if (app != null && SystemClock.elapsedRealtime() >= lockAt) lockNow(true);
+        lockAt = Long.MAX_VALUE;
     }
 
     /** What shows while the data is locked: why, and the way forward. */
@@ -160,6 +182,65 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (app != null) app.flushSettings();
+    }
+
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        foreground = false;
+        if (app == null) return;
+        long delay = lockDelay(app.settings.string(LOCK_TIMEOUT, "5 minutes"));
+        if (delay == Long.MAX_VALUE) return;
+        lockAt = SystemClock.elapsedRealtime() + delay;
+        main.postDelayed(lockWhenDue, delay);
+    }
+
+    private void lockWhenDue() {
+        if (!foreground && app != null && SystemClock.elapsedRealtime() >= lockAt) lockNow(false);
+    }
+
+    private void lockNow(boolean resumingExpired) {
+        App closing = app;
+        if (closing == null) return;
+        long request = ++lockRequest;
+        Async.run(() -> {
+            if ((!resumingExpired && foreground) || request != lockRequest) return false;
+            closing.close();
+            return true;
+        }, closed -> {
+            if (!closed) return;
+            app = null;
+            shell = null;
+            locked("LeanTavern locked after being left unattended.");
+        }, e -> locked("Couldn't lock your data: " + e.getMessage()));
+    }
+
+    private static long lockDelay(String value) {
+        return switch (value) {
+            case "Immediately" -> 0;
+            case "1 minute" -> 60_000;
+            case "15 minutes" -> 15 * 60_000;
+            case "30 minutes" -> 30 * 60_000;
+            case "1 hour" -> 60 * 60_000;
+            case "Until restart" -> Long.MAX_VALUE;
+            default -> 5 * 60_000;
+        };
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        documents.result(requestCode, resultCode, data);
+    }
+
+    void documentError(Exception error) {
+        if (shell != null) shell.error(error.getMessage());
+    }
+
+    void documentSaved() {
+        if (shell != null) shell.info("Export saved.");
     }
 
     @Override
