@@ -20,7 +20,9 @@ final class Shell {
     enum Drawer {
         AI_CONFIG(Icon.SLIDERS, AiConfigPanel::new),
         API(Icon.PLUG_EXCLAMATION, ApiPanel::new),
-        FORMATTING(Icon.FONT, FormattingPanel::new),
+        FORMATTING(Icon.FONT, s -> new PlannedPanel(s, "AI Response Formatting",
+                "Response formatting isn't supported yet. Stop strings, a reply prefix and reasoning tags will "
+                        + "come to AI Response Configuration.")),
         WORLD_INFO(Icon.BOOK_ATLAS, WorldInfoPanel::new),
         USER_SETTINGS(Icon.USER_GEAR, UserSettingsPanel::new),
         BACKGROUNDS(Icon.PANORAMA, s -> new PlannedPanel(s, "Backgrounds",
@@ -36,7 +38,7 @@ final class Shell {
 
         /** Unbuilt features keep their place in the bar, dimmer than the rest. */
         float idleAlpha() {
-            return this == BACKGROUNDS || this == EXTENSIONS ? 0.12f : 0.3f;
+            return this == FORMATTING || this == BACKGROUNDS || this == EXTENSIONS ? 0.12f : 0.3f;
         }
 
         Drawer(char icon, Function<Shell, Panel> make) {
@@ -93,8 +95,10 @@ final class Shell {
         jumpAt.setMargins(0, 0, Ui.dp(c, 12), Ui.dp(c, 12));
         chatFrame.addView(chat.jump, jumpAt);
         sheld.addView(chatFrame, new LinearLayout.LayoutParams(-1, 0, 1));
-        input = Ui.textPole(c, "Connect to an API first", 1);
+        input = Ui.textPole(c, "", 1);
         form = sendForm();
+        form.setVisibility(app.character != null ? View.VISIBLE : View.GONE);
+        updateHint();
         sheld.addView(form, Ui.margins(c, Ui.fill(), 0, 1, 0, 0));
         body.addView(sheld, new FrameLayout.LayoutParams(-1, -1));
         drawerLayer = new FrameLayout(c);
@@ -115,7 +119,7 @@ final class Shell {
             if (panels[Drawer.WORLD_INFO.ordinal()] instanceof WorldInfoPanel p) p.refresh();
         };
         app.onConnection = () -> {
-            input.setHint(app.connected ? "Type a message..." : "Connect to an API first");
+            updateHint();
             TextView apiIcon = icons[Drawer.API.ordinal()];
             apiIcon.setText(String.valueOf(app.connected ? Icon.PLUG : Icon.PLUG_EXCLAMATION));
             if (panels[Drawer.API.ordinal()] instanceof ApiPanel p) p.refresh();
@@ -194,6 +198,8 @@ final class Shell {
         Anim.shrink(frame, Anim.DRAWER, () -> drawerLayer.removeView(frame));
         drawerFrame = null;
         open = null;
+        // The welcome checklist follows what was set up in the drawer.
+        if (app.character == null) chat.refresh();
     }
 
     /** Back closes what's on top; false when there was nothing to close. */
@@ -224,6 +230,9 @@ final class Shell {
 
         input.setBackground(null);
         input.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        // Enter makes a new line; the paper plane sends.
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setMaxLines(6);
         input.setHorizontallyScrolling(false);
         input.setPadding(Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 6));
@@ -258,6 +267,10 @@ final class Shell {
         app.send(text);
     }
 
+    private void updateHint() {
+        input.setHint(app.connected ? "Type a message..." : "Connect to an API first");
+    }
+
     /** {@code #options}: the burger menu over the send form. */
     void options() {
         LinearLayout menu = Ui.column(c);
@@ -280,15 +293,11 @@ final class Shell {
     }
 
     private void option(LinearLayout menu, char glyph, String label, Runnable action) {
-        LinearLayout item = Ui.row(c);
-        item.setAlpha(0.5f);
-        item.setPadding(Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 12), Ui.dp(c, 5));
-        item.addView(Ui.icon(c, glyph, St.FONT * 1.1f, St.BODY), new LinearLayout.LayoutParams(Ui.dp(c, 20), -2));
-        item.addView(Ui.text(c, label, St.FONT * 1.1f, St.BODY), Ui.margins(c, Ui.wrap(), 10, 0, 0, 0));
-        Ui.clickable(item, () -> {
+        LinearLayout item = Ui.menuItem(c, glyph, label, () -> {
             root.dismiss();
-            if (action != null) action.run();
+            action.run();
         });
+        item.setAlpha(0.5f);
         menu.addView(item, Ui.fill());
     }
 
@@ -296,6 +305,14 @@ final class Shell {
 
     private void chatChanged() {
         chat.refresh();
+        // Without a chat there's nothing to write to: the welcome page has the screen.
+        boolean chatOpen = app.character != null;
+        if (!chatOpen && input.hasFocus()) {
+            input.clearFocus();
+            c.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .hideSoftInputFromWindow(input.getWindowToken(), 0);
+        }
+        form.setVisibility(chatOpen ? View.VISIBLE : View.GONE);
         sendButton.setText(String.valueOf(app.generating != null ? Icon.CIRCLE_STOP : Icon.PAPER_PLANE));
         Panel characters = panels[Drawer.CHARACTERS.ordinal()];
         if (characters instanceof CharactersPanel p) p.refresh();

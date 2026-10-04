@@ -1,14 +1,18 @@
 package org.leantavern;
 
 import android.view.View;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * "AI Response Configuration" (sliders icon): presets, samplers and prompts for OpenAI-compatible
@@ -112,21 +116,6 @@ final class AiConfigPanel implements Shell.Panel {
             store(current(), snapshot());
             shell.info("Preset \"" + current() + "\" updated.");
         });
-        button(f, r, Icon.PENCIL, () -> {
-            String old = current();
-            if (old.equals(DEFAULT)) {
-                shell.error("The Default preset can't be renamed.");
-                return;
-            }
-            Popups.text(shell, "Rename preset", old, 1, n -> {
-                String name = n.trim();
-                if (name.isEmpty() || names().contains(name)) return;
-                store(name, settings.object(PRESETS).optJSONObject(old));
-                store(old, null);
-                settings.put(PRESET, name);
-                refresh();
-            });
-        });
         button(f, r, Icon.FILE_PLUS, () -> Popups.text(shell, "Save preset as", "", 1, n -> {
             String name = n.trim();
             if (name.isEmpty()) return;
@@ -134,22 +123,48 @@ final class AiConfigPanel implements Shell.Panel {
             settings.put(PRESET, name);
             refresh();
         }));
-        button(f, r, Icon.FILE_IMPORT, this::importPreset);
-        button(f, r, Icon.FILE_EXPORT, this::exportPreset);
-        button(f, r, Icon.RECYCLE, () -> Popups.confirm(shell, "Restore \"" + current()
-                + "\" as it was saved, losing unsaved changes?", "Restore", () -> apply(current())));
-        button(f, r, Icon.TRASH, () -> {
-            String name = current();
-            if (name.equals(DEFAULT)) {
-                shell.error("The Default preset can't be deleted.");
+        TextView more = Ui.menuButton(f.c, Icon.ELLIPSIS, null, null);
+        Ui.clickable(more, () -> Popups.menu(shell, more, List.of(
+                new Popups.Item(Icon.PENCIL, "Rename", this::rename),
+                new Popups.Item(Icon.FILE_IMPORT, "Import", this::importPreset),
+                new Popups.Item(Icon.FILE_EXPORT, "Export", this::exportPreset),
+                new Popups.Item(Icon.RECYCLE, "Restore saved values", () -> Popups.confirm(shell, "Restore \""
+                        + current() + "\" as it was saved, losing unsaved changes?", "Restore", () -> apply(current()))),
+                new Popups.Item(Icon.TRASH, "Delete", this::delete))));
+        r.addView(more, Ui.margins(f.c, Ui.wrap(), 4, 0, 0, 0));
+        f.add(r, Ui.margins(f.c, Ui.fill(), 0, 4, 0, 4));
+    }
+
+    private void rename() {
+        String old = current();
+        if (old.equals(DEFAULT)) {
+            shell.error("The Default preset can't be renamed.");
+            return;
+        }
+        Popups.text(shell, "Rename preset", old, 1, n -> {
+            String name = n.trim();
+            if (name.isEmpty() || name.equals(old)) return;
+            if (names().contains(name)) {
+                shell.error("A preset named \"" + name + "\" already exists.");
                 return;
             }
-            Popups.confirm(shell, "Delete the preset \"" + name + "\"?", "Delete", () -> {
-                store(name, null);
-                apply(DEFAULT);
-            });
+            store(name, settings.object(PRESETS).optJSONObject(old));
+            store(old, null);
+            settings.put(PRESET, name);
+            refresh();
         });
-        f.add(r, Ui.margins(f.c, Ui.fill(), 0, 4, 0, 4));
+    }
+
+    private void delete() {
+        String name = current();
+        if (name.equals(DEFAULT)) {
+            shell.error("The Default preset can't be deleted.");
+            return;
+        }
+        Popups.confirm(shell, "Delete the preset \"" + name + "\"?", "Delete", () -> {
+            store(name, null);
+            apply(DEFAULT);
+        });
     }
 
     private void importPreset() {
@@ -183,26 +198,39 @@ final class AiConfigPanel implements Shell.Panel {
 
     // --- Settings ---
 
+    /** The Quick Prompts fields, kept in step with edits made in the prompt manager. */
+    private final Map<String, EditText> quick = new HashMap<>();
+
     private void build(Form f) {
-        f.h4("Context Size (tokens)");
-        f.number("openai.max_context", "4095");
-        f.h4("Max Response Length (tokens)");
-        f.number("openai.max_tokens", "300");
+        f.standout("Response");
+        f.cells(new String[] {"Context size (tokens)", "Max response (tokens)"},
+                f.numberField("openai.max_context", "4095"), f.numberField("openai.max_tokens", "300"));
         f.checkNote("openai.stream", "Streaming", true,
                 "Show the reply word by word while it's written. Off: it appears in one piece once it's done.");
+
+        f.standout("Sampling");
         f.rangeBlock(new Form.Spec("openai.temp", "Temperature", 0, 2, 0.01, 1));
         f.rangeBlock(new Form.Spec("openai.top_p", "Top P", 0, 1, 0.01, 1));
-        f.note("Other samplers: API Connections → Additional Parameters.");
+        f.cells(new String[] {"Seed"}, f.numberField("openai.seed", "-1"));
+        f.note("The same seed gives the same reply each time, if the server supports it. -1 picks a new one. "
+                + "Other samplers: API Connections → Additional Parameters.");
 
-        f.drawer("Quick Prompts Edit", false, false, d -> {
+        f.standout("Reasoning");
+        f.cells(new String[] {"Effort", "Verbosity"},
+                f.choice("openai.reasoning_effort", List.of("Auto", "Minimum", "Low", "Medium", "High", "Maximum"),
+                        "Auto"),
+                f.choice("openai.verbosity", List.of("Auto", "Low", "Medium", "High"), "Auto"));
+
+        quick.clear();
+        f.drawer("Quick Prompts", true, false, d -> {
             d.h4("Main");
-            d.textarea("openai.main_prompt", "", 3, PromptManager.DEFAULT_MAIN);
+            quick.put("openai.main_prompt", d.textarea("openai.main_prompt", "", 3, PromptManager.DEFAULT_MAIN));
             d.h4("Auxiliary");
-            d.textarea("openai.nsfw_prompt", "", 3);
+            quick.put("openai.nsfw_prompt", d.textarea("openai.nsfw_prompt", "", 3));
             d.h4("Post-History Instructions");
-            d.textarea("openai.jailbreak_prompt", "", 3);
+            quick.put("openai.jailbreak_prompt", d.textarea("openai.jailbreak_prompt", "", 3));
         });
-        f.drawer("Utility Prompts", false, false, d -> {
+        f.drawer("Utility Prompts", true, false, d -> {
             d.h4("World Info format template");
             d.note("Text around the triggered World Info entries in the prompt. {0} is where the entries go.");
             d.textarea("openai.wi_format", "", 2, "{0}");
@@ -217,23 +245,23 @@ final class AiConfigPanel implements Shell.Panel {
             d.h4("Continue nudge");
             d.textarea("openai.continue_nudge_prompt", "", 2, PromptManager.DEFAULT_CONTINUE_NUDGE);
         });
-        f.h4("Seed");
-        f.note("The same seed gives the same reply each time, if the server supports it. -1 picks a new one.");
-        f.number("openai.seed", "-1");
-        f.drawer("Character Names Behavior", false, false, d -> d.radio("openai.names_behavior",
-                List.of("None", "Default", "Message Content"), List.of(
-                        "Messages go without names.",
-                        "Names only on messages from a persona you no longer use.",
-                        "Every message starts with its sender's name."), "Default"));
-        f.drawer("Continue Postfix", false, false, d -> d.radio("openai.continue_postfix",
-                List.of("None", "Space", "Newline", "Double Newline"), null, "Space"));
-        f.checkNote("openai.continue_prefill", "Continue prefill", false,
-                "Continue sends the last message as it is, instead of with an instruction after it.");
-        f.checkNote("openai.squash_system_messages", "Squash system messages", false,
-                "Join system messages that follow each other into one. Example dialogues stay as they are.");
-        f.labeledSelect("Reasoning Effort", "openai.reasoning_effort",
-                List.of("Auto", "Minimum", "Low", "Medium", "High", "Maximum"), "Auto");
-        f.labeledSelect("Verbosity", "openai.verbosity", List.of("Auto", "Low", "Medium", "High"), "Auto");
-        PromptManager.add(shell, f);
+        f.drawer("Advanced", true, false, d -> {
+            d.h4("Character Names Behavior");
+            d.radio("openai.names_behavior", List.of("None", "Default", "Message Content"), List.of(
+                    "Messages go without names.",
+                    "Names only on messages from a persona you no longer use.",
+                    "Every message starts with its sender's name."), "Default");
+            d.h4("Continue Postfix");
+            d.radio("openai.continue_postfix", List.of("None", "Space", "Newline", "Double Newline"), null, "Space");
+            d.h4("Messages");
+            d.checkNote("openai.continue_prefill", "Continue prefill", false,
+                    "Continue sends the last message as it is, instead of with an instruction after it.");
+            d.checkNote("openai.squash_system_messages", "Squash system messages", false,
+                    "Join system messages that follow each other into one. Example dialogues stay as they are.");
+        });
+        PromptManager.add(shell, f, key -> {
+            EditText field = quick.get(key);
+            if (field != null) field.setText(settings.string(key, ""));
+        });
     }
 }

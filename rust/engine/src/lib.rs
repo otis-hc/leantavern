@@ -16,6 +16,7 @@ mod generation;
 mod log;
 mod model;
 mod prompt;
+mod proxy;
 mod store;
 mod transfer;
 mod world;
@@ -131,6 +132,11 @@ impl Engine {
                     self.runtime.block_on(api::models(&backend, &self.log))?
                 ))
             }
+            "proxy.describe" => Ok(proxy::describe(
+                args.get("address")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            )),
             "generate.start" => self.start(calls::arg(&args)?).map(|()| Value::Null),
             "generate.poll" => Ok(self.poll()),
             "generate.stop" => {
@@ -260,5 +266,68 @@ mod tests {
                 "sent {header}: {head}"
             );
         }
+    }
+
+    #[test]
+    fn a_card_edit_reaches_only_chats_left_untouched() {
+        let mut rng = rand::rng();
+        let mut words = |n: usize| -> Vec<String> {
+            (0..n)
+                .map(|_| {
+                    (0..rng.random_range(5..60))
+                        .map(|_| rng.random_range('a'..='z'))
+                        .collect()
+                })
+                .collect()
+        };
+        let (old, new) = (words(2), words(3));
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path(), &rand::rng().random()).unwrap();
+        let call = |method: &str, args: Value| engine.call(method, &args.to_string()).unwrap();
+        let card = |id: i64, greetings: &[String]| {
+            let (first, alternate) = greetings.split_first().unwrap();
+            json!({"id": id, "name": "Sera", "first_mes": first, "alternate_greetings": alternate})
+        };
+        let id = call("characters.save", card(0, &old)).as_i64().unwrap();
+        let messages = |chat: &Value| call("messages.list", json!({"chat_id": chat}));
+        let new_chat = || {
+            let chat = call("chats.create", json!({"id": id}));
+            let greeting = messages(&chat).pointer("/0/id").unwrap().clone();
+            (chat, greeting)
+        };
+
+        let (untouched, greeting) = new_chat();
+        let (picked, picked_greeting) = new_chat();
+        call(
+            "messages.swipe",
+            json!({"id": picked_greeting, "swipe_id": 1}),
+        );
+        let (edited, edited_greeting) = new_chat();
+        call(
+            "messages.edit",
+            json!({"id": edited_greeting, "text": "my own opening"}),
+        );
+        let (deleted, deleted_greeting) = new_chat();
+        call("messages.delete", json!({"id": deleted_greeting}));
+        let (replied, _) = new_chat();
+        let sent = call(
+            "messages.send",
+            json!({"chat_id": replied, "text": "hello"}),
+        );
+        call("messages.delete", json!({"id": sent.get("id")}));
+        let branch = call("chats.branch", json!({"id": greeting}));
+        let engaged = [&edited, &deleted, &replied, &branch];
+        let before: Vec<Value> = engaged.iter().map(|c| messages(c)).collect();
+
+        call("characters.save", card(id, &new));
+
+        for (chat, swipe_id) in [(&untouched, 0), (&picked, 1)] {
+            let m = messages(chat);
+            assert_eq!(m.as_array().unwrap().len(), 1);
+            assert_eq!(m.pointer("/0/swipes"), Some(&json!(new)));
+            assert_eq!(m.pointer("/0/swipe_id"), Some(&json!(swipe_id)));
+        }
+        let after: Vec<Value> = engaged.iter().map(|c| messages(c)).collect();
+        assert_eq!(after, before);
     }
 }

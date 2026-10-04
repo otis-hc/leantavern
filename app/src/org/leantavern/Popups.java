@@ -21,6 +21,24 @@ final class Popups {
     private Popups() {}
 
 
+    /** One choice of {@link #menu}. */
+    record Item(char icon, String label, Runnable action) {}
+
+    /** A small menu next to {@code anchor}; picking an item closes it first. */
+    static void menu(Shell shell, View anchor, List<Item> items) {
+        var c = shell.c;
+        LinearLayout menu = Ui.column(c);
+        menu.setBackground(Ui.box(c, St.BLUR_TINT, 10));
+        menu.setPadding(Ui.dp(c, 2), Ui.dp(c, 2), Ui.dp(c, 2), Ui.dp(c, 2));
+        for (Item item : items) {
+            menu.addView(Ui.menuItem(c, item.icon(), item.label(), () -> {
+                shell.root.dismiss();
+                item.action().run();
+            }), Ui.fill());
+        }
+        shell.root.showBeside(menu, anchor);
+    }
+
     /** The popup frame: title, close button, scrolling body. */
     static View frame(Shell shell, String title, View body) {
         var c = shell.c;

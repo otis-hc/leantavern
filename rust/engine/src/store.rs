@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 pub const KEY_BYTES: usize = 32;
 
 const EXCERPT_CHARS: usize = 120;
-const SCHEMA_VERSION: u16 = 3;
+const SCHEMA_VERSION: u16 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS chats (
     name TEXT NOT NULL,
     used INTEGER NOT NULL,
     persona INTEGER NOT NULL DEFAULT 0,
-    timed TEXT NOT NULL DEFAULT '{}'
+    timed TEXT NOT NULL DEFAULT '{}',
+    pristine INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -53,13 +54,15 @@ CREATE TABLE IF NOT EXISTS lore_entries (
 CREATE INDEX IF NOT EXISTS chats_by_character ON chats(character_id, used);
 CREATE INDEX IF NOT EXISTS messages_by_chat ON messages(chat_id, id);
 CREATE INDEX IF NOT EXISTS entries_by_book ON lore_entries(book_id);
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 ";
 
 /// Changes from each older `user_version` to the next.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     "ALTER TABLE chats ADD COLUMN persona INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE chats ADD COLUMN timed TEXT NOT NULL DEFAULT '{}';",
+    // Chats from before it stay unmarked: nothing proves they're untouched.
+    "ALTER TABLE chats ADD COLUMN pristine INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub(crate) struct Store {
@@ -470,17 +473,97 @@ impl Store {
     }
 
     /// Saves the message and moves its chat to the front of the recently used; returns the id.
+    /// The chat is no longer pristine.
     pub(crate) fn save_message(&self, m: &Message) -> Result<i64> {
         let id = self.upsert("messages", m.id, m, &[("chat_id", &m.chat_id)])?;
         self.db.execute(
-            "UPDATE chats SET used = (SELECT max(used) + 1 FROM chats) WHERE id = ?1",
+            "UPDATE chats SET used = (SELECT max(used) + 1 FROM chats), pristine = 0 WHERE id = ?1",
             [m.chat_id],
         )?;
         Ok(id)
     }
 
+    /// Shows another of the message's swipes. Unlike [`Self::save_message`], picking one of the
+    /// greetings leaves a pristine chat pristine.
+    pub(crate) fn select_swipe(&self, m: &Message) -> Result<()> {
+        self.upsert("messages", m.id, m, &[("chat_id", &m.chat_id)])?;
+        self.db.execute(
+            "UPDATE chats SET used = (SELECT max(used) + 1 FROM chats) WHERE id = ?1",
+            [m.chat_id],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn delete_message(&self, id: i64) -> Result<()> {
+        self.unmark(id)?;
         self.delete("messages", id)
+    }
+
+    /// The message's chat is no longer pristine.
+    fn unmark(&self, message_id: i64) -> Result<()> {
+        self.db.execute(
+            "UPDATE chats SET pristine = 0 WHERE id = (SELECT chat_id FROM messages WHERE id = ?1)",
+            [message_id],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn unmark_chat(&self, chat_id: i64) -> Result<()> {
+        self.db
+            .execute("UPDATE chats SET pristine = 0 WHERE id = ?1", [chat_id])?;
+        Ok(())
+    }
+
+    /// Marks a chat that holds only the greeting it was opened with; any later write unmarks it.
+    pub(crate) fn mark_pristine(&self, chat_id: i64) -> Result<()> {
+        self.db
+            .execute("UPDATE chats SET pristine = 1 WHERE id = ?1", [chat_id])?;
+        Ok(())
+    }
+
+    /// The character's chats still marked pristine.
+    pub(crate) fn pristine_chats(&self, character_id: i64) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT id FROM chats WHERE character_id = ?1 AND pristine = 1")?;
+        let ids = stmt.query_map([character_id], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Replaces a pristine chat's greeting with `greetings` (none: the chat goes empty), keeping
+    /// the chosen swipe's place. A chat written to since it opened is left as it is.
+    pub(crate) fn sync_greeting(
+        &self,
+        chat_id: i64,
+        name: &str,
+        greetings: Vec<String>,
+    ) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        let pristine: bool =
+            tx.query_row("SELECT pristine FROM chats WHERE id = ?1", [chat_id], |r| {
+                r.get(0)
+            })?;
+        let mut current = self.messages(chat_id, 2, 0)?;
+        // The flag says untouched; the messages must agree, or the chat isn't ours to change.
+        if !pristine || current.len() > 1 || current.iter().any(|m| m.is_user || m.is_system) {
+            return Ok(());
+        }
+        match current.pop() {
+            Some(old) if greetings.is_empty() => self.delete("messages", old.id)?,
+            None if greetings.is_empty() => {}
+            old => {
+                let mut m = old.unwrap_or_else(|| Message {
+                    chat_id,
+                    ..Default::default()
+                });
+                m.swipe_id = m.swipe_id.min(greetings.len().saturating_sub(1));
+                m.swipes = greetings;
+                name.clone_into(&mut m.name);
+                self.upsert("messages", m.id, &m, &[("chat_id", &chat_id)])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Swaps the message with its neighbour above or below in the same chat; returns where it went.
@@ -506,6 +589,7 @@ impl Store {
             return Ok(None);
         };
         let tx = self.db.unchecked_transaction()?;
+        self.unmark(id)?;
         tx.execute(
             "UPDATE messages SET data = ?1 WHERE id = ?2",
             params![theirs, id],

@@ -90,9 +90,11 @@ the data ever leaves the device, and they cost storage on every message.
   User-added CAs are not trusted.
 - **Plain `http` is refused** except to this device, the local network (`localhost`, private IPs,
   `.local`, `.lan`), or `.onion` / `.i2p` addresses.
-- **Proxies:** HTTP or SOCKS5. With SOCKS5, DNS lookups go through the proxy (`socks5h`).
-  `.onion` and `.i2p` addresses are only reachable through a proxy (Tor: SOCKS5 `127.0.0.1:9050`,
-  I2P: HTTP `127.0.0.1:4444`).
+- **Proxies:** HTTP or SOCKS5, picked by the address's prefix (`http://`, `socks5://`, `socks5h://`)
+  or, without one, by the port (9050 and 9150: Tor, 4444: I2P). SOCKS5 always looks names up at the
+  proxy (`socks5://` is used as `socks5h://`). Local servers can skip the proxy (off by default).
+  `.onion` and `.i2p` addresses are only reachable through a proxy (Tor: `socks5://127.0.0.1:9050`,
+  I2P: `http://127.0.0.1:4444`).
 - Credentials in a URL are rejected. The API key goes in its own field.
 
 </details>

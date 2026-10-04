@@ -165,10 +165,29 @@ final class Ui {
     static <V extends View> V clickable(V v, Runnable onClick) {
         if (onClick != null) v.setOnClickListener(x -> onClick.run());
         v.setClickable(true);
+        if (v.getForeground() == null) v.setForeground(pressed(v));
         return v;
     }
 
+    /** A light ripple on touch, inside the view's rounded box when it has one. */
+    private static android.graphics.drawable.RippleDrawable pressed(View v) {
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(0xFFFFFFFF);
+        if (v.getBackground() instanceof GradientDrawable bg) mask.setCornerRadius(bg.getCornerRadius());
+        return new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x26FFFFFF), null, mask);
+    }
+
     // --- Controls ---
+
+    /** A row of a popup menu: icon and label, half-transparent as SillyTavern's {@code #options}. */
+    static LinearLayout menuItem(Context c, char glyph, CharSequence label, Runnable onClick) {
+        LinearLayout item = row(c);
+        item.setPadding(dp(c, 8), dp(c, 8), dp(c, 14), dp(c, 8));
+        item.addView(icon(c, glyph, St.FONT * 1.1f, St.BODY), new LinearLayout.LayoutParams(dp(c, 20), -2));
+        item.addView(text(c, label, St.FONT * 1.05f, St.BODY), margins(c, wrap(), 10, 0, 0, 0));
+        return clickable(item, onClick);
+    }
 
     /** {@code .menu_button} with a label, an icon, or both. */
     static TextView menuButton(Context c, char glyph, CharSequence label, Runnable onClick) {

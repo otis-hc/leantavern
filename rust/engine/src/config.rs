@@ -1,9 +1,10 @@
 //! The app's settings, stored as one flat JSON object (`{"openai.temp": 0.7, ...}`), read with
 //! types and defaults: a missing or malformed value is its default, never an error.
 
-use crate::api::{Backend, Extra, Proxy, ProxyKind, REASONING_FIELDS};
+use crate::api::{self, Backend, Extra, REASONING_FIELDS};
 use crate::error::{Error, Result};
 use crate::model::Persona;
+use crate::proxy::{Address, Proxy};
 use crate::store::Store;
 use serde_json::Value;
 
@@ -102,20 +103,17 @@ pub(crate) fn backend(store: &Store) -> Result<Backend> {
     if url.trim().is_empty() {
         return Err(Error::Invalid("set the API URL first".into()));
     }
-    let proxy = match s.text("proxy.type", "None").as_str() {
-        "HTTP" => Some(ProxyKind::Http),
-        "SOCKS5" => Some(ProxyKind::Socks5),
-        _ => None,
-    }
-    .map(|kind| -> Result<Proxy> {
-        Ok(Proxy {
-            kind,
-            address: s.text("proxy.address", ""),
+    let skip_proxy = s.flag("proxy.skip_local", false)
+        && url::Url::parse(url.trim()).is_ok_and(|u| api::is_local_host(&u));
+    let proxy = if s.flag("proxy.enabled", false) && !skip_proxy {
+        Some(Proxy {
+            address: Address::parse(&s.text("proxy.address", ""))?,
             user: s.text("proxy.user", ""),
             password: store.secret("proxy.password")?.unwrap_or_default(),
         })
-    })
-    .transpose()?;
+    } else {
+        None
+    };
     let learned = store.setting(REASONING_FIELD)?.unwrap_or_default();
     let reasoning_field = REASONING_FIELDS
         .into_iter()

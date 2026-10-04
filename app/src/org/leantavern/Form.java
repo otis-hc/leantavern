@@ -130,15 +130,19 @@ final class Form {
     }
 
     Select select(String key, List<String> options, String def) {
+        return add(choice(key, options, def), Ui.poleMargins(c));
+    }
+
+    /** A bound select, not yet placed. */
+    Select choice(String key, List<String> options, String def) {
         Select s = new Select(c, options, Math.max(0, options.indexOf(settings.string(key, def))));
         s.setListener(i -> settings.put(key, options.get(i)));
-        return add(s, Ui.poleMargins(c));
+        return s;
     }
 
     /** "Label: [select]" on one line, as in User Settings. */
     Select labeledSelect(String label, String key, List<String> options, String def) {
-        Select s = new Select(c, options, Math.max(0, options.indexOf(settings.string(key, def))));
-        s.setListener(i -> settings.put(key, options.get(i)));
+        Select s = choice(key, options, def);
         LinearLayout r = Ui.row(c);
         r.addView(Ui.body(c, label), Ui.margins(c, Ui.wrap(), 0, 0, 8, 0));
         r.addView(s, Ui.weight(1));
@@ -161,7 +165,12 @@ final class Form {
 
     /** A whole number, typed on the number pad. */
     EditText number(String key, String def) {
-        EditText e = bind(add(Ui.textPole(c, def, 1), Ui.poleMargins(c)), key, def);
+        return add(numberField(key, def), Ui.poleMargins(c));
+    }
+
+    /** {@link #number}, not yet placed. */
+    EditText numberField(String key, String def) {
+        EditText e = bind(Ui.textPole(c, def, 1), key, def);
         e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED);
         // Left empty (or just "-"), the field goes back to its default instead of sitting blank.
         Runnable restore = () -> {
@@ -193,6 +202,19 @@ final class Form {
         return e;
     }
 
+    /** Small-labeled controls side by side, sharing the width. */
+    void cells(String[] labels, View... controls) {
+        LinearLayout r = Ui.row(c);
+        r.setGravity(Gravity.TOP);
+        for (int i = 0; i < controls.length; i++) {
+            LinearLayout cell = Ui.column(c);
+            cell.addView(Ui.text(c, labels[i], St.FONT * 0.85f, St.BODY), Ui.fill());
+            cell.addView(controls[i], Ui.margins(c, Ui.fill(), 0, 3, 0, 0));
+            r.addView(cell, Ui.margins(c, Ui.weight(1), i == 0 ? 0 : 4, 0, i == controls.length - 1 ? 0 : 4, 0));
+        }
+        add(r, Ui.margins(c, Ui.fill(), 0, 4, 0, 4));
+    }
+
     /** Labeled sliders in a grid of {@code columns}, each with its number box underneath. */
     void sliders(int columns, Spec... specs) {
         LinearLayout line = null;
@@ -205,7 +227,7 @@ final class Form {
             line.addView(neoSlider(specs[i]), Ui.margins(c, Ui.weight(1), 4, 0, 4, 0));
         }
         if (specs.length % columns != 0) {
-            for (int i = specs.length % columns; i < columns; i++) line.addView(new View(c), Ui.margins(c, Ui.weight(1), 4, 0, 4, 0));
+            for (int i = specs.length % columns; i < columns; i++) line.addView(new View(c), Ui.margins(c, new LinearLayout.LayoutParams(0, 0, 1), 4, 0, 4, 0));
         }
     }
 
@@ -245,13 +267,32 @@ final class Form {
             counter.setText(format(v, spec.step()));
             settings.put(spec.key(), v);
         });
-        counter.setOnFocusChangeListener((v, focused) -> {
-            if (focused) return;
+        // Typed values count at once, so closing the drawer mid-edit keeps them.
+        counter.addTextChangedListener(Ui.onText(text -> {
+            if (!counter.hasFocus()) return;
             try {
-                slider.setValue(Double.parseDouble(counter.getText().toString()), true);
+                double v = Double.parseDouble(text.trim());
+                if (v < spec.min() || v > spec.max()) return;
+                slider.setValue(v, false);
+                settings.put(spec.key(), slider.value());
             } catch (NumberFormatException e) {
-                counter.setText(format(slider.value(), spec.step()));
+                // Half-typed ("", "-", "."): wait for more.
             }
+        }));
+        Runnable settle = () -> {
+            try {
+                slider.setValue(Double.parseDouble(counter.getText().toString().trim()), true);
+            } catch (NumberFormatException e) {
+                // Unparseable: back to the slider's value below.
+            }
+            counter.setText(format(slider.value(), spec.step()));
+        };
+        counter.setOnFocusChangeListener((v, focused) -> {
+            if (!focused) settle.run();
+        });
+        counter.setOnEditorActionListener((v, action, event) -> {
+            settle.run();
+            return false;
         });
         return counter;
     }

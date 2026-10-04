@@ -13,6 +13,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * Chat Completion's prompt manager: the prompts that make up the request, in order. Drag a row by
@@ -52,10 +53,13 @@ final class PromptManager {
     private final Settings settings;
     private final LinearLayout rows;
     private final Select picker;
+    /** Gets a built-in prompt's setting after its text is edited here. */
+    private final Consumer<String> edited;
     private List<String> pickable = new ArrayList<>();
 
-    private PromptManager(Shell shell, Form f) {
+    private PromptManager(Shell shell, Form f, Consumer<String> edited) {
         this.shell = shell;
+        this.edited = edited;
         settings = f.settings;
         f.standout("Prompts");
         LinearLayout tools = Ui.row(f.c);
@@ -80,8 +84,8 @@ final class PromptManager {
         refresh();
     }
 
-    static void add(Shell shell, Form f) {
-        new PromptManager(shell, f);
+    static void add(Shell shell, Form f, Consumer<String> edited) {
+        new PromptManager(shell, f, edited);
     }
 
     private TextView tool(char icon, Runnable action) {
@@ -323,6 +327,7 @@ final class PromptManager {
         buttons.addView(Ui.menuButton(c, Icon.CHECK, "Save", () -> {
             if (b != null) {
                 settings.put(b.key(), content.getText().toString());
+                edited.accept(b.key());
             } else {
                 saveCustom(id, nameField.getText().toString().trim(), roleField.value(),
                         content.getText().toString());

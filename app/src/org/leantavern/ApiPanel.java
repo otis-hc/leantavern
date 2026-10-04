@@ -1,6 +1,8 @@
 package org.leantavern;
 
 import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -8,6 +10,7 @@ import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * "API Connections" (plug icon): one OpenAI-compatible endpoint, SillyTavern's "Custom" chat
@@ -15,12 +18,21 @@ import java.util.List;
  * core's encrypted store when you connect and are never shown again.
  */
 final class ApiPanel implements Shell.Panel {
+    private static final int MAX_SUGGESTIONS = 8;
+    /** Quick fills for the proxy address: the defaults of Tor (and Orbot), Tor Browser and I2P. */
+    private static final List<String> PRESETS = List.of("Tor", "Tor Browser", "I2P");
+    private static final List<String> PRESET_ADDRESSES = List.of("socks5://127.0.0.1:9050",
+            "socks5://127.0.0.1:9150", "http://127.0.0.1:4444");
+
     private final Shell shell;
     private final View view;
     private final EditText key;
     private final EditText proxyPassword;
     private final EditText model;
-    private final Select models;
+    /** The server's models that match what's typed, under the model field while it has focus. */
+    private final LinearLayout suggestions;
+    private final EditText proxyAddress;
+    private final TextView proxyInfo;
     private final TextView dot;
     private final TextView connect;
     private final TextView status;
@@ -28,63 +40,75 @@ final class ApiPanel implements Shell.Panel {
     ApiPanel(Shell shell) {
         this.shell = shell;
         App app = shell.app;
-        Form f = new Form(shell.c, app.settings);
+        var c = shell.c;
+        Form f = new Form(c, app.settings);
         f.h3("API Connection");
         f.note("Connect LeanTavern to any OpenAI-compatible server.");
 
-        LinearLayout connection = Ui.row(shell.c);
-        connection.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        connection.setBackground(Ui.box(shell.c, St.BLACK30, 8));
-        connection.setPadding(Ui.dp(shell.c, 10), Ui.dp(shell.c, 8), Ui.dp(shell.c, 10), Ui.dp(shell.c, 8));
-        dot = Ui.icon(shell.c, Icon.CIRCLE, 12, 0);
-        connection.addView(dot, Ui.margins(shell.c, Ui.wrap(), 0, 0, 8, 0));
-        status = Ui.body(shell.c, "");
-        connection.addView(status, Ui.weight(1));
-        f.add(connection, Ui.margins(shell.c, Ui.fill(), 0, 4, 0, 10));
-
         f.standout("Server");
         f.h4("Endpoint URL");
+        resetting(uri(f.input("api.url", "https://example.com/v1")));
         f.note("Example: http://127.0.0.1:5000/v1");
-        uri(f.input("api.url", "https://example.com/v1")).addTextChangedListener(Ui.onText(t -> app.disconnect()));
-
         f.h4("API key");
-        key = secretRow(f, "api.key");
+        key = secret("api.key");
+        f.add((View) key.getParent(), Ui.poleMargins(c));
         f.note("Optional for local servers.");
-
         f.h4("Model");
         model = f.input("api.model", "Model ID (optional)");
-        models = new Select(f.c, List.of("Connect to load available models"), 0);
-        models.setListener(i -> {
-            if (!app.models.isEmpty()) model.setText(app.models.get(i));
+        suggestions = Ui.column(c);
+        suggestions.setBackground(Ui.box(c, St.BLUR_TINT, 5));
+        suggestions.setVisibility(View.GONE);
+        f.add(suggestions, Ui.margins(c, Ui.fill(), 0, 0, 0, 5));
+        model.addTextChangedListener(Ui.onText(t -> suggest()));
+        model.setOnFocusChangeListener((v, focused) -> suggest());
+        f.buttons(Ui.menuButton(c, Icon.SLIDERS, "Additional Parameters", this::additional));
+
+        f.standout("Proxy");
+        Check enabled = f.check("proxy.enabled", "Send requests through a proxy", false);
+        Form p = new Form(c, app.settings);
+        p.h4("Address");
+        proxyAddress = resetting(uri(p.input("proxy.address", "socks5://127.0.0.1:9050")));
+        proxyInfo = Ui.text(c, "", St.FONT * 0.85f, St.EM);
+        // Hidden until the core describes the address, so it holds no blank line meanwhile.
+        proxyInfo.setVisibility(View.GONE);
+        p.add(proxyInfo, Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
+        proxyAddress.addTextChangedListener(Ui.onText(this::describe));
+        LinearLayout presets = Ui.row(c);
+        presets.addView(Ui.small(c, "Fill in:"), Ui.margins(c, Ui.wrap(), 0, 0, 3, 0));
+        for (int i = 0; i < PRESETS.size(); i++) {
+            String preset = PRESET_ADDRESSES.get(i);
+            presets.addView(Ui.menuButton(c, (char) 0, PRESETS.get(i), () -> proxyAddress.setText(preset)),
+                    Ui.margins(c, Ui.wrap(), 4, 2, 0, 2));
+        }
+        p.add(presets, Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
+        p.note("socks5:// or http://; without one, the port decides (9050: Tor).");
+        proxyPassword = secret("proxy.password");
+        p.cells(new String[] {"Username (optional)", "Password (optional)"},
+                resetting(p.bind(Ui.textPole(c, "", 1), "proxy.user")), (View) proxyPassword.getParent());
+        p.check("proxy.skip_local", "Connect directly to local servers", false).setListener(on -> {
+            app.settings.put("proxy.skip_local", on);
+            app.disconnect();
         });
-        f.add(models, Ui.poleMargins(f.c));
-
-        LinearLayout extra = Ui.row(shell.c);
-        extra.addView(Ui.menuButton(shell.c, Icon.SLIDERS, "Additional Parameters", this::additional),
-                Ui.buttonMargins(shell.c));
-        f.add(extra);
-
-        EditText[] password = new EditText[1];
-        f.drawer("Proxy", false, !app.settings.string("proxy.type", "None").equals("None"), d -> {
-            d.note("Send every request through a proxy. SOCKS5 also resolves names there, so lookups don't "
-                    + "leak around it (Tor: 127.0.0.1:9050).");
-            Select type = d.select("proxy.type", List.of("None", "HTTP", "SOCKS5"), "None");
-            type.setListener(i -> {
-                app.settings.put("proxy.type", List.of("None", "HTTP", "SOCKS5").get(i));
-                app.disconnect();
-            });
-            d.h4("Address");
-            uri(d.input("proxy.address", "host:port")).addTextChangedListener(Ui.onText(t -> app.disconnect()));
-            d.h4("Username (optional)");
-            d.input("proxy.user", "").addTextChangedListener(Ui.onText(t -> app.disconnect()));
-            d.h4("Password (optional)");
-            password[0] = secretRow(d, "proxy.password");
+        View proxy = f.add(p.view());
+        proxy.setVisibility(enabled.isChecked() ? View.VISIBLE : View.GONE);
+        enabled.setListener(on -> {
+            app.settings.put("proxy.enabled", on);
+            Anim.slide(proxy, on);
+            app.disconnect();
         });
-        proxyPassword = password[0];
+        describe(proxyAddress.getText().toString());
 
-        connect = Ui.menuButton(shell.c, Icon.PLUG, "Connect", this::connect);
-        connect.setGravity(android.view.Gravity.CENTER);
-        f.add(connect, Ui.margins(shell.c, Ui.fill(), 0, 10, 0, 6));
+        f.standout("Connection");
+        LinearLayout state = Ui.row(c);
+        state.setBackground(Ui.box(c, St.BLACK30, 5));
+        state.setPadding(Ui.dp(c, 10), Ui.dp(c, 4), Ui.dp(c, 4), Ui.dp(c, 4));
+        dot = Ui.icon(c, Icon.CIRCLE, 12, 0);
+        state.addView(dot, Ui.margins(c, Ui.wrap(), 0, 0, 8, 0));
+        status = Ui.oneLine(Ui.body(c, ""));
+        state.addView(status, Ui.weight(1));
+        connect = Ui.menuButton(c, Icon.PLUG, "Connect", this::connect);
+        state.addView(connect, Ui.margins(c, Ui.wrap(), 6, 0, 0, 0));
+        f.add(state, Ui.margins(c, Ui.fill(), 0, 4, 0, 6));
         f.check("api.auto_connect", "Auto-connect to Last Server", false);
         view = f.scroll();
         refresh();
@@ -99,28 +123,93 @@ final class ApiPanel implements Shell.Panel {
     void refresh() {
         App app = shell.app;
         dot.setTextColor(app.connecting ? St.GOLDEN : app.connected ? 0xFF58B600 : 0xFFDD0000);
-        String connected = app.models.size() == 1 ? "Connected · 1 model" : "Connected · " + app.models.size() + " models";
+        int n = app.models.size();
+        // Some servers don't list their models: that's still a working connection.
+        String connected = n == 0 ? "Connected" : n == 1 ? "Connected · 1 model" : "Connected · " + n + " models";
+        if (app.settings.flag("proxy.enabled", false)) connected += " · proxy";
         status.setText(app.connecting ? "Checking server..." : app.connected ? connected : "Not connected");
-        connect.setText(app.connecting ? "Connecting..." : app.connected ? "Reconnect" : "Connect");
+        connect.setText(TextUtils.concat(Markup.icon(Icon.PLUG), "  ",
+                app.connecting ? "Connecting..." : app.connected ? "Reconnect" : "Connect"));
         connect.setEnabled(!app.connecting);
         connect.setAlpha(app.connecting ? 0.5f : 1);
-        List<String> list = app.models.isEmpty() ? List.of("Connect to load available models") : new ArrayList<>(app.models);
-        models.setOptions(list, Math.max(0, list.indexOf(app.settings.string("api.model", ""))));
+        model.setHint(n == 0 ? "Model ID (optional)" : "Model ID: type to search " + n + " models");
+        suggest();
     }
 
-    /** A password field for a secret the core keeps: shows whether one is saved, never its value. */
-    private EditText secretRow(Form f, String name) {
-        LinearLayout r = Ui.row(f.c);
-        EditText e = Ui.textPole(f.c, "", 1);
+    /** Shows how the core will use the typed address, or why it can't. */
+    private void describe(String address) {
+        if (address.isBlank()) {
+            showInfo("No address yet.", St.EM);
+            return;
+        }
+        shell.app.describeProxy(address, d -> {
+            if (!address.equals(proxyAddress.getText().toString())) return;
+            if (!d.optString("error").isEmpty()) {
+                showInfo(d.optString("error"), St.RED_WARNING);
+                return;
+            }
+            boolean socks = d.optString("kind").equals("SOCKS5");
+            showInfo(d.optString("kind") + (d.optBoolean("guessed") ? " (from the port)" : "")
+                    + (socks ? ", DNS through the proxy" : "") + " · " + d.optString("url"), St.EM);
+        });
+    }
+
+    private void showInfo(String text, int color) {
+        proxyInfo.setText(text);
+        proxyInfo.setTextColor(color);
+        proxyInfo.setVisibility(View.VISIBLE);
+    }
+
+    /** Lists the models containing the typed text; hidden when nothing (or only the exact one) matches. */
+    private void suggest() {
+        var c = shell.c;
+        String typed = model.getText().toString().trim();
+        String query = typed.toLowerCase(Locale.ROOT);
+        List<String> matches = new ArrayList<>();
+        if (model.hasFocus()) {
+            for (String m : shell.app.models) {
+                if (m.toLowerCase(Locale.ROOT).contains(query)) matches.add(m);
+            }
+        }
+        suggestions.removeAllViews();
+        if (matches.isEmpty() || matches.equals(List.of(typed))) {
+            suggestions.setVisibility(View.GONE);
+            return;
+        }
+        for (String m : matches.subList(0, Math.min(MAX_SUGGESTIONS, matches.size()))) {
+            TextView item = Ui.oneLine(Ui.body(c, m));
+            item.setPadding(Ui.dp(c, 8), Ui.dp(c, 8), Ui.dp(c, 8), Ui.dp(c, 8));
+            Ui.clickable(item, () -> {
+                model.setText(m);
+                model.setSelection(model.length());
+                model.clearFocus();
+            });
+            suggestions.addView(item, Ui.fill());
+        }
+        if (matches.size() > MAX_SUGGESTIONS) {
+            TextView more = Ui.text(c, (matches.size() - MAX_SUGGESTIONS) + " more: keep typing to narrow it down",
+                    St.FONT * 0.8f, St.EM);
+            more.setPadding(Ui.dp(c, 8), Ui.dp(c, 4), Ui.dp(c, 8), Ui.dp(c, 6));
+            suggestions.addView(more, Ui.fill());
+        }
+        suggestions.setVisibility(View.VISIBLE);
+    }
+
+    /**
+     * A password field for a secret the core keeps, in a row with its clear button (not yet placed):
+     * shows whether one is saved, never its value.
+     */
+    private EditText secret(String name) {
+        var c = shell.c;
+        LinearLayout r = Ui.row(c);
+        EditText e = Ui.textPole(c, "", 1);
         e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         // Field and button share one height.
         r.addView(e, new LinearLayout.LayoutParams(0, -1, 1));
-        r.addView(Ui.menuButton(f.c, Icon.TRASH, null, () -> shell.app.setSecret(name, "", () -> {
+        r.addView(Ui.menuButton(c, Icon.TRASH, null, () -> shell.app.setSecret(name, "", () -> {
             showSaved(e, false);
             shell.app.disconnect();
-        })),
-                Ui.margins(f.c, new LinearLayout.LayoutParams(-2, -1), 5, 0, 0, 0));
-        f.add(r, Ui.poleMargins(f.c));
+        })), Ui.margins(c, new LinearLayout.LayoutParams(-2, -1), 4, 0, 0, 0));
         shell.app.hasSecret(name, saved -> showSaved(e, saved));
         return e;
     }
@@ -140,10 +229,16 @@ final class ApiPanel implements Shell.Panel {
                 + "debug log.");
         f.textarea("api.include_headers", "X-Example: value", 3);
         LinearLayout done = Ui.row(f.c);
-        done.setGravity(android.view.Gravity.CENTER);
+        done.setGravity(Gravity.CENTER);
         done.addView(Ui.menuButton(f.c, (char) 0, "Close", shell.root::dismiss), Ui.buttonMargins(f.c));
         f.add(done);
         shell.root.show(Popups.frame(shell, "Additional Parameters", f.view()), false);
+    }
+
+    /** A connection field: changing it drops the connection until the next check. */
+    private EditText resetting(EditText e) {
+        e.addTextChangedListener(Ui.onText(t -> shell.app.disconnect()));
+        return e;
     }
 
     private static EditText uri(EditText e) {

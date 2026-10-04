@@ -14,6 +14,8 @@ import java.util.function.IntConsumer;
 final class Select extends FrameLayout {
     private final TextView label;
     private List<String> options;
+    /** What the closed field shows instead of the option, where space is short. */
+    private List<String> brief;
     private int selected;
     private IntConsumer listener;
 
@@ -29,7 +31,7 @@ final class Select extends FrameLayout {
         caret.setAlpha(0.7f);
         addView(caret, Ui.frame(Ui.dp(c, 22), -1, Gravity.END | Gravity.CENTER_VERTICAL));
         setBackground(Ui.box(c, St.BLACK30, 5));
-        setOnClickListener(v -> open());
+        Ui.clickable(this, this::open);
         select(selected, false);
     }
 
@@ -46,9 +48,15 @@ final class Select extends FrameLayout {
         select(selected, false);
     }
 
+    /** {@code brief.get(i)} stands for option {@code i} in the closed field; the list shows it in full. */
+    void setBrief(List<String> brief) {
+        this.brief = brief;
+        select(selected, false);
+    }
+
     void select(int index, boolean notify) {
         selected = index;
-        label.setText(value());
+        label.setText(brief != null && index >= 0 && index < brief.size() ? brief.get(index) : value());
         if (notify && listener != null) listener.accept(index);
     }
 

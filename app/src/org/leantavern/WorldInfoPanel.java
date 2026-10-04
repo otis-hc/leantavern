@@ -20,6 +20,7 @@ import java.util.Locale;
 /**
  * "Worlds/Lorebooks" (atlas icon), as SillyTavern's {@code #WorldInfo}: the books active in every chat,
  * the activation settings, and the editor of one book's entries with search, sorting and pages.
+ * Rarely used actions sit in "⋯" menus, so the bars stay readable on a phone.
  */
 final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
     private static final List<String> SORTS = List.of("Priority", "Custom", "Title A-Z", "Title Z-A", "Tokens ↗",
@@ -46,15 +47,12 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         this.app = shell.app;
         var c = shell.c;
         Form f = new Form(c, app.settings);
-        LinearLayout title = Ui.row(c);
-        title.addView(Ui.icon(c, Icon.BOOK_ATLAS, 15, St.BODY), Ui.margins(c, Ui.wrap(), 2, 0, 8, 0));
-        title.addView(Ui.h3(c, "Worlds/Lorebooks"));
-        f.add(title, Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
+        f.h3("Worlds/Lorebooks");
 
-        f.add(Ui.small(c, "Active World(s) for all chats"));
-        active = f.add(Ui.column(c), Ui.margins(c, Ui.fill(), 0, 2, 0, 6));
-        f.add(Ui.small(c, "Global World Info/Lorebook activation settings"));
-        f.drawer("Click to expand", true, false, d -> {
+        f.standout("Active in Every Chat");
+        active = f.add(Ui.column(c), Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
+        f.drawer("Activation Settings", true, false, d -> {
+            d.note("How World Info is found in the chat and how much of the prompt it may take.");
             d.sliders(2,
                     new Form.Spec("world_info.depth", "Scan Depth", 0, 1000, 1, 2),
                     new Form.Spec("world_info.budget", "Context %", 1, 100, 1, 25),
@@ -62,7 +60,7 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
                     new Form.Spec("world_info.min_activations", "Min Activations", 0, 100, 1, 0),
                     new Form.Spec("world_info.min_activations_depth_max", "Max Depth", 0, 100, 1, 0),
                     new Form.Spec("world_info.max_recursion_steps", "Max Recursion Steps", 0, 10, 1, 0));
-            d.labeledSelect("Insertion Strategy", "world_info.character_strategy",
+            d.labeledSelect("Insertion Strategy:", "world_info.character_strategy",
                     List.of("Sorted Evenly", "Character Lore First", "Global Lore First"), "Character Lore First");
             d.check("world_info.include_names", "Include Names", true);
             d.check("world_info.recursive", "Recursive Scan", false);
@@ -71,10 +69,8 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
             d.check("world_info.use_group_scoring", "Use Group Scoring", false);
             d.check("world_info.overflow_alert", "Alert On Overflow", false);
         });
-        View hr = new View(c);
-        hr.setBackgroundColor(St.BODY);
-        hr.setAlpha(0.2f);
-        f.add(hr, Ui.margins(c, new LinearLayout.LayoutParams(-1, Math.max(1, Ui.dp(c, 1))), 0, 8, 0, 4));
+
+        f.standout("Edit Lorebook");
         bookBar = f.add(Ui.column(c));
         entryBar = f.add(Ui.column(c));
         pager = f.add(Ui.column(c));
@@ -102,11 +98,12 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         }
         List<String> chosen = new ArrayList<>();
         for (long id : app.activeBooks()) if (ids.contains(String.valueOf(id))) chosen.add(String.valueOf(id));
-        Chips books = new Chips(c, ids, names, chosen, "No World Info active. Click here to select.");
+        Chips books = new Chips(c, ids, names, chosen, "None: tap to choose lorebooks");
         books.setListener(v -> {
             JSONArray a = new JSONArray();
             for (String id : v) a.put(Long.parseLong(id));
             app.settings.put("world_info.active", a);
+            buildBookBar();
         });
         active.addView(books, Ui.fill());
 
@@ -124,20 +121,12 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         return null;
     }
 
+    /** The book being edited, a new one, and the book's actions under "⋯". */
     private void buildBookBar() {
         var c = shell.c;
         bookBar.removeAllViews();
         LinearLayout bar = Ui.row(c);
-        bar.addView(Ui.menuButton(c, Icon.GLOBE, "Create", () -> Popups.text(shell,
-                "New lorebook\nWhat should it be called?", freeName("New World"), 1, name -> {
-                    if (name.isBlank()) return;
-                    app.saveLorebook(0, name.trim(), id -> edit(id));
-                })));
-        bar.addView(Ui.menuButton(c, Icon.FILE_IMPORT, null, this::importBook),
-                Ui.margins(c, Ui.wrap(), 5, 0, 0, 0));
-        TextView or = Ui.small(c, "or");
-        bar.addView(or, Ui.margins(c, Ui.wrap(), 5, 0, 5, 0));
-        List<String> names = new ArrayList<>(List.of("--- Pick to Edit ---"));
+        List<String> names = new ArrayList<>(List.of("Pick a lorebook to edit"));
         int selected = 0;
         for (Model.Lorebook b : app.lorebooks) {
             names.add(b.name());
@@ -146,28 +135,54 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         Select pick = new Select(c, names, selected);
         pick.setListener(i -> edit(i == 0 ? 0 : app.lorebooks.get(i - 1).id()));
         bar.addView(pick, Ui.weight(1));
+        bar.addView(Ui.menuButton(c, Icon.FILE_PLUS, null, this::createBook), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+        TextView more = Ui.menuButton(c, Icon.ELLIPSIS, null, null);
+        Ui.clickable(more, () -> Popups.menu(shell, more, bookActions()));
+        bar.addView(more, Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+        bookBar.addView(bar, Ui.margins(c, Ui.fill(), 0, 0, 0, 2));
+
         Model.Lorebook book = book();
+        String summary;
         if (book != null) {
-            bar.addView(Ui.menuButton(c, Icon.FILE_EXPORT, null, () -> exportBook(book)),
-                    Ui.margins(c, Ui.wrap(), 5, 0, 0, 0));
-            bar.addView(Ui.menuButton(c, Icon.PENCIL, null, () -> Popups.text(shell,
-                    "Rename lorebook", book.name(), 1, name -> {
-                        if (!name.isBlank()) app.saveLorebook(book.id(), name.trim(), null);
-                    })), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
-            bar.addView(Ui.menuButton(c, Icon.PASTE, null, () -> Popups.text(shell,
-                    "Duplicate lorebook\nName for the copy:", freeName(book.name()), 1, name -> {
-                        if (!name.isBlank()) app.duplicateLorebook(book.id(), name.trim(), this::edit);
-                    })), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
-            TextView delete = Ui.menuButton(c, Icon.TRASH_CAN, null, () -> Popups.confirm(shell,
-                    "Delete \"" + book.name() + "\" and all its entries? This can't be undone.", "Delete", () -> {
-                        app.setBookActive(book.id(), false);
-                        app.deleteLorebook(book.id());
-                        edit(0);
-                    }));
-            delete.setBackground(Ui.box(c, St.CRIMSON70, 5));
-            bar.addView(delete, Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+            boolean on = app.activeBooks().contains(book.id());
+            summary = (book.entries() == 1 ? "1 entry" : book.entries() + " entries")
+                    + (on ? " · active in every chat" : "");
+        } else {
+            summary = app.lorebooks.isEmpty() ? "No lorebooks yet: create or import one."
+                    : "Pick a lorebook to see and edit its entries.";
         }
-        bookBar.addView(bar, Ui.fill());
+        bookBar.addView(Ui.text(c, summary, St.FONT * 0.85f, St.EM), Ui.margins(c, Ui.fill(), 2, 2, 0, 2));
+    }
+
+    private List<Popups.Item> bookActions() {
+        List<Popups.Item> items = new ArrayList<>();
+        items.add(new Popups.Item(Icon.FILE_PLUS, "New lorebook", this::createBook));
+        items.add(new Popups.Item(Icon.FILE_IMPORT, "Import", this::importBook));
+        Model.Lorebook book = book();
+        if (book == null) return items;
+        items.add(new Popups.Item(Icon.FILE_EXPORT, "Export", () -> exportBook(book)));
+        items.add(new Popups.Item(Icon.PENCIL, "Rename", () -> Popups.text(shell, "Rename lorebook", book.name(), 1,
+                name -> {
+                    if (!name.isBlank()) app.saveLorebook(book.id(), name.trim(), null);
+                })));
+        items.add(new Popups.Item(Icon.PASTE, "Duplicate", () -> Popups.text(shell,
+                "Duplicate lorebook\nName for the copy:", freeName(book.name()), 1, name -> {
+                    if (!name.isBlank()) app.duplicateLorebook(book.id(), name.trim(), this::edit);
+                })));
+        items.add(new Popups.Item(Icon.TRASH_CAN, "Delete", () -> Popups.confirm(shell,
+                "Delete \"" + book.name() + "\" and all its entries? This can't be undone.", "Delete", () -> {
+                    app.setBookActive(book.id(), false);
+                    app.deleteLorebook(book.id());
+                    edit(0);
+                })));
+        return items;
+    }
+
+    private void createBook() {
+        Popups.text(shell, "New lorebook\nWhat should it be called?", freeName("New World"), 1, name -> {
+            if (name.isBlank()) return;
+            app.saveLorebook(0, name.trim(), this::edit);
+        });
     }
 
     private void importBook() {
@@ -209,37 +224,39 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         reload();
     }
 
+    /** Search, sort, a new entry, and the tools for the whole book under "⋯". */
     private void buildEntryBar() {
         var c = shell.c;
         entryBar.removeAllViews();
         if (book() == null) return;
-        LinearLayout tools = Ui.row(c);
-        char[] glyphs = {Icon.PLUS, Icon.EXPAND, Icon.COMPRESS, Icon.NOTES_MEDICAL, Icon.SORT_9_1, Icon.SYNC};
-        Runnable[] actions = {this::newEntry, () -> openAll(true), () -> openAll(false), this::backfillMemos,
-                this::applySorting, this::reload};
-        for (int i = 0; i < glyphs.length; i++) {
-            tools.addView(Ui.menuButton(c, glyphs[i], null, actions[i]),
-                    Ui.margins(c, Ui.weight(1), i == 0 ? 0 : 2, 0, i == glyphs.length - 1 ? 0 : 2, 0));
-        }
-        entryBar.addView(tools, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
-
-        LinearLayout filter = Ui.row(c);
-        EditText find = Ui.textPole(c, "Search...", 1);
+        LinearLayout bar = Ui.row(c);
+        EditText find = Ui.textPole(c, "Search titles, keys, content...", 1);
         find.setText(search);
-        find.setGravity(Gravity.CENTER_VERTICAL);
         find.addTextChangedListener(Ui.onText(text -> {
             search = text;
             page = 0;
             showEntries();
         }));
-        filter.addView(find, Ui.margins(c, new LinearLayout.LayoutParams(0, -1, 1), 0, 0, 4, 0));
+        bar.addView(find, new LinearLayout.LayoutParams(0, -1, 1));
         Select sort = new Select(c, SORTS, Math.max(0, SORTS.indexOf(app.settings.string("world_info.sort", "Priority"))));
         sort.setListener(i -> {
             app.settings.put("world_info.sort", SORTS.get(i));
             showEntries();
         });
-        filter.addView(sort, new LinearLayout.LayoutParams(Ui.dp(c, 140), -2));
-        entryBar.addView(filter, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
+        bar.addView(sort, Ui.margins(c, new LinearLayout.LayoutParams(Ui.dp(c, 118), -2), 4, 0, 0, 0));
+        entryBar.addView(bar, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
+
+        LinearLayout tools = Ui.row(c);
+        tools.addView(Ui.menuButton(c, Icon.PLUS, "New Entry", this::newEntry), Ui.weight(1));
+        tools.addView(Ui.menuButton(c, Icon.EXPAND, null, () -> openAll(true)), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+        tools.addView(Ui.menuButton(c, Icon.COMPRESS, null, () -> openAll(false)), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+        TextView more = Ui.menuButton(c, Icon.ELLIPSIS, null, null);
+        Ui.clickable(more, () -> Popups.menu(shell, more, List.of(
+                new Popups.Item(Icon.NOTES_MEDICAL, "Fill empty titles with keywords", this::backfillMemos),
+                new Popups.Item(Icon.SORT_9_1, "Apply current sorting as Order", this::applySorting),
+                new Popups.Item(Icon.SYNC, "Reload entries", this::reload))));
+        tools.addView(more, Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+        entryBar.addView(tools, Ui.margins(c, Ui.fill(), 0, 6, 0, 0));
     }
 
     @Override
@@ -317,8 +334,14 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
             shown.add(e);
             list.addView(e.view, Ui.fill());
         }
-        if (loaded.isEmpty()) list.addView(Ui.text(c, "No entries yet.", St.FONT, St.EM));
-        if (!all.isEmpty()) buildPager(all.size(), pages);
+        if (all.isEmpty()) {
+            TextView none = Ui.text(c, loaded.isEmpty() ? "No entries yet: add one with New Entry."
+                    : "No entries match \"" + search.trim() + "\".", St.FONT * 0.9f, St.EM);
+            none.setGravity(Gravity.CENTER);
+            list.addView(none, Ui.margins(c, Ui.fill(), 0, 12, 0, 12));
+        }
+        // The smallest page size: below it, there's nothing to page through or resize.
+        if (all.size() > Integer.parseInt(PAGE_SIZES.get(0))) buildPager(all.size(), pages);
     }
 
     /** "‹ 1-25 of 120 ›" and the page size, as SillyTavern's pagination. */

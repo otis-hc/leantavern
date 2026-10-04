@@ -46,6 +46,24 @@ final class Overlay extends FrameLayout {
         Anim.fadeIn(push(content, lp, 0, true, false).content(), Anim.FAST);
     }
 
+    /** A menu with its right edge at {@code anchor}'s, under it (over it when there's more room above). */
+    void showBeside(View content, View anchor) {
+        int[] at = new int[2];
+        int[] own = new int[2];
+        anchor.getLocationInWindow(at);
+        getLocationInWindow(own);
+        int top = at[1] - own[1];
+        int margin = Ui.dp(getContext(), 8);
+        content.measure(MeasureSpec.makeMeasureSpec(getWidth() - 2 * margin, MeasureSpec.AT_MOST),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+        int needed = content.getMeasuredHeight();
+        boolean down = top + anchor.getHeight() + needed + margin <= getHeight() || top < getHeight() / 2;
+        FrameLayout.LayoutParams lp = Ui.frame(-2, -2, Gravity.TOP | Gravity.END);
+        lp.rightMargin = Math.max(margin, getWidth() - (at[0] - own[0] + anchor.getWidth()));
+        lp.topMargin = Math.max(margin, down ? top + anchor.getHeight() : top - needed);
+        Anim.fadeIn(push(content, lp, 0, true, false).content(), Anim.FAST);
+    }
+
     /** A dropdown as wide as {@code anchor}, under it (over it when there's more room above), only as tall as it needs. */
     void showUnder(View content, View anchor) {
         int[] at = new int[2];

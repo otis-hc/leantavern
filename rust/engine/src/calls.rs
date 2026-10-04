@@ -69,7 +69,14 @@ fn characters(store: &Store, method: &str, args: &Value) -> Result<Value> {
             json!(store.retag(&a.from, a.to.as_deref())?)
         }
         "characters.get" => json!(store.character(id(args)?)?),
-        "characters.save" => json!(store.save_character(&arg::<Character>(args)?)?),
+        "characters.save" => {
+            let c: Character = arg(args)?;
+            let id = store.save_character(&c)?;
+            if c.id != 0 {
+                sync_greetings(store, id)?;
+            }
+            json!(id)
+        }
         "characters.delete" => {
             store.delete_character(id(args)?)?;
             Value::Null
@@ -163,7 +170,8 @@ fn messages(store: &Store, method: &str, args: &Value) -> Result<Value> {
                 return Err(Error::Invalid("no such swipe".into()));
             }
             m.swipe_id = a.swipe_id;
-            m
+            store.select_swipe(&m)?;
+            return Ok(json!(m));
         }
         _ => return Err(unknown(method)),
     };
@@ -214,16 +222,12 @@ fn lore(store: &Store, method: &str, args: &Value) -> Result<Value> {
     })
 }
 
-/// A chat opened with the character's greeting (alternate greetings as its swipes).
+/// A chat opened with the character's greeting (alternate greetings as its swipes), marked
+/// pristine until anything else is written to it.
 fn new_chat(store: &Store, character_id: i64) -> Result<i64> {
     let c = store.character(character_id)?;
     let chat = store.create_chat(character_id, "")?;
-    let user = persona(store)?.name;
-    let greetings: Vec<String> = std::iter::once(&c.first_mes)
-        .chain(&c.alternate_greetings)
-        .filter(|g| !g.trim().is_empty())
-        .map(|g| prompt::macros(g, &c.name, &user))
-        .collect();
+    let greetings = greetings(&c, &persona(store)?.name);
     if !greetings.is_empty() {
         let greeting = Message {
             chat_id: chat,
@@ -233,7 +237,32 @@ fn new_chat(store: &Store, character_id: i64) -> Result<i64> {
         };
         store.save_message(&greeting)?;
     }
+    store.mark_pristine(chat)?;
     Ok(chat)
+}
+
+/// The first message and the alternate greetings, macros filled in for `user`.
+fn greetings(c: &Character, user: &str) -> Vec<String> {
+    std::iter::once(&c.first_mes)
+        .chain(&c.alternate_greetings)
+        .filter(|g| !g.trim().is_empty())
+        .map(|g| prompt::macros(g, &c.name, user))
+        .collect()
+}
+
+/// After a card changes: its pristine chats get the new greetings, for the persona each one uses.
+fn sync_greetings(store: &Store, character_id: i64) -> Result<()> {
+    let c = store.character(character_id)?;
+    let current = persona(store)?.name;
+    for chat in store.pristine_chats(character_id)? {
+        let locked = store.chat_persona(chat)?;
+        let user = match store.persona(locked)? {
+            Some(p) if locked != 0 && !p.name.is_empty() => p.name,
+            _ => current.clone(),
+        };
+        store.sync_greeting(chat, &c.name, greetings(&c, &user))?;
+    }
+    Ok(())
 }
 
 /// A branch of the chat up to `message_id`, named as `SillyTavern` does: "<chat> - Branch #<n>",

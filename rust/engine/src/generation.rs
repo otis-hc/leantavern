@@ -169,6 +169,8 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
             ));
         }
     };
+    // A reply on its way counts as using the chat, even before it's saved.
+    store.unmark_chat(a.chat_id)?;
     if a.mode == Mode::Swipe {
         history.pop();
     }

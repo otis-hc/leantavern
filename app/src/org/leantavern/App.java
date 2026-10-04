@@ -81,6 +81,21 @@ final class App {
             main.removeCallbacks(flushSettings);
             main.postDelayed(flushSettings, SAVE_DELAY_MS);
         });
+        migrateProxy();
+    }
+
+    /**
+     * The proxy used to be a type ("None", "HTTP", "SOCKS5") beside a bare address; now the address
+     * carries its scheme. Runs before any request, so a proxy set up before never goes unused.
+     */
+    private void migrateProxy() {
+        String type = settings.string("proxy.type", "");
+        if (type.isEmpty()) return;
+        String address = settings.string("proxy.address", "").trim();
+        String scheme = type.equals("HTTP") ? "http://" : "socks5://";
+        if (!address.isEmpty() && !address.contains("://")) settings.put("proxy.address", scheme + address);
+        settings.put("proxy.enabled", !type.equals("None"));
+        settings.remove("proxy.type");
     }
 
     /** Stops UI polling and destroys the core, saving a partial generation first. */
@@ -190,7 +205,8 @@ final class App {
                 } catch (JSONException e) {
                     throw new IllegalStateException(e);
                 }
-                onChat.run();
+                // Untouched chats may have new greetings now.
+                reloadChat();
             }
             if (done != null) done.accept(saved);
         });
@@ -306,8 +322,13 @@ final class App {
         int next = last.swipeId() + delta;
         if (next < 0) return;
         if (next >= last.swipes().size()) {
-            generate("swipe");
-            return;
+            // A greeting alone cycles through the card's greetings, as SillyTavern's does.
+            if (onlyGreeting()) {
+                next = 0;
+            } else {
+                generate("swipe");
+                return;
+            }
         }
         call("messages.swipe", args("id", last.id(), "swipe_id", next), m -> reloadChat());
     }
@@ -318,6 +339,11 @@ final class App {
 
     void continueReply() {
         generate(lastIsReply() ? "continue" : "new");
+    }
+
+    /** The chat holds just the character's greeting. */
+    boolean onlyGreeting() {
+        return chat.size() == 1 && lastIsReply();
     }
 
     /** The last message is a reply that can be swiped or continued: not the user's, not hidden. */
@@ -656,6 +682,11 @@ final class App {
 
     void hasSecret(String key, Consumer<Boolean> done) {
         call("secrets.has", args("key", key), r -> done.accept(Boolean.parseBoolean(r)));
+    }
+
+    /** How the core reads a proxy address: {@code kind}, {@code url} and {@code guessed}, or {@code error}. */
+    void describeProxy(String address, Consumer<JSONObject> done) {
+        run(() -> new JSONObject(core.call("proxy.describe", args("address", address).toString())), done);
     }
 
     /** Checks the server (listing its models); again to re-check. Ignored while a check is running. */

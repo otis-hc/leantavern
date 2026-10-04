@@ -93,4 +93,5 @@ final class Icon {
     static final char GHOST = '\uf6e2';
     static final char CHEVRON_UP = '\uf077';
     static final char SHIELD_HALVED = '\uf3ed';
+    static final char CIRCLE_CHECK = '\uf058';
 }

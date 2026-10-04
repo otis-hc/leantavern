@@ -20,7 +20,7 @@ public final class PreviewScreens {
     public static List<String> names() {
         return List.of("chat", "ai-config", "api", "formatting", "world-info", "user-settings", "backgrounds",
                 "extensions", "persona", "characters", "character-edit", "options", "advanced-definitions",
-                "welcome", "world-info-entry", "welcome-empty", "chat-edit");
+                "welcome", "world-info-entry", "welcome-empty", "chat-edit", "chat-greeting");
     }
 
     public static View build(String screen, Context c) throws JSONException {
@@ -54,19 +54,28 @@ public final class PreviewScreens {
             app.character = marlo;
             app.chatId = 1;
             List<Model.Message> chat = new ArrayList<>();
-            chat.add(new Model.Message(1, "Marlo", false, false, List.of(GREETING), 0, List.of()));
-            chat.add(new Model.Message(2, "User", true, false,
-                    List.of("\"Thanks. Is there a room for the night?\" *I shake the rain off my coat.*"), 0, List.of()));
-            chat.add(new Model.Message(3, "Marlo", false, false, List.of("...",
-                    "\"Last one upstairs, with a window over the river.\" *He sets a brass key beside your bowl.* "
-                            + "\"Eat first. The stairs creak, but the bed doesn't.\"", "..."), 1, List.of()));
+            if (screen.equals("chat-greeting")) {
+                chat.add(new Model.Message(1, "Marlo", false, false, List.of(GREETING,
+                        "*Marlo looks up from the ledger.* \"Late for travelers. Room or a meal?\""), 1, List.of()));
+            } else {
+                chat.add(new Model.Message(1, "Marlo", false, false, List.of(GREETING), 0, List.of()));
+                chat.add(new Model.Message(2, "User", true, false,
+                        List.of("\"Thanks. Is there a room for the night?\" *I shake the rain off my coat.*"), 0, List.of()));
+                chat.add(new Model.Message(3, "Marlo", false, false, List.of("...",
+                        "\"Last one upstairs, with a window over the river.\" *He sets a brass key beside your bowl.* "
+                                + "\"Eat first. The stairs creak, but the bed doesn't.\"", "..."), 1, List.of()));
+            }
             app.chat = chat;
             app.onChat.run();
             if (screen.equals("chat-edit")) shell.chat.edit(chat.get(1));
         }
         switch (screen) {
             case "ai-config" -> shell.show(Shell.Drawer.AI_CONFIG);
-            case "api" -> shell.show(Shell.Drawer.API);
+            case "api" -> {
+                app.settings.put("proxy.enabled", true);
+                app.settings.put("proxy.address", "socks5://127.0.0.1:9050");
+                shell.show(Shell.Drawer.API);
+            }
             case "formatting" -> shell.show(Shell.Drawer.FORMATTING);
             case "world-info", "world-info-entry" -> {
                 shell.show(Shell.Drawer.WORLD_INFO);
@@ -76,7 +85,8 @@ public final class PreviewScreens {
                         new JSONObject().put("id", 1).put("book_id", 1).put("comment", "Lantern Inn")
                                 .put("keys", new org.json.JSONArray().put("Lantern").put("inn"))
                                 .put("content", "The Lantern Inn stands where the river road meets the highway.")
-                                .put("position", "at_depth").put("role", "user"),
+                                .put("position", "at_depth").put("role", "user").put("sticky", 2)
+                                .put("secondary_keys", new org.json.JSONArray().put("night")),
                         new JSONObject().put("id", 2).put("book_id", 1).put("comment", "The cellar")
                                 .put("constant", true).put("content", "Cider barrels, and a door that stays locked."),
                         new JSONObject().put("id", 3).put("book_id", 1).put("enabled", false)

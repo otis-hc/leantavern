@@ -17,18 +17,23 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * One World Info entry as SillyTavern's {@code .world_entry}: a header with its switch, title, status,
- * position, depth, order and trigger chance; folded under it, the rest of its settings (built when
- * first opened). Every change is saved shortly after it's made.
+ * One World Info entry as SillyTavern's {@code .world_entry}: a header with its switch, title, strategy,
+ * position, depth, order and trigger chance, and a line of its keywords; folded under it, the content
+ * and the rest of its settings in sections (built when first opened). Every change is saved shortly
+ * after it's made.
  */
 final class LoreEntry {
     private static final long SAVE_DELAY_MS = 500;
-    static final List<String> POSITION_LABELS = List.of("↑Char", "↓Char", "↑EM", "↓EM", "↑AN", "↓AN",
-            "@D ⚙️", "@D 👤", "@D 🤖", "➡️ Outlet");
+    private static final List<String> POSITION_LABELS = List.of("Before Character", "After Character",
+            "Before Examples", "After Examples", "Before Author's Note", "After Author's Note", "At Depth as System",
+            "At Depth as User", "At Depth as Assistant", "Outlet");
+    private static final List<String> POSITION_BRIEF = List.of("↑ Char", "↓ Char", "↑ Examples", "↓ Examples",
+            "↑ AN", "↓ AN", "@D System", "@D User", "@D AI", "Outlet");
     private static final List<String> POSITIONS = List.of("before_char", "after_char", "before_examples",
             "after_examples", "before_authors_note", "after_authors_note", "at_depth", "at_depth", "at_depth",
             "outlet");
     private static final List<String> ROLES = List.of("system", "user", "assistant");
+    private static final List<String> STRATEGIES = List.of("🔵 Constant: always in", "🟢 Keywords: when they match");
     private static final List<String> LOGIC_LABELS = List.of("AND ANY", "AND ALL", "NOT ALL", "NOT ANY");
     private static final List<String> LOGIC = List.of("and_any", "and_all", "not_all", "not_any");
     private static final List<String> OVERRIDE = List.of("Use global", "Yes", "No");
@@ -56,6 +61,8 @@ final class LoreEntry {
     final TextView grip;
     private final LinearLayout body;
     private final TextView chevron;
+    /** The keywords at a glance, while folded. */
+    private final TextView summary;
     private boolean open;
     private TextView tokens;
 
@@ -72,8 +79,8 @@ final class LoreEntry {
         });
 
         LinearLayout card = Ui.column(c);
-        card.setBackground(Ui.box(c, 0, 10));
-        card.setPadding(Ui.dp(c, 5), Ui.dp(c, 3), Ui.dp(c, 5), Ui.dp(c, 3));
+        card.setBackground(Ui.box(c, St.BLACK30, 10));
+        card.setPadding(Ui.dp(c, 6), Ui.dp(c, 4), Ui.dp(c, 6), Ui.dp(c, 5));
         LinearLayout header = Ui.row(c);
         grip = Ui.text(c, "☰", St.FONT * 1.1f, St.BODY);
         grip.setPadding(0, Ui.dp(c, 4), Ui.dp(c, 6), Ui.dp(c, 4));
@@ -89,7 +96,7 @@ final class LoreEntry {
             boolean on = entry.flag("enabled", true);
             kill.setText(String.valueOf(on ? Icon.TOGGLE_ON : Icon.TOGGLE_OFF));
             kill.setTextColor(on ? St.QUOTE : St.BODY);
-            card.setAlpha(on ? 1f : 0.4f);
+            card.setAlpha(on ? 1f : 0.45f);
         };
         showKill.run();
         Ui.clickable(kill, () -> {
@@ -97,20 +104,33 @@ final class LoreEntry {
             showKill.run();
         });
         header.addView(kill);
-        header.addView(titleRow(), Ui.weight(1));
-        for (View b : List.of(
-                Ui.menuButton(c, Icon.RIGHT_LEFT, null, () -> host.moveOrCopy(entry)),
-                Ui.menuButton(c, Icon.PASTE, null, () -> host.duplicate(entry.copy())),
-                Ui.menuButton(c, Icon.TRASH_CAN, null, () -> Popups.confirm(shell, "Delete this entry?", "Delete",
-                        () -> shell.app.deleteEntry(id(), host::reload))))) {
-            header.addView(b, Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
-        }
+        EditText title = Ui.textPole(c, "Entry Title/Memo", 1);
+        title.setText(entry.string("comment", ""));
+        title.addTextChangedListener(Ui.onText(t -> entry.put("comment", t)));
+        header.addView(title, Ui.weight(1));
+        Select strategy = new Select(c, STRATEGIES, entry.flag("constant", false) ? 0 : 1);
+        strategy.setBrief(List.of("🔵", "🟢"));
+        strategy.setListener(i -> {
+            entry.put("constant", i == 0);
+            summarize();
+        });
+        header.addView(strategy, Ui.margins(c, new LinearLayout.LayoutParams(Ui.dp(c, 50), -2), 4, 0, 0, 0));
+        TextView more = Ui.menuButton(c, Icon.ELLIPSIS, null, null);
+        Ui.clickable(more, () -> Popups.menu(shell, more, List.of(
+                new Popups.Item(Icon.RIGHT_LEFT, "Move or copy to another lorebook", () -> host.moveOrCopy(entry)),
+                new Popups.Item(Icon.PASTE, "Duplicate", () -> host.duplicate(entry.copy())),
+                new Popups.Item(Icon.TRASH_CAN, "Delete", () -> Popups.confirm(shell, "Delete this entry?", "Delete",
+                        () -> shell.app.deleteEntry(id(), host::reload))))));
+        header.addView(more, Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
         card.addView(header, Ui.fill());
-        card.addView(headerControls(), Ui.margins(c, Ui.fill(), 0, 3, 0, 2));
+        card.addView(placement(), Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
+        summary = Ui.oneLine(Ui.text(c, "", St.FONT * 0.8f, St.EM));
+        card.addView(summary, Ui.margins(c, Ui.fill(), 2, 5, 2, 1));
+        summarize();
         body = Ui.column(c);
         body.setVisibility(View.GONE);
         card.addView(body, Ui.fill());
-        view.addView(card, Ui.margins(c, Ui.fill(), 0, 0, 0, 2));
+        view.addView(card, Ui.margins(c, Ui.fill(), 0, 0, 0, 5));
     }
 
     long id() {
@@ -126,6 +146,7 @@ final class LoreEntry {
         open = show;
         if (show && body.getChildCount() == 0) buildBody();
         chevron.setText(String.valueOf(show ? Icon.CIRCLE_CHEVRON_UP : Icon.CIRCLE_CHEVRON_DOWN));
+        summarize();
         if (body.getParent() != null && ((View) body.getParent()).getWidth() > 0) {
             Anim.slide(body, show);
         } else {
@@ -135,30 +156,18 @@ final class LoreEntry {
 
     // --- Header ---
 
-    /** {@code .WIEntryTitleAndStatus}: the title and whether it's constant (🔵) or keyed (🟢). */
-    private View titleRow() {
-        LinearLayout titleRow = Ui.row(c);
-        EditText title = Ui.textPole(c, "Entry Title/Memo", 1);
-        title.setText(entry.string("comment", ""));
-        title.addTextChangedListener(Ui.onText(t -> entry.put("comment", t)));
-        titleRow.addView(title, Ui.weight(1));
-        Select state = new Select(c, List.of("🔵", "🟢"), entry.flag("constant", false) ? 0 : 1);
-        state.setListener(i -> entry.put("constant", i == 0));
-        titleRow.addView(state, Ui.margins(c, new LinearLayout.LayoutParams(Ui.dp(c, 52), -2), 4, 0, 0, 0));
-        return titleRow;
-    }
-
     /** {@code .WIEnteryHeaderControls}: position, depth, order and trigger chance. */
-    private View headerControls() {
+    private View placement() {
         LinearLayout controls = Ui.row(c);
         controls.setGravity(Gravity.BOTTOM);
         EditText depth = number(String.valueOf((long) entry.number("depth", 4)), "",
                 v -> entry.put("depth", v == null ? 4 : Math.max(0, v)));
         Select position = new Select(c, POSITION_LABELS, positionIndex());
+        position.setBrief(POSITION_BRIEF);
         Runnable depthState = () -> {
             boolean atDepth = entry.string("position", "before_char").equals("at_depth");
             depth.setEnabled(atDepth);
-            depth.setAlpha(atDepth ? 1f : 0.5f);
+            depth.setAlpha(atDepth ? 1f : 0.4f);
         };
         position.setListener(i -> {
             entry.put("position", POSITIONS.get(i));
@@ -167,11 +176,11 @@ final class LoreEntry {
             if (open) rebuildBody();
         });
         depthState.run();
-        controls.addView(labeled("Position:", position), Ui.weight(1.4f));
-        controls.addView(labeled("Depth:", depth), Ui.margins(c, Ui.weight(1), 4, 0, 0, 0));
-        controls.addView(labeled("Order:", number(String.valueOf((long) entry.number("order", 100)), "",
+        controls.addView(labeled("Position", position), Ui.weight(1.5f));
+        controls.addView(labeled("Depth", depth), Ui.margins(c, Ui.weight(1), 4, 0, 0, 0));
+        controls.addView(labeled("Order", number(String.valueOf((long) entry.number("order", 100)), "",
                 v -> entry.put("order", v == null ? 100 : Math.max(0, v)))), Ui.margins(c, Ui.weight(1), 4, 0, 0, 0));
-        controls.addView(labeled("Trigger %:", number(String.valueOf((long) entry.number("probability", 100)), "",
+        controls.addView(labeled("Trigger %", number(String.valueOf((long) entry.number("probability", 100)), "",
                 v -> entry.put("probability", v == null ? 100 : Math.max(0, Math.min(100, v))))),
                 Ui.margins(c, Ui.weight(1), 4, 0, 0, 0));
         return controls;
@@ -183,6 +192,24 @@ final class LoreEntry {
         return Math.max(0, POSITIONS.indexOf(position));
     }
 
+    /** While folded: when the entry triggers, so a list of them can be read without opening each. */
+    private void summarize() {
+        summary.setVisibility(open ? View.GONE : View.VISIBLE);
+        List<String> keys = Model.strings(entry.array("keys"));
+        summary.setTextColor(St.EM);
+        if (entry.flag("constant", false)) {
+            summary.setText("Always in the prompt");
+        } else if (keys.isEmpty()) {
+            summary.setText("No keywords yet: it never triggers");
+            summary.setTextColor(St.QUOTE);
+        } else {
+            List<String> filter = Model.strings(entry.array("secondary_keys"));
+            summary.setText("Keys: " + String.join(", ", keys) + (filter.isEmpty() ? ""
+                    : "  ·  " + LOGIC_LABELS.get(Math.max(0, LOGIC.indexOf(entry.string("logic", "and_any"))))
+                            + ": " + String.join(", ", filter)));
+        }
+    }
+
     // --- Body ---
 
     private void rebuildBody() {
@@ -191,111 +218,148 @@ final class LoreEntry {
     }
 
     private void buildBody() {
-        LinearLayout keys = Ui.row(c);
-        keys.setGravity(Gravity.TOP);
-        keys.addView(labeled("Primary Keywords", keys("keys", "Keywords or Regexes")), Ui.weight(1));
-        Select logic = new Select(c, LOGIC_LABELS, Math.max(0, LOGIC.indexOf(entry.string("logic", "and_any"))));
-        logic.setListener(i -> entry.put("logic", LOGIC.get(i)));
-        keys.addView(labeled("Logic", logic), Ui.margins(c, Ui.wrap(), 4, 0, 4, 0));
-        body.addView(keys, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
-        body.addView(labeled("Optional Filter", keys("secondary_keys", "Keywords or regexes; empty means no filter")),
-                Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
-
-        List<View> overrides = new ArrayList<>();
+        Form b = new Form(c, entry);
         if (entry.string("position", "").equals("outlet")) {
             EditText outlet = Ui.textPole(c, "Outlet Name", 1);
             outlet.setText(entry.string("outlet_name", ""));
             outlet.addTextChangedListener(Ui.onText(t -> entry.put("outlet_name", t.trim())));
-            overrides.add(labeled("Outlet Name", outlet));
+            b.add(heading("Outlet Name"), Ui.margins(c, Ui.fill(), 0, 8, 0, 0));
+            b.add(outlet, Ui.poleMargins(c));
         }
-        Object scan = entry.get("scan_depth");
-        overrides.add(labeled("Scan Depth", number(scan instanceof Number n ? String.valueOf(n.longValue()) : "",
-                "Use global setting", v -> entry.put("scan_depth", v == null ? JSONObject.NULL : Math.max(0, Math.min(1000, v))))));
-        overrides.add(labeled("Case-Sensitive", override("case_sensitive")));
-        overrides.add(labeled("Whole Words", override("match_whole_words")));
-        overrides.add(labeled("Group Scoring", nestedOverride("group", "scoring")));
-        long level = (long) nested("recursion").optDouble("delay_until", 0);
-        if (level > 0) {
-            overrides.add(labeled("Recursion Level", number(String.valueOf(level), "1",
-                    v -> putNested("recursion", "delay_until", v == null ? 1 : Math.max(1, v)))));
-        }
-        body.addView(pairs(overrides), Ui.margins(c, Ui.fill(), 0, 6, 0, 0));
 
-        LinearLayout contentHead = Ui.row(c);
-        contentHead.addView(Ui.small(c, "Content"), Ui.weight(1));
-        tokens = Ui.small(c, "(Tokens: counting...)  UID: " + id());
-        contentHead.addView(tokens);
-        body.addView(contentHead, Ui.margins(c, Ui.fill(), 0, 6, 0, 0));
-        LinearLayout flags = Ui.row(c);
-        LinearLayout left = Ui.column(c);
-        LinearLayout right = Ui.column(c);
-        left.addView(nestedCheck("Non-recursable", "recursion", "exclude"));
-        left.addView(nestedCheck("Prevent further recursion", "recursion", "prevent"));
-        right.addView(check("Delay until recursion", level > 0, on -> {
-            putNested("recursion", "delay_until", on ? 1 : 0);
-            rebuildBody();
-        }));
-        right.addView(check("Ignore budget", entry.flag("ignore_budget", false), on -> entry.put("ignore_budget", on)));
-        flags.addView(left, Ui.weight(1));
-        flags.addView(right, Ui.weight(1));
-        body.addView(flags, Ui.fill());
-        EditText content = Ui.textPole(c, "The text the AI gets when this entry triggers", 8);
+        b.add(heading("Primary Keywords", keyMode()), Ui.margins(c, Ui.fill(), 0, 8, 0, 3));
+        b.add(keys("keys", "Keywords or /regexes/"));
+        Select logic = new Select(c, LOGIC_LABELS, Math.max(0, LOGIC.indexOf(entry.string("logic", "and_any"))));
+        logic.setListener(i -> entry.put("logic", LOGIC.get(i)));
+        b.add(heading("Optional Filter", sized(logic, 104)), Ui.margins(c, Ui.fill(), 0, 8, 0, 3));
+        b.add(keys("secondary_keys", "Also needed (or not) with the keywords"));
+
+        tokens = Ui.text(c, "counting... · UID " + id(), St.FONT * 0.8f, St.EM);
+        b.add(heading("Content", tokens), Ui.margins(c, Ui.fill(), 0, 8, 0, 0));
+        EditText content = Ui.textPole(c, "The text the AI gets when this entry triggers", 6);
         content.setText(entry.string("content", ""));
         Runnable count = () -> shell.app.countTokens(List.of(entry.string("content", "")),
-                n -> tokens.setText("(Tokens: " + n.get(0) + ")  UID: " + id()));
+                n -> tokens.setText(n.get(0) + " tokens · UID " + id()));
         content.addTextChangedListener(Ui.onText(t -> {
             entry.put("content", t);
             tokens.removeCallbacks(count);
             tokens.postDelayed(count, SAVE_DELAY_MS);
         }));
         count.run();
-        body.addView(content, Ui.poleMargins(c));
+        b.add(content, Ui.poleMargins(c));
 
-        JSONObject group = nested("group");
-        LinearLayout groupHead = Ui.row(c);
-        groupHead.addView(Ui.small(c, "Inclusion Group"), Ui.weight(1));
-        groupHead.addView(nestedCheck("Prioritize", "group", "prioritize"));
-        body.addView(groupHead, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
-        EditText groups = Ui.textPole(c, "Entries sharing a group: only one gets in", 1);
-        groups.setText(group.optString("names"));
-        groups.addTextChangedListener(Ui.onText(t -> putNested("group", "names", t)));
-        body.addView(groups, Ui.poleMargins(c));
-        LinearLayout timing = Ui.row(c);
-        timing.setGravity(Gravity.BOTTOM);
-        timing.addView(labeled("Group Weight", number(String.valueOf(group.optLong("weight", 100)), "100",
-                v -> putNested("group", "weight", v == null ? 100 : Math.max(1, v)))), Ui.weight(1));
-        timing.addView(labeled("Sticky", timed("sticky", "Non-sticky")), Ui.margins(c, Ui.weight(1), 4, 0, 0, 0));
-        timing.addView(labeled("Cooldown", timed("cooldown", "No cooldown")), Ui.margins(c, Ui.weight(1), 4, 0, 0, 0));
-        timing.addView(labeled("Delay", timed("delay", "No delay")), Ui.margins(c, Ui.weight(1), 4, 0, 0, 0));
-        body.addView(timing, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
+        matching(b);
+        recursion(b);
+        group(b);
+        timing(b);
+        filters(b);
+        body.addView(b.view(), Ui.fill());
+    }
 
-        body.addView(characterFilter(), Ui.margins(c, Ui.fill(), 0, 6, 0, 0));
-        Chips triggers = new Chips(c, TRIGGERS, TRIGGER_LABELS, Model.strings(entry.array("triggers")),
-                "Only chosen types will trigger this entry");
-        triggers.setListener(v -> entry.put("triggers", new JSONArray(v)));
-        body.addView(labeled("Filter to Generation Triggers", triggers), Ui.margins(c, Ui.fill(), 0, 6, 0, 0));
-
-        Form sources = new Form(c, entry);
-        sources.drawer("Additional Matching Sources", false, false, d -> {
+    /** Scan overrides and the card fields scanned besides the chat; open when any is set. */
+    private void matching(Form b) {
+        Object scan = entry.get("scan_depth");
+        List<String> sources = Model.strings(entry.array("match_sources"));
+        boolean set = scan instanceof Number || entry.get("case_sensitive") instanceof Boolean
+                || entry.get("match_whole_words") instanceof Boolean
+                || nested("group").opt("scoring") instanceof Boolean || !sources.isEmpty();
+        b.drawer("Matching", false, set, d -> {
+            List<View> overrides = List.of(
+                    labeled("Scan Depth", number(scan instanceof Number n ? String.valueOf(n.longValue()) : "",
+                            "Global", v -> entry.put("scan_depth", v == null ? JSONObject.NULL
+                                    : Math.max(0, Math.min(1000, v))))),
+                    labeled("Case-Sensitive", override("case_sensitive")),
+                    labeled("Whole Words", override("match_whole_words")),
+                    labeled("Group Scoring", nestedOverride("group", "scoring")));
+            d.add(pairs(overrides));
+            d.add(heading("Also match in"), Ui.margins(c, Ui.fill(), 0, 8, 0, 2));
             LinearLayout cols = Ui.row(c);
             cols.setGravity(Gravity.TOP);
             for (int half = 0; half < 2; half++) {
                 LinearLayout col = Ui.column(c);
                 for (int i = half * 3; i < half * 3 + 3; i++) {
                     String source = SOURCES.get(i);
-                    col.addView(check(SOURCE_LABELS.get(i), Model.strings(entry.array("match_sources")).contains(source),
-                            on -> {
-                                List<String> list = new ArrayList<>(Model.strings(entry.array("match_sources")));
-                                list.remove(source);
-                                if (on) list.add(source);
-                                entry.put("match_sources", new JSONArray(list));
-                            }));
+                    col.addView(check(SOURCE_LABELS.get(i), sources.contains(source), on -> {
+                        List<String> list = new ArrayList<>(Model.strings(entry.array("match_sources")));
+                        list.remove(source);
+                        if (on) list.add(source);
+                        entry.put("match_sources", new JSONArray(list));
+                    }));
                 }
                 cols.addView(col, Ui.weight(1));
             }
             d.add(cols);
         });
-        body.addView(sources.view(), Ui.margins(c, Ui.fill(), 0, 4, 0, 4));
+    }
+
+    private void recursion(Form b) {
+        JSONObject r = nested("recursion");
+        long level = (long) r.optDouble("delay_until", 0);
+        boolean set = r.optBoolean("exclude") || r.optBoolean("prevent") || level > 0
+                || entry.flag("ignore_budget", false);
+        b.drawer("Recursion & Budget", false, set, d -> {
+            d.add(nestedCheck("Non-recursable: other entries can't trigger it", "recursion", "exclude"));
+            d.add(nestedCheck("Prevent further recursion", "recursion", "prevent"));
+            d.add(check("Delay until recursion", level > 0, on -> {
+                putNested("recursion", "delay_until", on ? 1 : 0);
+                rebuildBody();
+            }));
+            if (level > 0) {
+                LinearLayout r2 = Ui.row(c);
+                r2.addView(Ui.small(c, "Recursion level"), Ui.weight(1));
+                r2.addView(sized(number(String.valueOf(level), "1",
+                        v -> putNested("recursion", "delay_until", v == null ? 1 : Math.max(1, v))), 80));
+                d.add(r2, Ui.margins(c, Ui.fill(), 22, 2, 0, 2));
+            }
+            d.add(check("Ignore budget: always fits", entry.flag("ignore_budget", false),
+                    on -> entry.put("ignore_budget", on)));
+        });
+    }
+
+    private void group(Form b) {
+        JSONObject group = nested("group");
+        b.drawer("Inclusion Group", false, !group.optString("names").isEmpty(), d -> {
+            d.note("Of the triggered entries sharing a group, only one goes in: picked by weight, "
+                    + "or the highest Order with Prioritize.");
+            EditText groups = Ui.textPole(c, "Group names, comma separated", 1);
+            groups.setText(group.optString("names"));
+            groups.addTextChangedListener(Ui.onText(t -> putNested("group", "names", t)));
+            d.add(groups, Ui.poleMargins(c));
+            LinearLayout r = Ui.row(c);
+            r.addView(nestedCheck("Prioritize", "group", "prioritize"), Ui.weight(1));
+            r.addView(Ui.small(c, "Weight"), Ui.margins(c, Ui.wrap(), 0, 0, 6, 0));
+            r.addView(sized(number(String.valueOf(group.optLong("weight", 100)), "100",
+                    v -> putNested("group", "weight", v == null ? 100 : Math.max(1, v))), 80));
+            d.add(r);
+        });
+    }
+
+    private void timing(Form b) {
+        boolean set = entry.number("sticky", 0) > 0 || entry.number("cooldown", 0) > 0 || entry.number("delay", 0) > 0;
+        b.drawer("Timed Effects", false, set, d -> {
+            d.note("Counted in messages; empty is off.");
+            LinearLayout r = Ui.row(c);
+            r.setGravity(Gravity.BOTTOM);
+            r.addView(labeled("Sticky", timed("sticky", "Off")), Ui.weight(1));
+            r.addView(labeled("Cooldown", timed("cooldown", "Off")), Ui.margins(c, Ui.weight(1), 4, 0, 0, 0));
+            r.addView(labeled("Delay", timed("delay", "Off")), Ui.margins(c, Ui.weight(1), 4, 0, 0, 0));
+            d.add(r);
+        });
+    }
+
+    private void filters(Form b) {
+        JSONObject filter = nested("character_filter");
+        boolean set = !Model.strings(filter.optJSONArray("names")).isEmpty()
+                || !Model.strings(filter.optJSONArray("tags")).isEmpty()
+                || !Model.strings(entry.array("triggers")).isEmpty();
+        b.drawer("Filters", false, set, d -> {
+            d.add(characterFilter());
+            Chips triggers = new Chips(c, TRIGGERS, TRIGGER_LABELS, Model.strings(entry.array("triggers")),
+                    "Any generation");
+            triggers.setListener(v -> entry.put("triggers", new JSONArray(v)));
+            d.add(heading("Generation Types"), Ui.margins(c, Ui.fill(), 0, 8, 0, 3));
+            d.add(triggers);
+        });
     }
 
     /** "Filter to Characters or Tags", with "Exclude" turning it around. */
@@ -321,7 +385,7 @@ final class LoreEntry {
                 labels.add(v.startsWith("t:") ? "#" + v.substring(2) : v.substring(2));
             }
         }
-        Chips chips = new Chips(c, values, labels, chosen, "Characters or tags this entry is limited to");
+        Chips chips = new Chips(c, values, labels, chosen, "Every character");
         chips.setListener(v -> {
             JSONArray names = new JSONArray();
             JSONArray tags = new JSONArray();
@@ -329,26 +393,34 @@ final class LoreEntry {
             putNested("character_filter", "names", names);
             putNested("character_filter", "tags", tags);
         });
-        LinearLayout col = Ui.column(c);
-        LinearLayout head = Ui.row(c);
         boolean exclude = filter.optBoolean("is_exclude");
-        TextView label = Ui.small(c, exclude ? "Exclude Character(s)" : "Filter to Characters or Tags");
-        head.addView(label, Ui.weight(1));
-        head.addView(check("Exclude", exclude, on -> {
-            putNested("character_filter", "is_exclude", on);
-            label.setText(on ? "Exclude Character(s)" : "Filter to Characters or Tags");
-        }));
-        col.addView(head, Ui.fill());
+        LinearLayout col = Ui.column(c);
+        col.addView(heading(exclude ? "All Characters Except" : "Only for Characters or Tags",
+                check("Exclude", exclude, on -> {
+                    putNested("character_filter", "is_exclude", on);
+                    rebuildBody();
+                })), Ui.margins(c, Ui.fill(), 0, 0, 0, 3));
         col.addView(chips, Ui.fill());
         return col;
     }
 
-    /** Keywords as chips, or as a comma-separated line in plaintext mode (⌨️ / ✨ switches). */
-    private View keys(String key, String hint) {
+    /** The ⌨️ / ✨ switch between keyword chips and a comma-separated line. */
+    private View keyMode() {
         boolean plain = shell.app.settings.flag("world_info.plaintext_keys", false);
-        LinearLayout row = Ui.row(c);
+        TextView mode = Ui.roomy(Ui.icon(c, plain ? Icon.SPARKLES : Icon.KEYBOARD, St.FONT * 0.9f, St.BODY));
+        mode.setAlpha(0.7f);
+        mode.setPadding(Ui.dp(c, 6), Ui.dp(c, 2), Ui.dp(c, 2), Ui.dp(c, 2));
+        Ui.clickable(mode, () -> {
+            shell.app.settings.put("world_info.plaintext_keys", !plain);
+            rebuildBody();
+        });
+        return mode;
+    }
+
+    /** Keywords as chips, or as a comma-separated line in plaintext mode. */
+    private View keys(String key, String hint) {
         List<String> current = Model.strings(entry.array(key));
-        if (plain) {
+        if (shell.app.settings.flag("world_info.plaintext_keys", false)) {
             EditText e = Ui.textPole(c, "Comma separated list", 1);
             e.setText(String.join(", ", current));
             e.addTextChangedListener(Ui.onText(text -> {
@@ -356,33 +428,37 @@ final class LoreEntry {
                 for (String k : text.split(",")) if (!k.isBlank()) list.put(k.trim());
                 entry.put(key, list);
             }));
-            row.addView(e, Ui.weight(1));
-        } else {
-            Chips chips = new Chips(c, null, null, current, hint);
-            chips.setListener(v -> entry.put(key, new JSONArray(v)));
-            row.addView(chips, Ui.weight(1));
+            return e;
         }
-        TextView mode = Ui.roomy(Ui.icon(c, plain ? Icon.SPARKLES : Icon.KEYBOARD, St.FONT * 0.9f, St.BODY));
-        mode.setAlpha(0.7f);
-        mode.setPadding(Ui.dp(c, 4), Ui.dp(c, 4), 0, Ui.dp(c, 4));
-        Ui.clickable(mode, () -> {
-            shell.app.settings.put("world_info.plaintext_keys", !plain);
-            rebuildBody();
-        });
-        row.addView(mode);
-        return row;
+        Chips chips = new Chips(c, null, null, current, hint);
+        chips.setListener(v -> entry.put(key, new JSONArray(v)));
+        return chips;
     }
 
     // --- Controls ---
 
-    /** A small centered title over a control ({@code .world_entry_form_control}). */
+    /** A small bold title with {@code end} on its right. */
+    private View heading(String title, View... end) {
+        LinearLayout r = Ui.row(c);
+        r.addView(Ui.bold(Ui.text(c, title, St.FONT * 0.85f, St.BODY)), Ui.weight(1));
+        for (View v : end) {
+            var lp = v.getLayoutParams() instanceof LinearLayout.LayoutParams sized ? sized : Ui.wrap();
+            r.addView(v, Ui.margins(c, lp, 4, 0, 0, 0));
+        }
+        return r;
+    }
+
+    /** A small title over a control ({@code .world_entry_form_control}). */
     private View labeled(String label, View control) {
         LinearLayout col = Ui.column(c);
-        TextView t = Ui.small(c, label);
-        t.setGravity(Gravity.CENTER);
-        col.addView(t, Ui.fill());
-        col.addView(control, Ui.margins(c, Ui.fill(), 0, 1, 0, 0));
+        col.addView(Ui.oneLine(Ui.text(c, label, St.FONT * 0.8f, St.EM)), Ui.margins(c, Ui.fill(), 2, 0, 0, 0));
+        col.addView(control, Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
         return col;
+    }
+
+    private <V extends View> V sized(V v, int widthDp) {
+        v.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(c, widthDp), -2));
+        return v;
     }
 
     /** Two equal columns, so every row spans the card's full width. */

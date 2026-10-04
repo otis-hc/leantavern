@@ -2,6 +2,7 @@ package org.leantavern;
 
 import android.content.Context;
 import android.graphics.Paint;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.Rect;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -20,6 +21,10 @@ final class ChatView extends ScrollView {
     /** Between the name and the text. */
     private static final int TEXT_GAP = 5;
     private static final float MES_BUTTON_ALPHA = 0.3f;
+    /** Around each message button: a finger-sized touch area. */
+    private static final int MES_BUTTON_PAD = 8;
+    /** Tells the user's messages from the character's at a glance. */
+    private static final int USER_TINT = 0x0AFFFFFF;
 
     private final Shell shell;
     private final App app;
@@ -60,17 +65,30 @@ final class ChatView extends ScrollView {
         showJump(app.character != null && !atBottom());
     }
 
+    /** Content that shrinks to fit (a message deleted from the top) can leave the scroll where it was. */
+    @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        if (atBottom()) showJump(false);
+    }
+
     private boolean atBottom() {
         return list.getBottom() - getHeight() - getScrollY() < Ui.dp(getContext(), 48);
     }
 
+    /** Whether the jump button is (or is fading) in; a fade-out ending late leaves it alone. */
+    private boolean jumpShown;
+
     private void showJump(boolean show) {
-        if (show == (jump.getVisibility() == VISIBLE)) return;
+        if (show == jumpShown) return;
+        jumpShown = show;
         if (show) {
             jump.setVisibility(VISIBLE);
             Anim.fadeIn(jump, Anim.FAST);
         } else {
-            Anim.fadeOut(jump, Anim.FAST, () -> jump.setVisibility(GONE));
+            Anim.fadeOut(jump, Anim.FAST, () -> {
+                if (!jumpShown) jump.setVisibility(GONE);
+            });
         }
     }
 
@@ -108,6 +126,7 @@ final class ChatView extends ScrollView {
         for (int i = 0; i < shown.size(); i++) {
             list.addView(message(shown.get(i), i == shown.size() - 1), Ui.fill());
         }
+        if (shown.isEmpty()) list.addView(emptyChat(), Ui.fill());
         if (app.generating == null) loadRecent();
         int from = anchor;
         anchor = -1;
@@ -120,6 +139,15 @@ final class ChatView extends ScrollView {
                 scrollTo(0, y);
             }
         });
+    }
+
+    private View emptyChat() {
+        Context c = getContext();
+        TextView t = Ui.text(c, "No messages yet. Say something to " + app.character.name() + ".",
+                St.FONT * 0.9f, St.EM);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(Ui.dp(c, 20), Ui.dp(c, 40), Ui.dp(c, 20), 0);
+        return t;
     }
 
     /** Shows the reply in progress without rebuilding the chat; follows it only from the end. */
@@ -141,17 +169,19 @@ final class ChatView extends ScrollView {
 
     private View message(Model.Message m, boolean last) {
         Context c = getContext();
-        FrameLayout frame = new FrameLayout(c);
         LinearLayout row = Ui.row(c);
         row.setGravity(Gravity.TOP);
-        row.setPadding(Ui.dp(c, 10), Ui.dp(c, 10), Ui.dp(c, 10), 0);
+        row.setPadding(Ui.dp(c, 10), Ui.dp(c, 12), Ui.dp(c, 10), Ui.dp(c, 12));
+        if (m.isUser()) row.setBackgroundColor(USER_TINT);
         boolean live = app.generating != null && last;
         boolean editing = m.id() != 0 && m.id() == editingId;
 
         CharSequence title = m.isSystem() ? TextUtils.concat(m.name(), "  ", Markup.icon(Icon.GHOST)) : m.name();
         TextView name = Ui.oneLine(Ui.bold(Ui.body(c, title)));
         name.setLineSpacing(0, 1);
-        TextView text = Ui.body(c, Markup.format(m.text()));
+        boolean waiting = live && m.text().equals("...") && m.thoughts().isEmpty();
+        TextView text = waiting ? Ui.text(c, Markup.format("*" + m.name() + " is writing...*"), St.FONT, St.EM)
+                : Ui.body(c, Markup.format(m.text()));
         text.setLineSpacing(0, 1.13f);
         text.setTextIsSelectable(false);
 
@@ -163,50 +193,54 @@ final class ChatView extends ScrollView {
 
         LinearLayout block = Ui.column(c);
         LinearLayout header = Ui.row(c);
-        header.setGravity(editing ? Gravity.CENTER_VERTICAL : Gravity.BOTTOM);
         header.addView(name, Ui.weight(1));
-        if (editing) {
-            header.addView(editButtons(m));
-        } else if (!live && m.id() != 0) {
-            header.addView(mesButtons(m));
-        }
+        if (!editing && !live && m.id() != 0) header.addView(mesButtons(m));
         block.addView(header, Ui.fill());
 
         if (editing) {
             block.addView(editor(), Ui.margins(c, Ui.fill(), 0, TEXT_GAP, 0, 0));
+            block.addView(editBar(m), Ui.margins(c, Ui.fill(), 0, 6, 0, 0));
             row.addView(block, Ui.weight(1));
-            frame.addView(row, new FrameLayout.LayoutParams(-1, -2));
-            return frame;
+            return row;
         }
         if (!m.thoughts().isEmpty()) {
-            block.addView(thoughts(m, live, last), Ui.margins(c, Ui.fill(), 0, TEXT_GAP, 20, 0));
+            block.addView(thoughts(m, live, last), Ui.margins(c, Ui.fill(), 0, TEXT_GAP, 6, 0));
         }
         if (last) lastText = text;
-        boolean swipeable = last && !live && app.lastIsReply() && app.chat.size() > 1;
-        block.addView(text, Ui.margins(c, Ui.fill(), 0, TEXT_GAP, 20, swipeable ? 18 : 0));
-        row.addView(block, Ui.weight(1));
-        frame.addView(row, new FrameLayout.LayoutParams(-1, -2));
-
-        if (swipeable) {
-            LinearLayout swipes = Ui.row(c);
-            if (m.swipes().size() > 1) {
-                TextView counter = Ui.text(c, (m.swipeId() + 1) + "/" + m.swipes().size(), 12, St.BODY);
-                counter.setAlpha(0.3f);
-                swipes.addView(counter, Ui.margins(c, Ui.wrap(), 0, 0, 6, 0));
-            }
-            TextView right = Ui.iconButton(c, Icon.CHEVRON_RIGHT, 18, () -> app.swipe(1));
-            right.setAlpha(0.3f);
-            swipes.addView(right);
-            frame.addView(swipes, Ui.frame(-2, -2, Gravity.END | Gravity.BOTTOM));
-            if (m.swipeId() > 0) {
-                TextView left = Ui.iconButton(c, Icon.CHEVRON_LEFT, 18, () -> app.swipe(-1));
-                left.setAlpha(0.3f);
-                FrameLayout.LayoutParams lp = Ui.frame(-2, -2, Gravity.START | Gravity.BOTTOM);
-                lp.leftMargin = Ui.dp(c, 22);
-                frame.addView(left, lp);
-            }
+        block.addView(text, Ui.margins(c, Ui.fill(), 0, TEXT_GAP, 6, 0));
+        boolean greetings = app.onlyGreeting() && m.swipes().size() > 1;
+        if (last && !live && app.lastIsReply() && (app.chat.size() > 1 || greetings)) {
+            LinearLayout.LayoutParams lp = Ui.margins(c, Ui.wrap(), 0, 2, -10, -10);
+            lp.gravity = Gravity.END;
+            block.addView(swipes(m), lp);
         }
-        return frame;
+        row.addView(block, Ui.weight(1));
+        return row;
+    }
+
+    /** "‹ 2/3 ›" under the last reply: older swipes, and past the newest a new one. */
+    private View swipes(Model.Message m) {
+        Context c = getContext();
+        LinearLayout swipes = Ui.row(c);
+        TextView left = swipeButton(Icon.CHEVRON_LEFT, () -> app.swipe(-1));
+        // Kept in place, so the counter and the right arrow don't move between swipes.
+        if (m.swipeId() == 0) left.setVisibility(INVISIBLE);
+        swipes.addView(left);
+        if (m.swipes().size() > 1) {
+            TextView counter = Ui.text(c, (m.swipeId() + 1) + "/" + m.swipes().size(), 12, St.BODY);
+            counter.setAlpha(0.4f);
+            swipes.addView(counter);
+        }
+        swipes.addView(swipeButton(Icon.CHEVRON_RIGHT, () -> app.swipe(1)));
+        return swipes;
+    }
+
+    private TextView swipeButton(char glyph, Runnable action) {
+        TextView t = Ui.iconButton(getContext(), glyph, 18, action);
+        int pad = Ui.dp(getContext(), 10);
+        t.setPadding(pad, pad, pad, pad);
+        t.setAlpha(0.4f);
+        return t;
     }
 
     /**
@@ -274,20 +308,23 @@ final class ChatView extends ScrollView {
         LinearLayout buttons = Ui.row(c);
         LinearLayout actions = Ui.row(c);
         actions.setVisibility(GONE);
-        actions.addView(mesButton(m.isSystem() ? Icon.EYE_SLASH : Icon.EYE, () -> app.hideMessage(m.id(), !m.isSystem())),
-                Ui.margins(c, Ui.wrap(), 0, 0, 10, 0));
-        actions.addView(mesButton(Icon.CODE_BRANCH, () -> app.branchChat(m.id())), Ui.margins(c, Ui.wrap(), 0, 0, 10, 0));
-        actions.addView(mesButton(Icon.COPY, () -> copy(m.text())), Ui.margins(c, Ui.wrap(), 0, 0, 10, 0));
+        actions.addView(mesButton(m.isSystem() ? Icon.EYE_SLASH : Icon.EYE, () -> app.hideMessage(m.id(), !m.isSystem())));
+        actions.addView(mesButton(Icon.CODE_BRANCH, () -> app.branchChat(m.id())));
+        actions.addView(mesButton(Icon.COPY, () -> copy(m.text())));
         buttons.addView(actions);
         TextView hint = mesButton(Icon.ELLIPSIS, null);
         Ui.clickable(hint, () -> openActions(hint, actions));
-        buttons.addView(hint, Ui.margins(c, Ui.wrap(), 0, 0, 10, 0));
+        buttons.addView(hint);
         buttons.addView(mesButton(Icon.PENCIL, () -> edit(m)));
+        // The buttons' padding is their touch area: it overhangs the header instead of growing it.
+        buttons.setLayoutParams(Ui.margins(c, Ui.wrap(), 0, -MES_BUTTON_PAD, -MES_BUTTON_PAD, -MES_BUTTON_PAD));
         return buttons;
     }
 
     private TextView mesButton(char glyph, Runnable onClick) {
         TextView t = Ui.roomy(Ui.icon(getContext(), glyph, 16, St.BODY));
+        int pad = Ui.dp(getContext(), MES_BUTTON_PAD);
+        t.setPadding(pad, pad, pad, pad);
         t.setAlpha(MES_BUTTON_ALPHA);
         return Ui.clickable(t, onClick);
     }
@@ -388,34 +425,35 @@ final class ChatView extends ScrollView {
         return field;
     }
 
-    /** {@code .mes_edit_buttons}: confirm, copy, delete, move up or down, cancel. */
-    private View editButtons(Model.Message m) {
+    /** {@code .mes_edit_buttons} under the text: move, copy and delete on the left; cancel and save on the right. */
+    private View editBar(Model.Message m) {
         Context c = getContext();
-        LinearLayout buttons = Ui.row(c);
+        LinearLayout bar = Ui.row(c);
         int index = app.chat.indexOf(m);
-        buttons.addView(editButton(Icon.CHECK, St.OK_GREEN70, true, this::save));
-        buttons.addView(editButton(Icon.COPY, St.BLUR_TINT, true, () -> copy(draft)));
-        buttons.addView(editButton(Icon.TRASH_CAN, St.BLUR_TINT, true, () -> Popups.confirm(shell,
-                "Delete this message?", "Delete", () -> {
+        bar.addView(editButton(Icon.CHEVRON_UP, index > 0, () -> move(m, true)));
+        bar.addView(editButton(Icon.CHEVRON_DOWN, index >= 0 && index < app.chat.size() - 1, () -> move(m, false)));
+        bar.addView(editButton(Icon.COPY, true, () -> copy(draft)));
+        bar.addView(editButton(Icon.TRASH_CAN, true, () -> Popups.confirm(shell, "Delete this message?", "Delete",
+                () -> {
                     editingId = 0;
                     app.deleteMessage(m.id());
                 })));
-        buttons.addView(editButton(Icon.CHEVRON_UP, St.BLUR_TINT, index > 0, () -> move(m, true)));
-        buttons.addView(editButton(Icon.CHEVRON_DOWN, St.BLUR_TINT, index >= 0 && index < app.chat.size() - 1,
-                () -> move(m, false)));
-        buttons.addView(editButton(Icon.XMARK, St.BLUR_TINT, true, this::cancel));
-        return buttons;
+        bar.addView(new View(c), new LinearLayout.LayoutParams(0, 0, 1));
+        bar.addView(editButton(Icon.XMARK, true, this::cancel));
+        TextView save = Ui.menuButton(c, Icon.CHECK, "Save", this::save);
+        save.setBackground(Ui.box(c, St.OK_GREEN70, 5));
+        save.setMinHeight(Ui.dp(c, 34));
+        bar.addView(save);
+        return bar;
     }
 
-    private TextView editButton(char glyph, int fill, boolean enabled, Runnable action) {
+    private TextView editButton(char glyph, boolean enabled, Runnable action) {
         Context c = getContext();
         TextView t = Ui.icon(c, glyph, St.FONT, St.BODY);
-        t.setBackground(Ui.box(c, fill, 5));
-        int size = Ui.dp(c, 32);
-        t.setMinWidth(size);
-        t.setMinHeight(size);
+        t.setBackground(Ui.box(c, St.BLUR_TINT, 5));
+        int size = Ui.dp(c, 34);
         t.setAlpha(enabled ? 0.7f : 0.25f);
-        t.setLayoutParams(Ui.margins(c, new LinearLayout.LayoutParams(size, size), 5, 0, 0, 0));
+        t.setLayoutParams(Ui.margins(c, new LinearLayout.LayoutParams(size, size), 0, 0, 5, 0));
         return enabled ? Ui.clickable(t, action) : t;
     }
 
@@ -426,6 +464,7 @@ final class ChatView extends ScrollView {
         extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
         clip.getDescription().setExtras(extras);
         getContext().getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
+        shell.info("Copied.");
     }
 
     // --- Welcome panel: recent chats ---
@@ -456,9 +495,10 @@ final class ChatView extends ScrollView {
 
         LinearLayout title = Ui.row(c);
         title.addView(new Logo(c, 30), Ui.margins(c, Ui.wrap(), 0, 0, 10, 0));
-        TextView name = Ui.bold(Ui.body(c, "LeanTavern " + version()));
+        TextView name = Ui.bold(Ui.body(c, "LeanTavern"));
         name.setTextSize(St.FONT * 1.3f);
-        title.addView(name, Ui.weight(1));
+        title.addView(name, Ui.margins(c, Ui.wrap(), 0, 0, 6, 0));
+        title.addView(Ui.text(c, version(), St.FONT * 0.8f, St.EM), Ui.weight(1));
         if (hidden) {
             title.addView(headerButton(Icon.CIRCLE_CHEVRON_DOWN, () -> setRecentHidden(false)));
         } else {
@@ -479,42 +519,63 @@ final class ChatView extends ScrollView {
             loadRecent();
         }
         page.addView(panel, Ui.margins(c, Ui.fill(), 10, 10, 10, 5));
-        page.addView(welcomePrompt(), Ui.fill());
+        boolean hasApi = !app.settings.string("api.url", "").isBlank();
+        if (!hasApi || app.characters.isEmpty()) page.addView(gettingStarted(hasApi), Ui.fill());
         return page;
     }
 
-    /** SillyTavern's welcome prompt, from the app itself: what to do first, and where data goes. */
-    private View welcomePrompt() {
+    /** SillyTavern's welcome prompt as a checklist, until there's an API and a character. */
+    private View gettingStarted(boolean hasApi) {
         Context c = getContext();
         LinearLayout block = Ui.column(c);
         block.setPadding(Ui.dp(c, 10), Ui.dp(c, 10), Ui.dp(c, 10), Ui.dp(c, 10));
         TextView how = Ui.bold(Ui.body(c, "Getting started"));
         how.setTextSize(St.FONT * 1.1f);
-        block.addView(how, Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
-        block.addView(Ui.body(c, "1. Connect to an API.\n2. Pick a character."), Ui.fill());
-        LinearLayout buttons = Ui.row(c);
-        buttons.addView(fitted(Icon.PLUG, "API Connections", Shell.Drawer.API), Ui.margins(c, Ui.weight(1), 0, 0, 3, 0));
-        buttons.addView(fitted(Icon.ADDRESS_CARD, "Character Management", Shell.Drawer.CHARACTERS),
-                Ui.margins(c, Ui.weight(1), 3, 0, 0, 0));
-        block.addView(buttons, Ui.margins(c, Ui.fill(), 0, 8, 0, 0));
+        block.addView(how, Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
+        block.addView(step(1, "Connect to an API", "Any OpenAI-compatible server", hasApi, Shell.Drawer.API),
+                Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
+        block.addView(step(2, "Pick a character", "Create one, or import a card", !app.characters.isEmpty(),
+                Shell.Drawer.CHARACTERS), Ui.fill());
         LinearLayout privacy = Ui.row(c);
         privacy.setGravity(Gravity.TOP);
-        privacy.setBackground(Ui.box(c, St.BLACK30, 5));
-        privacy.setPadding(Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 8), Ui.dp(c, 6));
+        privacy.setPadding(Ui.dp(c, 4), 0, Ui.dp(c, 4), 0);
         TextView shield = Ui.icon(c, Icon.SHIELD_HALVED, St.FONT, St.QUOTE);
-        privacy.addView(shield, Ui.margins(c, Ui.wrap(), 0, 2, 8, 0));
+        privacy.addView(shield, Ui.margins(c, Ui.wrap(), 0, 2, 10, 0));
         privacy.addView(Ui.text(c, "Chats, characters and keys stay on this device, encrypted. Nothing is sent "
-                + "anywhere but the API you connect to.", St.FONT * 0.9f, St.EM), Ui.weight(1));
-        block.addView(privacy, Ui.margins(c, Ui.fill(), 0, 10, 0, 0));
+                + "anywhere but the API you connect to.", St.FONT * 0.85f, St.EM), Ui.weight(1));
+        block.addView(privacy, Ui.margins(c, Ui.fill(), 0, 14, 0, 0));
         return block;
     }
 
-    /** A drawer button whose label shrinks to stay on one line. */
-    private TextView fitted(char glyph, String label, Shell.Drawer drawer) {
-        TextView t = Ui.menuButton(getContext(), glyph, label, () -> shell.show(drawer));
-        t.setMaxLines(1);
-        t.setAutoSizeTextTypeUniformWithConfiguration(9, (int) St.FONT, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
-        return t;
+    /** A tappable checklist row that opens the drawer where the step is done. */
+    private View step(int n, String label, String hint, boolean done, Shell.Drawer drawer) {
+        Context c = getContext();
+        LinearLayout row = Ui.row(c);
+        row.setBackground(Ui.box(c, St.BLACK30, 10));
+        row.setPadding(Ui.dp(c, 10), Ui.dp(c, 8), Ui.dp(c, 10), Ui.dp(c, 8));
+        int size = Ui.dp(c, 24);
+        TextView mark;
+        if (done) {
+            mark = Ui.icon(c, Icon.CIRCLE_CHECK, 20, St.OK_GREEN70 | 0xFF000000);
+        } else {
+            mark = Ui.bold(Ui.text(c, String.valueOf(n), St.FONT * 0.85f, St.BODY));
+            mark.setGravity(Gravity.CENTER);
+            GradientDrawable ring = new GradientDrawable();
+            ring.setShape(GradientDrawable.OVAL);
+            ring.setStroke(Ui.dp(c, 1.5f), St.EM);
+            mark.setBackground(ring);
+        }
+        row.addView(mark, Ui.margins(c, new LinearLayout.LayoutParams(size, size), 0, 0, 10, 0));
+        LinearLayout texts = Ui.column(c);
+        TextView title = Ui.body(c, label);
+        if (done) title.setAlpha(0.6f);
+        texts.addView(title);
+        texts.addView(Ui.text(c, hint, St.FONT * 0.8f, St.EM), Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
+        row.addView(texts, Ui.weight(1));
+        TextView go = Ui.icon(c, drawer.icon, 18, St.BODY);
+        go.setAlpha(0.5f);
+        row.addView(Ui.roomy(go));
+        return Ui.clickable(row, () -> shell.show(drawer));
     }
 
     private String version() {
@@ -555,7 +616,7 @@ final class ChatView extends ScrollView {
             none.setGravity(Gravity.CENTER);
             none.setPadding(Ui.dp(c, 10), Ui.dp(c, 10), Ui.dp(c, 10), Ui.dp(c, 10));
             none.addView(Ui.icon(c, Icon.COMMENT_DOTS, St.FONT, St.BODY), Ui.margins(c, Ui.wrap(), 0, 0, 5, 0));
-            none.addView(Ui.body(c, "No recent chats"));
+            none.addView(Ui.body(c, "No recent chats yet"));
             list.addView(none, Ui.fill());
             return;
         }
@@ -567,7 +628,7 @@ final class ChatView extends ScrollView {
                 extra.add(row);
                 row.setVisibility(expanded ? VISIBLE : GONE);
             }
-            list.addView(row, Ui.margins(c, Ui.fill(), 0, 1, 0, 1));
+            list.addView(row, Ui.margins(c, Ui.fill(), 0, 3, 0, 3));
         }
         if (extra.isEmpty()) return;
         TextView more = Ui.menuButton(c, Icon.CHEVRON_DOWN, null, null);
@@ -582,68 +643,58 @@ final class ChatView extends ScrollView {
         list.addView(more, lp);
     }
 
-    /** {@code .recentChat}: avatar, "Character – chat", actions, last message and counts. */
+    /** {@code .recentChat}: avatar, "Character – chat" with its menu, the last message, then counts. */
     private View recentChat(Model.Chat chat, boolean pinned) {
         Context c = getContext();
         Model.Summary who = summary(chat.characterId());
-        FrameLayout frame = new FrameLayout(c);
-        frame.setBackground(Ui.box(c, 0, 10));
         LinearLayout row = Ui.row(c);
-        row.setPadding(Ui.dp(c, 10), Ui.dp(c, 5), Ui.dp(c, 10), Ui.dp(c, 5));
-        row.addView(new Avatar(c, who.avatar(), 50), Ui.margins(c, Ui.wrap(), 0, 0, 10, 0));
+        row.setGravity(Gravity.TOP);
+        row.setBackground(Ui.box(c, St.BLACK30, 10));
+        row.setPadding(Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 2), Ui.dp(c, 8));
+        row.addView(new Avatar(c, who.avatar(), 50), Ui.margins(c, Ui.wrap(), 0, 2, 10, 0));
 
         LinearLayout info = Ui.column(c);
         LinearLayout head = Ui.row(c);
-        CharSequence title = android.text.TextUtils.concat(Markup.bold(who.name()), " – ", chat.title());
+        CharSequence title = TextUtils.concat(Markup.bold(who.name()), " – ", chat.title());
         head.addView(Ui.oneLine(Ui.body(c, title)), Ui.weight(1));
-        head.addView(chatAction(Icon.THUMBTACK, pinned, () -> {
-            List<Long> ids = pinned();
-            if (!ids.remove(chat.id())) ids.add(chat.id());
-            org.json.JSONArray a = new org.json.JSONArray();
-            for (long id : ids) a.put(id);
-            app.settings.put(RECENT + "pinned", a);
-            refresh();
-        }), Ui.margins(c, Ui.wrap(), 5, 0, 0, 0));
-        head.addView(chatAction(Icon.EDIT, false, () -> Popups.text(shell, "Rename this chat:",
-                chat.title(), 1, name -> {
-                    if (!name.isBlank()) app.renameChat(chat.id(), name.trim(), this::refresh);
-                })), Ui.margins(c, Ui.wrap(), 5, 0, 0, 0));
-        head.addView(chatAction(Icon.TRASH_CAN, false, () -> Popups.confirm(shell,
-                "Delete the chat " + chat.title() + " of " + who.name() + "?", "Delete",
-                () -> app.deleteChat(chat.id(), this::refresh))), Ui.margins(c, Ui.wrap(), 5, 0, 0, 0));
+        TextView more = Ui.roomy(Ui.icon(c, Icon.ELLIPSIS, 16, St.BODY));
+        more.setAlpha(0.5f);
+        more.setPadding(Ui.dp(c, 10), Ui.dp(c, 2), Ui.dp(c, 10), Ui.dp(c, 2));
+        Ui.clickable(more, () -> Popups.menu(shell, more, List.of(
+                new Popups.Item(Icon.THUMBTACK, pinned ? "Unpin" : "Pin to top", () -> togglePin(chat.id())),
+                new Popups.Item(Icon.EDIT, "Rename", () -> Popups.text(shell, "Rename this chat:", chat.title(), 1,
+                        name -> {
+                            if (!name.isBlank()) app.renameChat(chat.id(), name.trim(), this::refresh);
+                        })),
+                new Popups.Item(Icon.TRASH_CAN, "Delete", () -> Popups.confirm(shell,
+                        "Delete the chat " + chat.title() + " of " + who.name() + "?", "Delete",
+                        () -> app.deleteChat(chat.id(), this::refresh))))));
+        head.addView(more);
         info.addView(head, Ui.fill());
 
-        LinearLayout body = Ui.row(c);
-        body.setGravity(Gravity.TOP);
         TextView last = Ui.text(c, Markup.format(chat.last()), St.FONT * 0.85f, St.BODY);
         last.setMaxLines(2);
-        last.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        body.addView(last, Ui.weight(1));
-        CharSequence stats = android.text.TextUtils.concat(Markup.icon(Icon.COMMENT), " ", String.valueOf(chat.messages()),
-                "  |  ", size(chat.size()));
-        body.addView(Ui.text(c, stats, St.FONT * 0.8f, St.BODY), Ui.margins(c, Ui.wrap(), 5, 0, 0, 0));
-        info.addView(body, Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
-        row.addView(info, Ui.weight(1));
-        frame.addView(row, new FrameLayout.LayoutParams(-1, -2));
+        last.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(last, Ui.margins(c, Ui.fill(), 0, 2, 8, 0));
+
+        CharSequence stats = TextUtils.concat(Markup.icon(Icon.COMMENT), " ", String.valueOf(chat.messages()),
+                "   ", size(chat.size()));
+        TextView meta = Ui.text(c, stats, St.FONT * 0.75f, St.EM);
         if (pinned) {
-            TextView pin = Ui.icon(c, Icon.THUMBTACK, 10, St.QUOTE);
-            pin.setAlpha(0.8f);
-            FrameLayout.LayoutParams lp = Ui.frame(-2, -2, Gravity.START | Gravity.TOP);
-            lp.leftMargin = Ui.dp(c, 3);
-            lp.topMargin = Ui.dp(c, 3);
-            frame.addView(pin, lp);
+            meta.setText(TextUtils.concat(Markup.icon(Icon.THUMBTACK), " Pinned   ", stats));
         }
-        Ui.clickable(frame, () -> app.openChat(chat.characterId(), chat.id()));
-        return frame;
+        info.addView(meta, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
+        row.addView(info, Ui.weight(1));
+        return Ui.clickable(row, () -> app.openChat(chat.characterId(), chat.id()));
     }
 
-    private TextView chatAction(char glyph, boolean active, Runnable action) {
-        TextView t = Ui.menuButton(getContext(), glyph, null, action);
-        t.setTextSize(St.FONT * 0.8f);
-        t.setMinWidth(Ui.dp(getContext(), 26));
-        t.setMinHeight(Ui.dp(getContext(), 24));
-        if (active) t.setBackground(Ui.box(getContext(), St.WHITE30, 5));
-        return t;
+    private void togglePin(long chat) {
+        List<Long> ids = pinned();
+        if (!ids.remove(chat)) ids.add(chat);
+        org.json.JSONArray a = new org.json.JSONArray();
+        for (long id : ids) a.put(id);
+        app.settings.put(RECENT + "pinned", a);
+        refresh();
     }
 
     private Model.Summary summary(long characterId) {

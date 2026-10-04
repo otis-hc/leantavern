@@ -6,6 +6,7 @@
 
 use crate::error::{Error, Result};
 use crate::log::{self, Log};
+use crate::proxy::Proxy;
 use rustls::crypto::CryptoProvider;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -42,21 +43,6 @@ pub(crate) struct Extra {
     /// Body keys never sent.
     pub(crate) exclude: Vec<String>,
     pub(crate) headers: Vec<(String, String)>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProxyKind {
-    Http,
-    /// SOCKS5 with DNS resolved by the proxy (`socks5h`), so lookups don't leak around it.
-    Socks5,
-}
-
-pub(crate) struct Proxy {
-    pub(crate) kind: ProxyKind,
-    /// `host:port`.
-    pub(crate) address: String,
-    pub(crate) user: String,
-    pub(crate) password: Zeroizing<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,7 +363,7 @@ fn describe(request: &reqwest::Request, proxy: Option<&Proxy>) -> String {
     shown_url.set_fragment(None);
     let mut text = format!("{} {shown_url}", request.method());
     if let Some(p) = proxy {
-        let _ = write!(text, "\nvia {:?} proxy {}", p.kind, p.address.trim());
+        let _ = write!(text, "\nvia proxy {}", p.address.as_str());
     }
     for (name, value) in request.headers() {
         let shown = if value.is_sensitive() {
@@ -469,28 +455,10 @@ fn client(proxy: Option<&Proxy>) -> Result<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         .referer(false);
     let builder = match proxy {
-        Some(p) => builder.proxy(reqwest::Proxy::all(proxy_url(p)?.as_str())?),
+        Some(p) => builder.proxy(reqwest::Proxy::all(p.url()?.as_str())?),
         None => builder.no_proxy(),
     };
     Ok(builder.build()?)
-}
-
-fn proxy_url(p: &Proxy) -> Result<Zeroizing<String>> {
-    let scheme = match p.kind {
-        ProxyKind::Http => "http",
-        ProxyKind::Socks5 => "socks5h",
-    };
-    let mut url = Url::parse(&format!("{scheme}://{}", p.address.trim()))
-        .map_err(|e| Error::Invalid(format!("bad proxy address: {e}")))?;
-    if url.port().is_none() || url.path() != "/" {
-        return Err(Error::Invalid("proxy address must be host:port".into()));
-    }
-    if !p.user.is_empty() {
-        let bad = |()| Error::Invalid("bad proxy credentials".into());
-        url.set_username(&p.user).map_err(bad)?;
-        url.set_password(Some(&p.password)).map_err(bad)?;
-    }
-    Ok(Zeroizing::new(url.into()))
 }
 
 /// `base` + `/path`, keeping the base's own path (`/v1`).
@@ -513,16 +481,11 @@ pub(crate) fn endpoint(raw: &str, proxied: bool) -> Result<Url> {
     let overlay = tld == "onion" || tld == "i2p";
     if overlay && !proxied {
         return Err(Error::Invalid(format!(
-            ".{tld} addresses are only reachable through a proxy (Tor: SOCKS5 127.0.0.1:9050, \
-             I2P: HTTP 127.0.0.1:4444)"
+            ".{tld} addresses are only reachable through a proxy (Tor: socks5://127.0.0.1:9050, \
+             I2P: http://127.0.0.1:4444)"
         )));
     }
-    let local = match url.host() {
-        Some(Host::Ipv4(ip)) => is_local(IpAddr::V4(ip)),
-        Some(Host::Ipv6(ip)) => is_local(IpAddr::V6(ip)),
-        Some(Host::Domain(d)) => d == "localhost" || tld == "local" || tld == "lan",
-        None => false,
-    };
+    let local = is_local_host(&url);
     if !url.username().is_empty() || url.password().is_some() {
         return Err(Error::Invalid(
             "put the API key in its own field, not in the URL".into(),
@@ -535,6 +498,20 @@ pub(crate) fn endpoint(raw: &str, proxied: bool) -> Result<Url> {
             "plain http is only allowed to this device, the local network, .onion and .i2p".into(),
         )),
         other => Err(Error::Invalid(format!("unsupported scheme {other}"))),
+    }
+}
+
+/// This device or the local network: a loopback, private or link-local address, or a
+/// `localhost`, `.local` or `.lan` name.
+pub(crate) fn is_local_host(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => is_local(IpAddr::V4(ip)),
+        Some(Host::Ipv6(ip)) => is_local(IpAddr::V6(ip)),
+        Some(Host::Domain(d)) => {
+            let tld = d.rsplit_once('.').map_or(d, |(_, tld)| tld);
+            d == "localhost" || tld == "local" || tld == "lan"
+        }
+        None => false,
     }
 }
 
