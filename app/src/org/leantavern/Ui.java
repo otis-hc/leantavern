@@ -216,6 +216,9 @@ final class Ui {
         } else {
             e.setInputType(InputType.TYPE_CLASS_TEXT);
             e.setMaxLines(1);
+            // As tall as a Select, so inputs and selects side by side line up.
+            e.setMinHeight(dp(c, 28));
+            e.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         }
         return e;
     }

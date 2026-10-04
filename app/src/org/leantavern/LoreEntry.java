@@ -201,30 +201,29 @@ final class LoreEntry {
         body.addView(labeled("Optional Filter", keys("secondary_keys", "Keywords or Regexes (ignored if empty)")),
                 Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
 
-        Flow overrides = new Flow(c);
+        List<View> overrides = new ArrayList<>();
         if (entry.string("position", "").equals("outlet")) {
             EditText outlet = Ui.textPole(c, "Outlet Name", 1);
             outlet.setText(entry.string("outlet_name", ""));
             outlet.addTextChangedListener(Ui.onText(t -> entry.put("outlet_name", t.trim())));
-            overrides.addView(sized(labeled("Outlet Name", outlet), 140));
+            overrides.add(labeled("Outlet Name", outlet));
         }
         Object scan = entry.get("scan_depth");
-        overrides.addView(sized(labeled("Scan Depth", number(scan instanceof Number n ? String.valueOf(n.longValue()) : "",
-                "Use global setting", v -> entry.put("scan_depth", v == null ? JSONObject.NULL : Math.max(0, Math.min(1000, v))))),
-                140));
-        overrides.addView(sized(labeled("Case-Sensitive", override("case_sensitive")), 110));
-        overrides.addView(sized(labeled("Whole Words", override("match_whole_words")), 110));
-        overrides.addView(sized(labeled("Group Scoring", nestedOverride("group", "scoring")), 110));
+        overrides.add(labeled("Scan Depth", number(scan instanceof Number n ? String.valueOf(n.longValue()) : "",
+                "Use global setting", v -> entry.put("scan_depth", v == null ? JSONObject.NULL : Math.max(0, Math.min(1000, v))))));
+        overrides.add(labeled("Case-Sensitive", override("case_sensitive")));
+        overrides.add(labeled("Whole Words", override("match_whole_words")));
+        overrides.add(labeled("Group Scoring", nestedOverride("group", "scoring")));
         long level = (long) nested("recursion").optDouble("delay_until", 0);
         if (level > 0) {
-            overrides.addView(sized(labeled("Recursion Level", number(String.valueOf(level), "1",
-                    v -> putNested("recursion", "delay_until", v == null ? 1 : Math.max(1, v)))), 110));
+            overrides.add(labeled("Recursion Level", number(String.valueOf(level), "1",
+                    v -> putNested("recursion", "delay_until", v == null ? 1 : Math.max(1, v)))));
         }
-        body.addView(overrides, Ui.margins(c, Ui.fill(), 0, 6, 0, 0));
+        body.addView(pairs(overrides), Ui.margins(c, Ui.fill(), 0, 6, 0, 0));
 
         LinearLayout contentHead = Ui.row(c);
         contentHead.addView(Ui.small(c, "Content"), Ui.weight(1));
-        tokens = Ui.small(c, "(Tokens: counting...)  " + id());
+        tokens = Ui.small(c, "(Tokens: counting...)  UID: " + id());
         contentHead.addView(tokens);
         body.addView(contentHead, Ui.margins(c, Ui.fill(), 0, 6, 0, 0));
         LinearLayout flags = Ui.row(c);
@@ -243,7 +242,7 @@ final class LoreEntry {
         EditText content = Ui.textPole(c, "What this keyword should mean to the AI, sent verbatim", 8);
         content.setText(entry.string("content", ""));
         Runnable count = () -> shell.app.countTokens(List.of(entry.string("content", "")),
-                n -> tokens.setText("(Tokens: " + n.get(0) + ")  " + id()));
+                n -> tokens.setText("(Tokens: " + n.get(0) + ")  UID: " + id()));
         content.addTextChangedListener(Ui.onText(t -> {
             entry.put("content", t);
             tokens.removeCallbacks(count);
@@ -348,7 +347,6 @@ final class LoreEntry {
     private View keys(String key, String hint) {
         boolean plain = shell.app.settings.flag("world_info.plaintext_keys", false);
         LinearLayout row = Ui.row(c);
-        row.setGravity(Gravity.TOP);
         List<String> current = Model.strings(entry.array(key));
         if (plain) {
             EditText e = Ui.textPole(c, "Comma separated list", 1);
@@ -366,7 +364,7 @@ final class LoreEntry {
         }
         TextView mode = Ui.roomy(Ui.icon(c, plain ? Icon.SPARKLES : Icon.KEYBOARD, St.FONT * 0.9f, St.BODY));
         mode.setAlpha(0.7f);
-        mode.setPadding(Ui.dp(c, 4), Ui.dp(c, 8), 0, Ui.dp(c, 4));
+        mode.setPadding(Ui.dp(c, 4), Ui.dp(c, 4), 0, Ui.dp(c, 4));
         Ui.clickable(mode, () -> {
             shell.app.settings.put("world_info.plaintext_keys", !plain);
             rebuildBody();
@@ -387,10 +385,18 @@ final class LoreEntry {
         return col;
     }
 
-    private View sized(View v, int widthDp) {
-        v.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(c, widthDp), -2));
-        v.setMinimumWidth(Ui.dp(c, widthDp));
-        return v;
+    /** Two equal columns, so every row spans the card's full width. */
+    private View pairs(List<View> views) {
+        LinearLayout grid = Ui.column(c);
+        for (int i = 0; i < views.size(); i += 2) {
+            LinearLayout r = Ui.row(c);
+            r.setGravity(Gravity.BOTTOM);
+            r.addView(views.get(i), Ui.weight(1));
+            View second = i + 1 < views.size() ? views.get(i + 1) : new View(c);
+            r.addView(second, Ui.margins(c, Ui.weight(1), 4, 0, 0, 0));
+            grid.addView(r, Ui.margins(c, Ui.fill(), 0, i == 0 ? 0 : 4, 0, 0));
+        }
+        return grid;
     }
 
     /** A whole number; empty means {@code null} (the default). */

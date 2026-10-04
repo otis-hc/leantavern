@@ -161,8 +161,23 @@ final class Form {
 
     /** A whole number, typed on the number pad. */
     EditText number(String key, String def) {
-        EditText e = input(key, def);
+        EditText e = bind(add(Ui.textPole(c, def, 1), Ui.poleMargins(c)), key, def);
         e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED);
+        // Left empty (or just "-"), the field goes back to its default instead of sitting blank.
+        Runnable restore = () -> {
+            try {
+                Long.parseLong(e.getText().toString().trim());
+            } catch (NumberFormatException invalid) {
+                e.setText(def);
+            }
+        };
+        e.setOnFocusChangeListener((v, focused) -> {
+            if (!focused) restore.run();
+        });
+        e.setOnEditorActionListener((v, action, event) -> {
+            restore.run();
+            return false;
+        });
         return e;
     }
 
@@ -253,7 +268,9 @@ final class Form {
         Form inner = new Form(c, settings);
         body.accept(inner);
         LinearLayout header = Ui.row(c);
-        header.setPadding(Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 8), Ui.dp(c, 5));
+        // Only a standout bar needs side padding; a plain title lines up with the labels under it.
+        int side = standout ? Ui.dp(c, 5) : 0;
+        header.setPadding(side, Ui.dp(c, 5), side, Ui.dp(c, 5));
         if (standout) header.setBackground(Ui.standout(c));
         header.addView(Ui.bold(Ui.body(c, title)), Ui.weight(1));
         TextView chevron = Ui.icon(c, open ? Icon.CIRCLE_CHEVRON_UP : Icon.CIRCLE_CHEVRON_DOWN, 22, St.BODY);

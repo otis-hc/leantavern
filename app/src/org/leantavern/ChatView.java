@@ -85,10 +85,10 @@ final class ChatView extends ScrollView {
 
         LinearLayout block = Ui.column(c);
         LinearLayout header = Ui.row(c);
-        header.setGravity(Gravity.BOTTOM);
+        boolean editing = m.id() != 0 && m.id() == editingId;
+        header.setGravity(editing ? Gravity.CENTER_VERTICAL : Gravity.BOTTOM);
         TextView name = Ui.oneLine(Ui.bold(Ui.body(c, m.name())));
         header.addView(name, Ui.weight(1));
-        boolean editing = m.id() != 0 && m.id() == editingId;
         if (editing) {
             header.addView(editButtons(m));
         } else if (!live && m.id() != 0) {
@@ -416,7 +416,7 @@ final class ChatView extends ScrollView {
 
         LinearLayout body = Ui.row(c);
         body.setGravity(Gravity.TOP);
-        TextView last = Ui.text(c, chat.last(), St.FONT * 0.85f, St.BODY);
+        TextView last = Ui.text(c, Markup.format(chat.last()), St.FONT * 0.85f, St.BODY);
         last.setMaxLines(2);
         last.setEllipsize(android.text.TextUtils.TruncateAt.END);
         body.addView(last, Ui.weight(1));
