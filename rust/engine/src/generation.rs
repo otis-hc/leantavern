@@ -10,6 +10,7 @@ use crate::{Engine, lock, prompt, world};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -17,6 +18,8 @@ use zeroize::Zeroizing;
 const HISTORY: usize = 1000;
 /// While streaming, the reply is saved at most this often.
 const SAVE_EVERY: Duration = Duration::from_millis(250);
+/// Tells jobs apart: a stopped task still running to its next await point must not touch the next.
+static SERIAL: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +40,7 @@ pub(crate) struct Generate {
 
 /// The generation in flight, until the app has seen it finish.
 pub(crate) struct Job {
+    serial: u64,
     chat_id: i64,
     mode: Mode,
     /// The reply being swiped or continued, as it was before; `None` for a new one.
@@ -70,7 +74,10 @@ struct Request {
 
 impl Engine {
     pub(crate) fn start(&self, a: Generate) -> Result<()> {
-        if lock(&self.job).as_ref().is_some_and(|j| !j.finished) {
+        // Held from the check to the new job (job before store, as everywhere): a refused start
+        // writes nothing, and a failed prepare takes back its writes (timed lore effects).
+        let mut slot = lock(&self.job);
+        if slot.as_ref().is_some_and(|j| !j.finished) {
             return Err(Error::Invalid("already generating".into()));
         }
         let Request {
@@ -78,12 +85,11 @@ impl Engine {
             messages,
             sampling,
             backend,
-        } = prepare(&self.store(), a)?;
-
-        let mut slot = lock(&self.job);
-        if slot.as_ref().is_some_and(|j| !j.finished) {
-            return Err(Error::Invalid("already generating".into()));
-        }
+        } = {
+            let store = self.store();
+            store.atomic(|| prepare(&store, a))?
+        };
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
         let jobs = Arc::clone(&self.job);
         let store = Arc::clone(&self.store);
         let log = Arc::clone(&self.log);
@@ -92,7 +98,7 @@ impl Engine {
             let mut saved_at: Option<Instant> = None;
             let result = api::chat(&backend, &messages, &sampling, &log, |delta| {
                 let mut slot = lock(&jobs);
-                let Some(job) = slot.as_mut().filter(|j| !j.finished) else {
+                let Some(job) = slot.as_mut().filter(|j| j.serial == serial && !j.finished) else {
                     return;
                 };
                 match delta {
@@ -136,11 +142,12 @@ impl Engine {
             if let Err(e) = &result {
                 log.write("error", || format!("generation: {e}"));
             }
-            if let Some(job) = lock(&jobs).as_mut() {
+            if let Some(job) = lock(&jobs).as_mut().filter(|j| j.serial == serial) {
                 finish(job, &lock(&store), result.err());
             }
         });
         *slot = Some(Job {
+            serial,
             task: Some(task.abort_handle()),
             ..job
         });
@@ -235,6 +242,7 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
     let sampling = sampling(&s, reply_tokens);
     Ok(Request {
         job: Job {
+            serial: 0,
             chat_id: a.chat_id,
             mode: a.mode,
             id: base.as_ref().map_or(0, |m| m.id),

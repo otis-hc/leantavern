@@ -79,7 +79,8 @@ extern "system" fn Java_org_leantavern_Core_nativeCall<'local>(
         if handle == 0 {
             return Err(Failure("engine is not open".into()));
         }
-        // SAFETY: `handle` comes from nativeOpen and the engine lives for the rest of the process.
+        // SAFETY: `handle` comes from nativeOpen, and Java makes every call, nativeClose included,
+        // from one worker thread, so the engine outlives this call.
         let engine = unsafe { &*(handle as *const Engine) };
         let result = engine.call(&method.try_to_string(env)?, &args.try_to_string(env)?)?;
         Ok(env.new_string(result.to_string())?)
@@ -99,6 +100,7 @@ extern "system" fn Java_org_leantavern_Core_nativeImport<'local>(
         if handle == 0 {
             return Err(Failure("engine is not open".into()));
         }
+        // SAFETY: as in nativeCall.
         let engine = unsafe { &*(handle as *const Engine) };
         let bytes = Zeroizing::new(env.convert_byte_array(&data)?);
         let result = engine.import(
@@ -122,6 +124,7 @@ extern "system" fn Java_org_leantavern_Core_nativeExport<'local>(
         if handle == 0 {
             return Err(Failure("engine is not open".into()));
         }
+        // SAFETY: as in nativeCall.
         let engine = unsafe { &*(handle as *const Engine) };
         let bytes = engine.export(&method.try_to_string(env)?, &args.try_to_string(env)?)?;
         Ok(env.byte_array_from_slice(&bytes)?)

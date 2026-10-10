@@ -32,14 +32,17 @@ pub(crate) fn import_character(store: &Store, _args: &Value, bytes: &[u8]) -> Re
             .map_err(|error| Error::Invalid(format!("invalid depth prompt: {error}")))?;
     }
     let embedded = import_character_book(source.get("character_book"))?;
-    if !embedded.is_empty() {
-        character.world =
-            store.import_lorebook(&format!("{} Lorebook", character.name), &embedded)?;
-    }
-    let id = store.save_character(&character)?;
-    if let Some(image) = avatar {
-        store.set_character_avatar(id, image)?;
-    }
+    let id = store.atomic(|| {
+        if !embedded.is_empty() {
+            character.world =
+                store.import_lorebook(&format!("{} Lorebook", character.name), &embedded)?;
+        }
+        let id = store.save_character(&character)?;
+        if let Some(image) = &avatar {
+            store.set_character_avatar(id, image)?;
+        }
+        Ok(id)
+    })?;
     Ok(json!(id))
 }
 
@@ -94,10 +97,13 @@ pub(crate) fn import_persona(store: &Store, _args: &Value, bytes: &[u8]) -> Resu
         return Err(Error::Invalid("persona has no name".into()));
     }
     validate_name(&persona.name)?;
-    let id = store.save_persona(&persona)?;
-    if let Some(image) = avatar {
-        store.set_persona_avatar(id, image)?;
-    }
+    let id = store.atomic(|| {
+        let id = store.save_persona(&persona)?;
+        if let Some(image) = &avatar {
+            store.set_persona_avatar(id, image)?;
+        }
+        Ok(id)
+    })?;
     Ok(json!(id))
 }
 
@@ -118,7 +124,8 @@ pub(crate) fn export_persona(store: &Store, args: &Value) -> Result<Vec<u8>> {
     )
 }
 
-fn document(bytes: &[u8]) -> Result<(Value, Option<&[u8]>)> {
+/// The document, and for a PNG the image alone: its text and other metadata chunks aren't kept.
+fn document(bytes: &[u8]) -> Result<(Value, Option<Vec<u8>>)> {
     if bytes.len() > MAX_DOCUMENT {
         return Err(Error::Invalid("document is larger than 16 MiB".into()));
     }
@@ -131,7 +138,7 @@ fn document(bytes: &[u8]) -> Result<(Value, Option<&[u8]>)> {
             .map_err(|_| Error::Invalid("PNG character metadata is not valid base64".into()))?;
         let value = serde_json::from_slice(&decoded)
             .map_err(|error| Error::Invalid(format!("invalid PNG metadata: {error}")))?;
-        Ok((value, Some(bytes)))
+        Ok((value, Some(png_clean(bytes, None)?)))
     } else {
         let value = serde_json::from_slice(bytes)
             .map_err(|error| Error::Invalid(format!("invalid JSON document: {error}")))?;
@@ -164,7 +171,7 @@ fn encode_document(
     let png = image
         .filter(|data| data.starts_with(PNG_SIGNATURE))
         .unwrap_or(BLANK_PNG);
-    png_with_text(png, keyword, &BASE64.encode(json))
+    png_clean(png, Some((keyword, &BASE64.encode(json))))
 }
 
 fn png_text<'a>(png: &'a [u8], keywords: &[&str]) -> Result<Option<&'a [u8]>> {
@@ -189,12 +196,16 @@ fn png_text<'a>(png: &'a [u8], keywords: &[&str]) -> Result<Option<&'a [u8]>> {
     Err(Error::Invalid("PNG has no complete IEND chunk".into()))
 }
 
-fn png_with_text(png: &[u8], keyword: &str, text: &str) -> Result<Vec<u8>> {
-    let mut output = Vec::with_capacity(png.len().saturating_add(text.len()).saturating_add(32));
+/// The PNG's critical chunks and transparency only, with a `keyword` text chunk when given.
+fn png_clean(png: &[u8], text: Option<(&str, &str)>) -> Result<Vec<u8>> {
+    let extra = text.map_or(0, |(k, t)| k.len().saturating_add(t.len()));
+    let mut output = Vec::with_capacity(png.len().saturating_add(extra).saturating_add(32));
     output.extend_from_slice(PNG_SIGNATURE);
     let mut at = PNG_SIGNATURE.len();
     while let Some(chunk) = png_chunk(png, at)? {
-        if chunk.kind == b"IEND" {
+        if chunk.kind == b"IEND"
+            && let Some((keyword, text)) = text
+        {
             let mut payload =
                 Vec::with_capacity(keyword.len().saturating_add(text.len()).saturating_add(1));
             payload.extend_from_slice(keyword.as_bytes());
@@ -202,10 +213,8 @@ fn png_with_text(png: &[u8], keyword: &str, text: &str) -> Result<Vec<u8>> {
             payload.extend_from_slice(text.as_bytes());
             write_chunk(&mut output, *b"tEXt", &payload)?;
         }
-        let existing = chunk.kind == b"tEXt"
-            && (chunk.data.starts_with(b"chara\0") || chunk.data.starts_with(b"ccv3\0"));
         let critical = chunk.kind.first().is_some_and(|byte| byte & 0x20 == 0);
-        if !existing && (critical || chunk.kind == b"tRNS") {
+        if critical || chunk.kind == b"tRNS" {
             output.extend_from_slice(
                 png.get(at..chunk.end)
                     .ok_or_else(|| Error::Invalid("bad PNG chunk".into()))?,
@@ -1027,7 +1036,8 @@ mod tests {
         let png = export_character(&store, &json!({"id": id, "format": "png"})).unwrap();
         assert!(png.starts_with(PNG_SIGNATURE));
         let (exported, avatar) = document(&png).unwrap();
-        assert!(avatar.is_some());
+        // What's kept as the avatar is the image alone, without the card's text.
+        assert_eq!(avatar.as_deref(), Some(BLANK_PNG));
         assert_eq!(exported.pointer("/data/name"), Some(&json!("Ada")));
         assert_eq!(exported.pointer("/data/creator"), Some(&json!("")));
         assert_eq!(

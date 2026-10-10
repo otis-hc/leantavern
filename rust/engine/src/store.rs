@@ -102,16 +102,32 @@ impl Store {
                 "database version {version} is newer than supported version {SCHEMA_VERSION}"
             )));
         }
+        // One transaction with the version bump at the end of SCHEMA: a crash midway can't leave a
+        // column added under the old version, which the next start would fail to add again.
+        let tx = db.unchecked_transaction()?;
         if version > 0 {
             for step in MIGRATIONS
                 .iter()
                 .skip(usize::from(version).saturating_sub(1))
             {
-                db.execute_batch(step)?;
+                tx.execute_batch(step)?;
             }
         }
-        db.execute_batch(SCHEMA)?;
+        tx.execute_batch(SCHEMA)?;
+        tx.commit()?;
         Ok(Self { db })
+    }
+
+    /// Runs `f` all or nothing. Calls nest: an inner one is a savepoint inside the outer one.
+    pub(crate) fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.db.execute_batch("SAVEPOINT atomic")?;
+        let result = f();
+        self.db.execute_batch(if result.is_ok() {
+            "RELEASE atomic"
+        } else {
+            "ROLLBACK TO atomic; RELEASE atomic"
+        })?;
+        result
     }
 
     // --- Settings and secrets ---
@@ -246,21 +262,23 @@ impl Store {
     /// Renames a tag on every character (`to` `None`: takes it off them); returns how many changed.
     pub(crate) fn retag(&self, from: &str, to: Option<&str>) -> Result<usize> {
         let all: Vec<Character> = self.all("SELECT id, data FROM characters", [])?;
-        let mut changed = 0_usize;
-        for mut c in all {
-            if !c.tags.iter().any(|t| t == from) {
-                continue;
+        self.atomic(|| {
+            let mut changed = 0_usize;
+            for mut c in all {
+                if !c.tags.iter().any(|t| t == from) {
+                    continue;
+                }
+                c.tags.retain(|t| t != from);
+                if let Some(to) = to
+                    && !c.tags.iter().any(|t| t == to)
+                {
+                    c.tags.push(to.to_owned());
+                }
+                self.save_character(&c)?;
+                changed = changed.saturating_add(1);
             }
-            c.tags.retain(|t| t != from);
-            if let Some(to) = to
-                && !c.tags.iter().any(|t| t == to)
-            {
-                c.tags.push(to.to_owned());
-            }
-            self.save_character(&c)?;
-            changed = changed.saturating_add(1);
-        }
-        Ok(changed)
+            Ok(changed)
+        })
     }
 
     pub(crate) fn delete_character(&self, id: i64) -> Result<()> {
@@ -406,35 +424,38 @@ impl Store {
 
     /// Names every user message in the chat `name`; returns how many there were.
     pub(crate) fn rename_user_messages(&self, chat_id: i64, name: &str) -> Result<usize> {
-        let mut renamed = 0_usize;
-        for mut m in self.messages(chat_id, usize::MAX, 0)? {
-            if m.is_user && m.name != name {
-                name.clone_into(&mut m.name);
-                self.upsert("messages", m.id, &m, &[("chat_id", &m.chat_id)])?;
-                renamed = renamed.saturating_add(1);
+        let messages = self.messages(chat_id, usize::MAX, 0)?;
+        self.atomic(|| {
+            let mut renamed = 0_usize;
+            for mut m in messages {
+                if m.is_user && m.name != name {
+                    name.clone_into(&mut m.name);
+                    self.upsert("messages", m.id, &m, &[("chat_id", &m.chat_id)])?;
+                    renamed = renamed.saturating_add(1);
+                }
             }
-        }
-        Ok(renamed)
+            Ok(renamed)
+        })
     }
 
     /// A new chat named `name` for the same character and persona, holding a copy of the messages
     /// up to and including `message_id`, with the chat it came from as its parent; returns its id.
     pub(crate) fn branch_chat(&self, message_id: i64, name: &str) -> Result<i64> {
         let chat_id = self.message(message_id)?.chat_id;
-        let tx = self.db.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO chats (character_id, name, used, persona, parent)
-             SELECT character_id, ?2, (SELECT max(used) + 1 FROM chats), persona, id FROM chats WHERE id = ?1",
-            params![chat_id, name],
-        )?;
-        let branch = tx.last_insert_rowid();
-        tx.execute(
-            "INSERT INTO messages (chat_id, data)
-             SELECT ?1, data FROM messages WHERE chat_id = ?2 AND id <= ?3 ORDER BY id",
-            params![branch, chat_id, message_id],
-        )?;
-        tx.commit()?;
-        Ok(branch)
+        self.atomic(|| {
+            self.db.execute(
+                "INSERT INTO chats (character_id, name, used, persona, parent)
+                 SELECT character_id, ?2, (SELECT max(used) + 1 FROM chats), persona, id FROM chats WHERE id = ?1",
+                params![chat_id, name],
+            )?;
+            let branch = self.db.last_insert_rowid();
+            self.db.execute(
+                "INSERT INTO messages (chat_id, data)
+                 SELECT ?1, data FROM messages WHERE chat_id = ?2 AND id <= ?3 ORDER BY id",
+                params![branch, chat_id, message_id],
+            )?;
+            Ok(branch)
+        })
     }
 
     /// The chat this one was branched from, while it still exists. Its id can't have gone to
@@ -490,28 +511,34 @@ impl Store {
     /// Saves the message and moves its chat to the front of the recently used; returns the id.
     /// The chat is no longer pristine.
     pub(crate) fn save_message(&self, m: &Message) -> Result<i64> {
-        let id = self.upsert("messages", m.id, m, &[("chat_id", &m.chat_id)])?;
-        self.db.execute(
-            "UPDATE chats SET used = (SELECT max(used) + 1 FROM chats), pristine = 0 WHERE id = ?1",
-            [m.chat_id],
-        )?;
-        Ok(id)
+        self.atomic(|| {
+            let id = self.upsert("messages", m.id, m, &[("chat_id", &m.chat_id)])?;
+            self.db.execute(
+                "UPDATE chats SET used = (SELECT max(used) + 1 FROM chats), pristine = 0 WHERE id = ?1",
+                [m.chat_id],
+            )?;
+            Ok(id)
+        })
     }
 
     /// Shows another of the message's swipes. Unlike [`Self::save_message`], picking one of the
     /// greetings leaves a pristine chat pristine.
     pub(crate) fn select_swipe(&self, m: &Message) -> Result<()> {
-        self.upsert("messages", m.id, m, &[("chat_id", &m.chat_id)])?;
-        self.db.execute(
-            "UPDATE chats SET used = (SELECT max(used) + 1 FROM chats) WHERE id = ?1",
-            [m.chat_id],
-        )?;
-        Ok(())
+        self.atomic(|| {
+            self.upsert("messages", m.id, m, &[("chat_id", &m.chat_id)])?;
+            self.db.execute(
+                "UPDATE chats SET used = (SELECT max(used) + 1 FROM chats) WHERE id = ?1",
+                [m.chat_id],
+            )?;
+            Ok(())
+        })
     }
 
     pub(crate) fn delete_message(&self, id: i64) -> Result<()> {
-        self.unmark(id)?;
-        self.delete("messages", id)
+        self.atomic(|| {
+            self.unmark(id)?;
+            self.delete("messages", id)
+        })
     }
 
     /// The message's chat is no longer pristine.
@@ -553,32 +580,33 @@ impl Store {
         name: &str,
         greetings: Vec<String>,
     ) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
-        let pristine: bool =
-            tx.query_row("SELECT pristine FROM chats WHERE id = ?1", [chat_id], |r| {
-                r.get(0)
-            })?;
-        let mut current = self.messages(chat_id, 2, 0)?;
-        // The flag says untouched; the messages must agree, or the chat isn't ours to change.
-        if !pristine || current.len() > 1 || current.iter().any(|m| m.is_user || m.is_system) {
-            return Ok(());
-        }
-        match current.pop() {
-            Some(old) if greetings.is_empty() => self.delete("messages", old.id)?,
-            None if greetings.is_empty() => {}
-            old => {
-                let mut m = old.unwrap_or_else(|| Message {
-                    chat_id,
-                    ..Default::default()
-                });
-                m.swipe_id = m.swipe_id.min(greetings.len().saturating_sub(1));
-                m.swipes = greetings;
-                name.clone_into(&mut m.name);
-                self.upsert("messages", m.id, &m, &[("chat_id", &chat_id)])?;
+        self.atomic(|| {
+            let pristine: bool =
+                self.db
+                    .query_row("SELECT pristine FROM chats WHERE id = ?1", [chat_id], |r| {
+                        r.get(0)
+                    })?;
+            let mut current = self.messages(chat_id, 2, 0)?;
+            // The flag says untouched; the messages must agree, or the chat isn't ours to change.
+            if !pristine || current.len() > 1 || current.iter().any(|m| m.is_user || m.is_system) {
+                return Ok(());
             }
-        }
-        tx.commit()?;
-        Ok(())
+            match current.pop() {
+                Some(old) if greetings.is_empty() => self.delete("messages", old.id)?,
+                None if greetings.is_empty() => {}
+                old => {
+                    let mut m = old.unwrap_or_else(|| Message {
+                        chat_id,
+                        ..Default::default()
+                    });
+                    m.swipe_id = m.swipe_id.min(greetings.len().saturating_sub(1));
+                    m.swipes = greetings;
+                    name.clone_into(&mut m.name);
+                    self.upsert("messages", m.id, &m, &[("chat_id", &chat_id)])?;
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Swaps the message with its neighbour above or below in the same chat; returns where it went.
@@ -603,18 +631,18 @@ impl Store {
         else {
             return Ok(None);
         };
-        let tx = self.db.unchecked_transaction()?;
-        self.unmark(id)?;
-        tx.execute(
-            "UPDATE messages SET data = ?1 WHERE id = ?2",
-            params![theirs, id],
-        )?;
-        tx.execute(
-            "UPDATE messages SET data = ?1 WHERE id = ?2",
-            params![ours, other],
-        )?;
-        tx.commit()?;
-        Ok(Some(other))
+        self.atomic(|| {
+            self.unmark(id)?;
+            self.db.execute(
+                "UPDATE messages SET data = ?1 WHERE id = ?2",
+                params![theirs, id],
+            )?;
+            self.db.execute(
+                "UPDATE messages SET data = ?1 WHERE id = ?2",
+                params![ours, other],
+            )?;
+            Ok(Some(other))
+        })
     }
 
     // --- Personas ---
@@ -700,12 +728,14 @@ impl Store {
 
     /// A copy of the book and its entries, named `name`.
     pub(crate) fn duplicate_lorebook(&self, id: i64, name: &str) -> Result<i64> {
-        let copy = self.save_lorebook(0, name)?;
-        self.db.execute(
-            "INSERT INTO lore_entries (book_id, data) SELECT ?1, data FROM lore_entries WHERE book_id = ?2",
-            [copy, id],
-        )?;
-        Ok(copy)
+        self.atomic(|| {
+            let copy = self.save_lorebook(0, name)?;
+            self.db.execute(
+                "INSERT INTO lore_entries (book_id, data) SELECT ?1, data FROM lore_entries WHERE book_id = ?2",
+                [copy, id],
+            )?;
+            Ok(copy)
+        })
     }
 
     pub(crate) fn delete_lorebook(&self, id: i64) -> Result<()> {
@@ -729,19 +759,19 @@ impl Store {
 
     /// Inserts a fully validated imported book in one transaction.
     pub(crate) fn import_lorebook(&self, name: &str, entries: &[LoreEntry]) -> Result<i64> {
-        let tx = self.db.unchecked_transaction()?;
-        tx.execute("INSERT INTO lorebooks (name) VALUES (?1)", [name])?;
-        let book_id = tx.last_insert_rowid();
-        {
-            let mut statement =
-                tx.prepare("INSERT INTO lore_entries (book_id, data) VALUES (?1, ?2)")?;
+        self.atomic(|| {
+            self.db
+                .execute("INSERT INTO lorebooks (name) VALUES (?1)", [name])?;
+            let book_id = self.db.last_insert_rowid();
+            let mut statement = self
+                .db
+                .prepare("INSERT INTO lore_entries (book_id, data) VALUES (?1, ?2)")?;
             for entry in entries {
                 let data = Zeroizing::new(serde_json::to_string(entry)?);
                 statement.execute(params![book_id, data.as_str()])?;
             }
-        }
-        tx.commit()?;
-        Ok(book_id)
+            Ok(book_id)
+        })
     }
 
     pub(crate) fn delete_entry(&self, id: i64) -> Result<()> {
@@ -962,6 +992,44 @@ mod tests {
 
         store.delete_chat(chat_id).unwrap();
         assert_eq!(store.chat_parent(branch).unwrap(), None);
+    }
+
+    #[test]
+    fn a_failed_step_takes_back_only_its_own_writes() {
+        let mut rng = rand::rng();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db"), &rng.random()).unwrap();
+        let (kept, inner, outer) = (
+            random_text(&mut rng, 20),
+            random_text(&mut rng, 20),
+            random_text(&mut rng, 20),
+        );
+        let fail = || Error::Invalid(String::new());
+
+        store
+            .atomic(|| {
+                store.save_lorebook(0, &kept)?;
+                let refused = store.atomic(|| {
+                    store.save_lorebook(0, &inner)?;
+                    Err::<(), _>(fail())
+                });
+                assert!(refused.is_err());
+                Ok(())
+            })
+            .unwrap();
+        let outer_failed = store.atomic(|| {
+            store.save_lorebook(0, &outer)?;
+            Err::<(), _>(fail())
+        });
+        assert!(outer_failed.is_err());
+
+        let names: Vec<String> = store
+            .lorebooks()
+            .unwrap()
+            .into_iter()
+            .map(|b| b.name)
+            .collect();
+        assert_eq!(names, [kept]);
     }
 
     #[test]

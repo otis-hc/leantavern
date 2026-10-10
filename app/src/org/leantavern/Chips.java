@@ -41,7 +41,7 @@ final class Chips extends Flow {
             input.setBackground(null);
             input.setMinWidth(Ui.dp(c, 90));
             input.setSingleLine(true);
-            input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+            input.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
             input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             input.addTextChangedListener(Ui.onText(text -> {
                 if (text.contains(",")) commit();

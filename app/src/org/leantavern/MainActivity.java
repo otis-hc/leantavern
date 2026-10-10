@@ -35,9 +35,8 @@ public final class MainActivity extends Activity {
     private App app;
     private Shell shell;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private volatile long lockRequest;
     private long lockAt = Long.MAX_VALUE;
-    private volatile boolean foreground;
+    private boolean foreground;
     private final Runnable lockWhenDue = this::lockWhenDue;
     final Documents documents = new Documents(this);
     private float downX, downY;
@@ -99,9 +98,8 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         foreground = true;
-        lockRequest++;
         main.removeCallbacks(lockWhenDue);
-        if (app != null && SystemClock.elapsedRealtime() >= lockAt) lockNow(true);
+        if (app != null && SystemClock.elapsedRealtime() >= lockAt) lockNow();
         lockAt = Long.MAX_VALUE;
     }
 
@@ -215,23 +213,23 @@ public final class MainActivity extends Activity {
     }
 
     private void lockWhenDue() {
-        if (!foreground && app != null && SystemClock.elapsedRealtime() >= lockAt) lockNow(false);
+        if (!foreground && app != null && SystemClock.elapsedRealtime() >= lockAt) lockNow();
     }
 
-    private void lockNow(boolean resumingExpired) {
+    /**
+     * The data leaves the screen at once; the core closes after the calls queued before it, which
+     * can take a while (a slow server). Unlocking again queues behind the close.
+     */
+    private void lockNow() {
         App closing = app;
         if (closing == null) return;
-        long request = ++lockRequest;
+        app = null;
+        shell = null;
+        locked("LeanTavern locked after being left unattended.");
         Async.run(() -> {
-            if ((!resumingExpired && foreground) || request != lockRequest) return false;
             closing.close();
             return true;
-        }, closed -> {
-            if (!closed) return;
-            app = null;
-            shell = null;
-            locked("LeanTavern locked after being left unattended.");
-        }, e -> locked("Couldn't lock your data: " + e.getMessage()));
+        }, null, e -> locked("Couldn't lock your data: " + e.getMessage()));
     }
 
     private static long lockDelay(String value) {

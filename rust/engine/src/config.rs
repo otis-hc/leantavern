@@ -163,11 +163,13 @@ pub(crate) fn migrate(store: &Store) -> Result<()> {
     profile.insert("key".into(), MIGRATED_ID.into());
     settings.insert(PROFILES.into(), Value::Array(vec![Value::Object(profile)]));
     settings.insert(PROFILE.into(), MIGRATED_ID.into());
-    if let (Some(key), Some(name)) = (key, key_secret(MIGRATED_ID)) {
-        store.set_secret(&name, &key)?;
-    }
-    store.set_setting(SETTINGS, &Value::Object(settings))?;
-    store.set_secret(LEGACY_KEY, "")
+    store.atomic(|| {
+        if let (Some(key), Some(name)) = (key, key_secret(MIGRATED_ID)) {
+            store.set_secret(&name, &key)?;
+        }
+        store.set_setting(SETTINGS, &Value::Object(settings))?;
+        store.set_secret(LEGACY_KEY, "")
+    })
 }
 
 /// The selected connection profile's server, with its key, and the proxy.

@@ -77,11 +77,13 @@ fn characters(store: &Store, method: &str, args: &Value) -> Result<Value> {
         "characters.get" => json!(store.character(id(args)?)?),
         "characters.save" => {
             let c: Character = arg(args)?;
-            let id = store.save_character(&c)?;
-            if c.id != 0 {
-                sync_greetings(store, id)?;
-            }
-            json!(id)
+            json!(store.atomic(|| {
+                let id = store.save_character(&c)?;
+                if c.id != 0 {
+                    sync_greetings(store, id)?;
+                }
+                Ok(id)
+            })?)
         }
         "characters.delete" => {
             store.delete_character(id(args)?)?;
@@ -233,19 +235,21 @@ fn lore(store: &Store, method: &str, args: &Value) -> Result<Value> {
 /// pristine until anything else is written to it.
 fn new_chat(store: &Store, character_id: i64) -> Result<i64> {
     let c = store.character(character_id)?;
-    let chat = store.create_chat(character_id, "")?;
     let greetings = greetings(&c, &persona(store)?.name);
-    if !greetings.is_empty() {
-        let greeting = Message {
-            chat_id: chat,
-            name: c.name,
-            swipes: greetings,
-            ..Default::default()
-        };
-        store.save_message(&greeting)?;
-    }
-    store.mark_pristine(chat)?;
-    Ok(chat)
+    store.atomic(|| {
+        let chat = store.create_chat(character_id, "")?;
+        if !greetings.is_empty() {
+            let greeting = Message {
+                chat_id: chat,
+                name: c.name,
+                swipes: greetings,
+                ..Default::default()
+            };
+            store.save_message(&greeting)?;
+        }
+        store.mark_pristine(chat)?;
+        Ok(chat)
+    })
 }
 
 /// The first message and the alternate greetings, macros filled in for `user`.

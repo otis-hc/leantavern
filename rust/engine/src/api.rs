@@ -134,7 +134,10 @@ pub(crate) enum Delta<'a> {
 /// Lists the server's models.
 pub(crate) async fn models(backend: &Backend, log: &Log) -> Result<Vec<String>> {
     let url = join(&endpoint(&backend.url, backend.proxy.is_some())?, "models");
-    let request = client(backend.proxy.as_ref())?.get(url);
+    // The app waits on this call: a server that never answers mustn't hold it up for good.
+    let request = client(backend.proxy.as_ref())?
+        .get(url)
+        .timeout(Duration::from_secs(60));
     let body = read(send(backend, request, log).await?).await?;
     log.write("response body", || log::body(&body));
     let parsed: Value = serde_json::from_slice(&body)?;
@@ -200,12 +203,19 @@ async fn events(
             let room = log::MAX_ENTRY.saturating_sub(raw.len());
             raw.extend(chunk.iter().take(room));
         }
+        // Only the new bytes are searched, so a long line arriving in pieces isn't rescanned.
+        let mut from = pending.len();
         pending.extend_from_slice(&chunk);
-        while let Some(end) = pending.iter().position(|&b| b == b'\n') {
+        while let Some(end) = pending
+            .get(from..)
+            .and_then(|new| new.iter().position(|&b| b == b'\n'))
+            .and_then(|at| at.checked_add(from))
+        {
             let line: Zeroizing<Vec<u8>> = Zeroizing::new(pending.drain(..=end).collect());
             if handle_event(&line, on_delta)? {
                 return Ok(());
             }
+            from = 0;
         }
     }
     if !pending.trim_ascii().is_empty() && handle_event(&pending, on_delta)? {
@@ -499,7 +509,7 @@ fn join(base: &Url, path: &str) -> Url {
 pub(crate) fn endpoint(raw: &str, proxied: bool) -> Result<Url> {
     let url = Url::parse(raw.trim()).map_err(|e| Error::Invalid(format!("bad URL: {e}")))?;
     let tld = match url.host() {
-        Some(Host::Domain(d)) => d.rsplit_once('.').map_or(d, |(_, tld)| tld),
+        Some(Host::Domain(d)) => tld(d),
         _ => "",
     };
     let overlay = tld == "onion" || tld == "i2p";
@@ -532,11 +542,16 @@ pub(crate) fn is_local_host(url: &Url) -> bool {
         Some(Host::Ipv4(ip)) => is_local(IpAddr::V4(ip)),
         Some(Host::Ipv6(ip)) => is_local(IpAddr::V6(ip)),
         Some(Host::Domain(d)) => {
-            let tld = d.rsplit_once('.').map_or(d, |(_, tld)| tld);
-            d == "localhost" || tld == "local" || tld == "lan"
+            d.strip_suffix('.').unwrap_or(d) == "localhost" || matches!(tld(d), "local" | "lan")
         }
         None => false,
     }
+}
+
+/// The last label of a domain, ignoring the root's trailing dot (`x.onion.` is `x.onion`).
+fn tld(domain: &str) -> &str {
+    let domain = domain.strip_suffix('.').unwrap_or(domain);
+    domain.rsplit_once('.').map_or(domain, |(_, tld)| tld)
 }
 
 const fn is_local(ip: IpAddr) -> bool {
@@ -574,9 +589,13 @@ mod tests {
                 let url = format!("http://{hidden}.{tld}:{port}/v1");
                 assert!(endpoint(&url, true).is_ok(), "{url}");
                 assert!(endpoint(&url, false).is_err(), "{url}");
+                let rooted = format!("https://{hidden}.{tld}.:{port}/v1");
+                assert!(endpoint(&rooted, false).is_err(), "{rooted}");
             }
         }
         assert!(endpoint("http://localhost:5001", false).is_ok());
+        assert!(endpoint("http://localhost.:5001", false).is_ok());
+        assert!(endpoint("http://x.localhost:5001", false).is_err());
         assert!(endpoint("http://[::1]:8080", false).is_ok());
         assert!(endpoint("ftp://127.0.0.1", false).is_err());
     }

@@ -86,8 +86,8 @@ the data ever leaves the device, and they cost storage on every message.
 - Only the sampler values you've moved off their neutral defaults are sent.
 - Each operation uses a fresh HTTP client, so connections and TLS sessions can't link one request to
   the next.
-- TLS runs on rustls with AWS-LC's FIPS module, trusting the system's root certificates.
-  User-added CAs are not trusted.
+- TLS runs on rustls with AWS-LC's FIPS module, trusting Mozilla's root certificates built into
+  the app. Certificates the phone trusts (user-added or MDM CAs) are not trusted.
 - **Plain `http` is refused** except to this device, the local network (`localhost`, private IPs,
   `.local`, `.lan`), or `.onion` / `.i2p` addresses.
 - **Proxies:** HTTP or SOCKS5, picked by the address's prefix (`http://`, `socks5://`, `socks5h://`)

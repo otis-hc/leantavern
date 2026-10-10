@@ -10,8 +10,13 @@ import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.security.keystore.StrongBoxUnavailableException;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 
 import java.io.File;
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -294,8 +299,23 @@ final class Vault {
         System.arraycopy(iv, 0, out, 2, IV_BYTES);
         System.arraycopy(body, 0, out, 2 + IV_BYTES, body.length);
         File tmp = new File(file.getPath() + ".tmp");
-        Files.write(tmp.toPath(), out);
+        // On disk before the rename, and the rename before the caller deletes the old Keystore key:
+        // a power cut must not leave vault.bin sealed by a key that's gone.
+        try (FileOutputStream stream = new FileOutputStream(tmp)) {
+            stream.write(out);
+            stream.getFD().sync();
+        }
         Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        try {
+            FileDescriptor dir = Os.open(file.getParent(), OsConstants.O_RDONLY, 0);
+            try {
+                Os.fsync(dir);
+            } finally {
+                Os.close(dir);
+            }
+        } catch (ErrnoException e) {
+            throw new IOException(e);
+        }
     }
 
     private static String describe(Exception e) {

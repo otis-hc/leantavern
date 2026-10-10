@@ -431,20 +431,28 @@ fn example_blocks(text: &str) -> Vec<String> {
 /// `{{outlet::name}}`: the World Info entries sent to that outlet, or nothing.
 fn outlets(text: &str, outlets: &[(String, String)]) -> String {
     const OPEN: &str = "{{outlet::";
+    // ASCII lowercasing keeps byte offsets, so positions found in `lower` hold in `text`.
+    let lower = text.to_ascii_lowercase();
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.to_ascii_lowercase().find(OPEN) {
-        let (head, tail) = rest.split_at(at);
-        let Some((name, after)) = tail.get(OPEN.len()..).and_then(|t| t.split_once("}}")) else {
+    let mut done = 0;
+    while let Some(at) = lower
+        .get(done..)
+        .and_then(|l| l.find(OPEN))
+        .and_then(|at| at.checked_add(done))
+    {
+        let Some((name, after)) = text
+            .get(at.saturating_add(OPEN.len())..)
+            .and_then(|t| t.split_once("}}"))
+        else {
             break;
         };
-        out.push_str(head);
+        out.push_str(text.get(done..at).unwrap_or_default());
         if let Some((_, value)) = outlets.iter().find(|(n, _)| n == name.trim()) {
             out.push_str(value);
         }
-        rest = after;
+        done = text.len().saturating_sub(after.len());
     }
-    out.push_str(rest);
+    out.push_str(text.get(done..).unwrap_or_default());
     out
 }
 

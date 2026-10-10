@@ -8,8 +8,10 @@ use crate::model::{Logic, LoreEntry, Position, Source};
 use crate::prompt::count_tokens;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
+use std::cell::{OnceCell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 /// `SillyTavern`'s cap on how many messages are scanned.
 const MAX_SCAN_DEPTH: usize = 1000;
@@ -119,41 +121,32 @@ enum Key {
     Pattern(Regex),
 }
 
-/// An entry ready to scan: macros filled, decorators taken off its content, keys compiled.
+/// An entry ready to scan: macros filled, decorators taken off its content, keys compiled (plain
+/// ones already lowercase when the entry ignores case).
 struct Live<'a> {
     entry: &'a LoreEntry,
     content: String,
     force: Option<bool>,
     keys: Vec<Key>,
     secondary: Vec<Key>,
+    case_sensitive: bool,
+    whole_words: bool,
 }
 
 impl Live<'_> {
-    fn case_sensitive(&self, m: Matching) -> bool {
-        self.entry.case_sensitive.unwrap_or(m.case_sensitive)
-    }
-
-    fn found(&self, key: &Key, text: &str, m: Matching) -> bool {
+    fn found(&self, key: &Key, text: &Haystack) -> bool {
         match key {
-            Key::Pattern(re) => re.is_match(text),
-            Key::Plain(k) if self.case_sensitive(m) => contains(
-                text,
-                k,
-                self.entry.match_whole_words.unwrap_or(m.whole_words),
-            ),
-            Key::Plain(k) => contains(
-                &text.to_lowercase(),
-                &k.to_lowercase(),
-                self.entry.match_whole_words.unwrap_or(m.whole_words),
-            ),
+            Key::Pattern(re) => re.is_match(&text.exact),
+            Key::Plain(k) if self.case_sensitive => contains(&text.exact, k, self.whole_words),
+            Key::Plain(k) => contains(text.lower(), k, self.whole_words),
         }
     }
 
-    fn secondary_ok(&self, text: &str, m: Matching) -> bool {
+    fn secondary_ok(&self, text: &Haystack) -> bool {
         let logic = self.entry.logic;
         let (mut any, mut all) = (false, true);
         for key in &self.secondary {
-            let hit = self.found(key, text, m);
+            let hit = self.found(key, text);
             any |= hit;
             all &= hit;
             if (logic == Logic::AndAny && hit) || (logic == Logic::NotAll && !hit) {
@@ -168,11 +161,11 @@ impl Live<'_> {
     }
 
     /// Keys found, for "Use Group Scoring".
-    fn score(&self, text: &str, m: Matching) -> usize {
+    fn score(&self, text: &Haystack) -> usize {
         if self.keys.is_empty() {
             return 0;
         }
-        let hits = |keys: &[Key]| keys.iter().filter(|k| self.found(k, text, m)).count();
+        let hits = |keys: &[Key]| keys.iter().filter(|k| self.found(k, text)).count();
         let primary = hits(&self.keys);
         let secondary = hits(&self.secondary);
         match self.entry.logic {
@@ -206,13 +199,10 @@ impl Buffer<'_> {
         self.scan.settings.depth.saturating_add(self.skew)
     }
 
-    fn text(&self, live: &Live<'_>, state: State) -> String {
+    /// The messages to `depth`, the extra sources picked by bit in `sources`, and the recursion
+    /// buffer (not while scanning deeper for Min Activations).
+    fn build(&self, depth: usize, sources: u8, state: State) -> String {
         const JOINER: &str = "\n\x01";
-        let depth = live
-            .entry
-            .scan_depth
-            .unwrap_or_else(|| self.depth())
-            .min(MAX_SCAN_DEPTH);
         if depth == 0 {
             return String::new();
         }
@@ -225,8 +215,8 @@ impl Buffer<'_> {
             .map(|m| m.trim())
             .collect();
         text.push_str(&messages.join(JOINER));
-        for (source, value) in self.scan.sources {
-            if live.entry.match_sources.contains(source) && !value.is_empty() {
+        for (bit, (_, value)) in self.scan.sources.iter().enumerate() {
+            if sources & (1 << bit) != 0 {
                 text.push_str(JOINER);
                 text.push_str(value);
             }
@@ -241,6 +231,60 @@ impl Buffer<'_> {
     }
 }
 
+/// A text keys are looked for in, lowercased once if an entry needs it.
+struct Haystack {
+    exact: String,
+    lower: OnceCell<String>,
+}
+
+impl Haystack {
+    fn lower(&self) -> &str {
+        self.lower.get_or_init(|| self.exact.to_lowercase())
+    }
+}
+
+/// One pass's scan texts: entries with the same depth and sources share one, built once.
+struct Texts<'b> {
+    buffer: &'b Buffer<'b>,
+    state: State,
+    built: RefCell<HashMap<(usize, u8), Rc<Haystack>>>,
+}
+
+impl<'b> Texts<'b> {
+    fn new(buffer: &'b Buffer<'b>, state: State) -> Self {
+        Self {
+            buffer,
+            state,
+            built: RefCell::new(HashMap::new()),
+        }
+    }
+
+    fn of(&self, live: &Live<'_>) -> Rc<Haystack> {
+        let depth = live
+            .entry
+            .scan_depth
+            .unwrap_or_else(|| self.buffer.depth())
+            .min(MAX_SCAN_DEPTH);
+        let sources = self
+            .buffer
+            .scan
+            .sources
+            .iter()
+            .enumerate()
+            .filter(|(_, (source, value))| {
+                live.entry.match_sources.contains(source) && !value.is_empty()
+            })
+            .fold(0_u8, |bits, (bit, _)| bits | (1 << bit));
+        let mut built = self.built.borrow_mut();
+        Rc::clone(built.entry((depth, sources)).or_insert_with(|| {
+            Rc::new(Haystack {
+                exact: self.buffer.build(depth, sources, self.state),
+                lower: OnceCell::new(),
+            })
+        }))
+    }
+}
+
 /// Activates the lore for one generation, updating `timed`.
 pub(crate) fn scan(
     scan: &Scan<'_>,
@@ -252,7 +296,7 @@ pub(crate) fn scan(
     let m = set.matching;
     let entries: Vec<Live<'_>> = ordered(books, set.strategy)
         .into_iter()
-        .map(|e| live(e, fill))
+        .map(|e| live(e, fill, m))
         .collect();
     if entries.is_empty() {
         return Activated::default();
@@ -276,14 +320,16 @@ pub(crate) fn scan(
             break;
         }
         steps = steps.saturating_add(1);
+        let texts = Texts::new(&buffer, now_state);
         let mut now: Vec<&Live<'_>> = entries
             .iter()
             .filter(|l| !pass.failed.contains(&l.entry.id) && !pass.ids.contains(&l.entry.id))
             .filter(|l| eligible(l, scan, &effects, now_state, level, set.recursive))
-            .filter(|l| triggered(l, &buffer, &effects, now_state, m))
+            .filter(|l| triggered(l, &texts, &effects))
             .collect();
         now.sort_by_key(|l| !effects.sticky.contains(&l.entry.id));
-        include_one_per_group(&mut now, &pass.activated, &buffer, &effects, now_state, m);
+        include_one_per_group(&mut now, &pass.activated, &texts, &effects, m);
+        drop(texts);
         pass.admit(&now, &effects);
 
         let recursing: Vec<&str> = now
@@ -419,8 +465,9 @@ fn ordered<'a>(books: &Books<'a>, strategy: Strategy) -> Vec<&'a LoreEntry> {
     out
 }
 
-fn live<'a>(entry: &'a LoreEntry, fill: &impl Fn(&str) -> String) -> Live<'a> {
+fn live<'a>(entry: &'a LoreEntry, fill: &impl Fn(&str) -> String, m: Matching) -> Live<'a> {
     let (force, content) = decorators(&entry.content);
+    let case_sensitive = entry.case_sensitive.unwrap_or(m.case_sensitive);
     let keys = |list: &[String]| -> Vec<Key> {
         list.iter()
             .filter_map(|raw| {
@@ -429,7 +476,16 @@ fn live<'a>(entry: &'a LoreEntry, fill: &impl Fn(&str) -> String) -> Live<'a> {
                 if k.is_empty() {
                     None
                 } else {
-                    Some(pattern(k).map_or_else(|| Key::Plain(k.to_owned()), Key::Pattern))
+                    Some(pattern(k).map_or_else(
+                        || {
+                            Key::Plain(if case_sensitive {
+                                k.to_owned()
+                            } else {
+                                k.to_lowercase()
+                            })
+                        },
+                        Key::Pattern,
+                    ))
                 }
             })
             .collect()
@@ -440,6 +496,8 @@ fn live<'a>(entry: &'a LoreEntry, fill: &impl Fn(&str) -> String) -> Live<'a> {
         force,
         keys: keys(&entry.keys),
         secondary: keys(&entry.secondary_keys),
+        case_sensitive,
+        whole_words: entry.match_whole_words.unwrap_or(m.whole_words),
     }
 }
 
@@ -534,13 +592,7 @@ fn eligible(
     true
 }
 
-fn triggered(
-    l: &Live<'_>,
-    buffer: &Buffer<'_>,
-    effects: &Effects,
-    state: State,
-    m: Matching,
-) -> bool {
+fn triggered(l: &Live<'_>, texts: &Texts<'_>, effects: &Effects) -> bool {
     if let Some(force) = l.force {
         return force;
     }
@@ -550,9 +602,8 @@ fn triggered(
     if l.keys.is_empty() {
         return false;
     }
-    let text = buffer.text(l, state);
-    l.keys.iter().any(|k| l.found(k, &text, m))
-        && (l.secondary.is_empty() || l.secondary_ok(&text, m))
+    let text = texts.of(l);
+    l.keys.iter().any(|k| l.found(k, &text)) && (l.secondary.is_empty() || l.secondary_ok(&text))
 }
 
 /// Inclusion groups: per group, sticky entries win; else (with scoring) the best-matching ones
@@ -560,9 +611,8 @@ fn triggered(
 fn include_one_per_group(
     now: &mut Vec<&Live<'_>>,
     activated: &[&Live<'_>],
-    buffer: &Buffer<'_>,
+    texts: &Texts<'_>,
     effects: &Effects,
-    state: State,
     m: Matching,
 ) {
     let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
@@ -593,7 +643,7 @@ fn include_one_per_group(
         if members.iter().any(|i| entry(i).is_some_and(competes)) {
             let scores: Vec<usize> = members
                 .iter()
-                .map(|i| entry(i).map_or(0, |l| l.score(&buffer.text(l, state), m)))
+                .map(|i| entry(i).map_or(0, |l| l.score(&texts.of(l))))
                 .collect();
             let best = scores.iter().copied().max().unwrap_or(0);
             let mut kept = Vec::new();
