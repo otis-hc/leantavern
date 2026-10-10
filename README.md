@@ -115,7 +115,9 @@ the data ever leaves the device, and they cost storage on every message.
 <summary><b>Supported</b>: what works the way it does in SillyTavern</summary>
 
 - **Chat**: send, stream, stop, regenerate, continue, swipes, edit in place, move and delete
-  messages, rename, multiple chats per character, a recent-chats list with pinning
+  messages, rename, branches (and back to the parent chat), multiple chats per character, a
+  recent-chats list with pinning. Replies always stream, and are saved as they arrive, so a broken
+  stream or a crash keeps what came
 - **Characters**: create and edit V2 card fields, Advanced Definitions (prompt overrides, Character's
   Note at depth), tags, favorites, Tags as Folders, sorting and search
 - **Personas**: multiple personas, description positions, connections (default, per character,
@@ -139,7 +141,7 @@ These are planned. In the app they're either missing or say so when you try them
 - Importing character cards (PNG/JSON) and lorebooks
 - Group chats
 - Chat backgrounds (the chat uses the theme's color)
-- Author's Note, CFG Scale, token probabilities, checkpoints and chat branches
+- Author's Note, CFG Scale, token probabilities and checkpoints
 - Extensions' features (image generation, TTS, summarize, …), as built-in features
 
 </details>
@@ -176,7 +178,7 @@ Compared with SillyTavern's User Settings:
 The APK is built from the plain Android SDK and NDK tools, without Gradle:
 
 ```sh
-export ANDROID_HOME=~/opt/android-sdk      # build-tools;35.0.0 and platforms;android-35
+export ANDROID_HOME=~/opt/android-sdk      # build-tools;35.0.1 and platforms;android-35
 export ANDROID_NDK_HOME=~/opt/android-ndk
 ./build.sh                                 # → build/leantavern.apk (arm64)
 ```

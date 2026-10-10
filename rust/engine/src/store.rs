@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 pub const KEY_BYTES: usize = 32;
 
 const EXCERPT_CHARS: usize = 120;
-const SCHEMA_VERSION: u16 = 4;
+const SCHEMA_VERSION: u16 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS chats (
     used INTEGER NOT NULL,
     persona INTEGER NOT NULL DEFAULT 0,
     timed TEXT NOT NULL DEFAULT '{}',
-    pristine INTEGER NOT NULL DEFAULT 0
+    pristine INTEGER NOT NULL DEFAULT 0,
+    parent INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -54,15 +55,16 @@ CREATE TABLE IF NOT EXISTS lore_entries (
 CREATE INDEX IF NOT EXISTS chats_by_character ON chats(character_id, used);
 CREATE INDEX IF NOT EXISTS messages_by_chat ON messages(chat_id, id);
 CREATE INDEX IF NOT EXISTS entries_by_book ON lore_entries(book_id);
-PRAGMA user_version = 4;
+PRAGMA user_version = 5;
 ";
 
 /// Changes from each older `user_version` to the next.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     "ALTER TABLE chats ADD COLUMN persona INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE chats ADD COLUMN timed TEXT NOT NULL DEFAULT '{}';",
     // Chats from before it stay unmarked: nothing proves they're untouched.
     "ALTER TABLE chats ADD COLUMN pristine INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE chats ADD COLUMN parent INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub(crate) struct Store {
@@ -416,13 +418,13 @@ impl Store {
     }
 
     /// A new chat named `name` for the same character and persona, holding a copy of the messages
-    /// up to and including `message_id`; returns its id.
+    /// up to and including `message_id`, with the chat it came from as its parent; returns its id.
     pub(crate) fn branch_chat(&self, message_id: i64, name: &str) -> Result<i64> {
         let chat_id = self.message(message_id)?.chat_id;
         let tx = self.db.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO chats (character_id, name, used, persona)
-             SELECT character_id, ?2, (SELECT max(used) + 1 FROM chats), persona FROM chats WHERE id = ?1",
+            "INSERT INTO chats (character_id, name, used, persona, parent)
+             SELECT character_id, ?2, (SELECT max(used) + 1 FROM chats), persona, id FROM chats WHERE id = ?1",
             params![chat_id, name],
         )?;
         let branch = tx.last_insert_rowid();
@@ -433,6 +435,19 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(branch)
+    }
+
+    /// The chat this one was branched from, while it still exists. Its id can't have gone to
+    /// another chat: a branch's id is higher, and `SQLite` only reuses the highest.
+    pub(crate) fn chat_parent(&self, chat_id: i64) -> Result<Option<i64>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT p.id FROM chats c JOIN chats p ON p.id = c.parent WHERE c.id = ?1",
+                [chat_id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     pub(crate) fn delete_chat(&self, id: i64) -> Result<()> {
@@ -942,6 +957,11 @@ mod tests {
             store.chat_persona(branch).unwrap(),
             store.chat_persona(chat_id).unwrap()
         );
+        assert_eq!(store.chat_parent(branch).unwrap(), Some(chat_id));
+        assert_eq!(store.chat_parent(chat_id).unwrap(), None);
+
+        store.delete_chat(chat_id).unwrap();
+        assert_eq!(store.chat_parent(branch).unwrap(), None);
     }
 
     #[test]

@@ -407,12 +407,12 @@ const PRESET_KEYS: [&str; 24] = [
     "openai.new_example_chat_prompt",
     "openai.nsfw_prompt",
     "openai.personality_format",
+    "openai.prompt_names",
     "openai.prompt_order",
     "openai.reasoning_effort",
     "openai.scenario_format",
     "openai.seed",
     "openai.squash_system_messages",
-    "openai.stream",
     "openai.temp",
     "openai.top_p",
     "openai.verbosity",
@@ -498,7 +498,8 @@ pub(crate) fn export_preset(store: &Store, name: &str) -> Result<Value> {
         "openai.max_tokens",
         "openai_max_tokens",
     );
-    export_mapped(preset, &mut output, "openai.stream", "stream_openai");
+    // Always on here; a SillyTavern that loads the preset streams too.
+    output.insert("stream_openai".into(), json!(true));
     export_mapped(preset, &mut output, "openai.temp", "temperature");
     export_mapped(preset, &mut output, "openai.top_p", "top_p");
     export_mapped(preset, &mut output, "openai.seed", "seed");
@@ -684,7 +685,6 @@ fn import_sillytavern_preset(input: &Map<String, Value>, output: &mut Map<String
     for (source, target) in [
         ("openai_max_context", "openai.max_context"),
         ("openai_max_tokens", "openai.max_tokens"),
-        ("stream_openai", "openai.stream"),
         ("temperature", "openai.temp"),
         ("top_p", "openai.top_p"),
         ("seed", "openai.seed"),
@@ -711,6 +711,7 @@ fn import_sillytavern_preset(input: &Map<String, Value>, output: &mut Map<String
     }
     if let Some(prompts) = input.get("prompts").and_then(Value::as_array) {
         let mut custom = Vec::new();
+        let mut names = Map::new();
         for prompt in prompts {
             let Some(object) = prompt.as_object() else {
                 continue;
@@ -730,6 +731,9 @@ fn import_sillytavern_preset(input: &Map<String, Value>, output: &mut Map<String
             };
             if let Some(target) = target {
                 output.insert(target.into(), content.clone());
+                if let Some(name) = object.get("name").filter(|n| n.is_string()) {
+                    names.insert(identifier.into(), name.clone());
+                }
             } else {
                 let mut clean = Map::new();
                 for key in ["identifier", "name", "role", "system_prompt", "content"] {
@@ -742,6 +746,9 @@ fn import_sillytavern_preset(input: &Map<String, Value>, output: &mut Map<String
         }
         if !custom.is_empty() {
             output.insert("openai.custom_prompts".into(), Value::Array(custom));
+        }
+        if !names.is_empty() {
+            output.insert("openai.prompt_names".into(), Value::Object(names));
         }
     }
 }
@@ -762,6 +769,11 @@ fn export_prompts(preset: &Map<String, Value>) -> Value {
             "openai.enhance_definitions_prompt",
         ),
     ] {
+        let name = preset
+            .get("openai.prompt_names")
+            .and_then(|names| names.get(identifier))
+            .cloned()
+            .unwrap_or_else(|| json!(name));
         if let Some(content) = preset.get(key) {
             prompts.push(json!({"identifier": identifier, "name": name, "role": "system", "system_prompt": true, "content": content}));
         }
@@ -941,8 +953,11 @@ mod tests {
     }
 
     #[test]
-    fn preset_import_and_export_drop_connection_data() {
+    fn preset_import_and_export_drop_connection_data_and_keep_prompt_names() {
         let (_directory, store) = store();
+        let main_name: String = (0..rand::rng().random_range(1..40))
+            .map(|_| rand::rng().random_range('\u{20}'..='\u{2fff}'))
+            .collect();
         let data = json!({
             "temperature": 0.7,
             "reverse_proxy": "https://user@example.test",
@@ -950,6 +965,8 @@ mod tests {
             "prompts": [{
                 "identifier": "custom", "name": "Safe", "content": "Text",
                 "api_key": "also-secret"
+            }, {
+                "identifier": "main", "name": main_name, "content": "Be {{char}}."
             }]
         });
 
@@ -963,6 +980,14 @@ mod tests {
 
         let exported = export_preset(&store, "Portable").unwrap();
         assert_eq!(exported.get("temperature"), Some(&json!(0.7)));
+        let main = exported
+            .get("prompts")
+            .and_then(Value::as_array)
+            .and_then(|p| {
+                p.iter()
+                    .find(|p| p.get("identifier") == Some(&json!("main")))
+            });
+        assert_eq!(main.and_then(|p| p.get("name")), Some(&json!(main_name)));
         assert!(exported.get("reverse_proxy").is_none());
         assert!(!exported.to_string().contains("secret"));
     }

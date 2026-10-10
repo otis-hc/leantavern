@@ -205,8 +205,6 @@ final class AiConfigPanel implements Shell.Panel {
         f.standout("Response");
         f.cells(new String[] {"Context size (tokens)", "Max response (tokens)"},
                 f.numberField("openai.max_context", "4095"), f.numberField("openai.max_tokens", "300"));
-        f.checkNote("openai.stream", "Streaming", true,
-                "Show the reply word by word while it's written. Off: it appears in one piece once it's done.");
 
         f.standout("Sampling");
         f.rangeBlock(new Form.Spec("openai.temp", "Temperature", 0, 2, 0.01, 1));

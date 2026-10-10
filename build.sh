@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 API=35
-BUILD_TOOLS=35.0.0
+BUILD_TOOLS=35.0.1
 # 30: Keystore keys bound to biometric-or-credential auth per use.
 MIN_SDK=30
 JOBS=${JOBS:-2}

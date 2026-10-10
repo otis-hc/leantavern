@@ -23,6 +23,8 @@ import java.util.function.Consumer;
 final class PromptManager {
     static final String ORDER = "openai.prompt_order";
     static final String CUSTOM = "openai.custom_prompts";
+    /** Names given to built-in prompts, by identifier, in place of SillyTavern's. */
+    static final String NAMES = "openai.prompt_names";
     static final String DEFAULT_MAIN =
             "You are {{char}} in a fictional roleplay with {{user}}. Write {{char}}'s next message.";
     static final String DEFAULT_ENHANCE = "Use what you know about {{char}} to flesh out their lore and personality, "
@@ -132,7 +134,10 @@ final class PromptManager {
 
     private String name(String id) {
         Builtin b = builtin(id);
-        if (b != null) return b.name();
+        if (b != null) {
+            String own = settings.object(NAMES).optString(id).trim();
+            return own.isEmpty() ? b.name() : own;
+        }
         JSONObject p = custom(id);
         return p == null ? id : p.optString("name", id);
     }
@@ -173,7 +178,7 @@ final class PromptManager {
         List<String> names = new ArrayList<>();
         for (Builtin b : BUILTIN) {
             pickable.add(b.id());
-            names.add(b.name() + (present.contains(b.id()) ? "" : " (not in the list)"));
+            names.add(name(b.id()) + (present.contains(b.id()) ? "" : " (not in the list)"));
         }
         for (JSONObject p : custom()) {
             String id = p.optString("identifier");
@@ -304,13 +309,12 @@ final class PromptManager {
             return;
         }
         JSONObject own = id == null ? new JSONObject() : custom(id);
-        EditText name = null;
+        body.addView(Ui.h4(c, "Name"));
+        EditText name = Ui.textPole(c, b != null ? b.name() : "Name this prompt", 1);
+        name.setText(b != null ? name(id) : own.optString("name"));
+        body.addView(name, Ui.poleMargins(c));
         Select role = null;
         if (b == null) {
-            body.addView(Ui.h4(c, "Name"));
-            name = Ui.textPole(c, "Name this prompt", 1);
-            name.setText(own.optString("name"));
-            body.addView(name, Ui.poleMargins(c));
             body.addView(Ui.h4(c, "Role"));
             List<String> roles = List.of("system", "user", "assistant");
             role = new Select(c, roles, Math.max(0, roles.indexOf(own.optString("role", "system"))));
@@ -327,6 +331,7 @@ final class PromptManager {
         buttons.addView(Ui.menuButton(c, Icon.CHECK, "Save", () -> {
             if (b != null) {
                 settings.put(b.key(), content.getText().toString());
+                rename(b, nameField.getText().toString().trim());
                 edited.accept(b.key());
             } else {
                 saveCustom(id, nameField.getText().toString().trim(), roleField.value(),
@@ -337,7 +342,22 @@ final class PromptManager {
         }), Ui.buttonMargins(c));
         buttons.addView(Ui.menuButton(c, (char) 0, "Cancel", shell.root::dismiss), Ui.buttonMargins(c));
         body.addView(buttons, Ui.fill());
-        shell.root.show(Popups.frame(shell, b != null ? b.name() : id == null ? "New Prompt" : name(id), body), false);
+        shell.root.show(Popups.frame(shell, id == null ? "New Prompt" : name(id), body), false);
+    }
+
+    /** A built-in prompt's own name; blank, or SillyTavern's name, goes back to SillyTavern's. */
+    private void rename(Builtin b, String name) {
+        try {
+            JSONObject names = new JSONObject(settings.object(NAMES).toString());
+            if (name.isEmpty() || name.equals(b.name())) {
+                names.remove(b.id());
+            } else {
+                names.put(b.id(), name);
+            }
+            settings.put(NAMES, names);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private void saveCustom(String id, String name, String role, String content) {

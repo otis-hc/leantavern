@@ -51,6 +51,8 @@ final class App {
     String userAvatar = Avatar.USER;
     /** The persona locked to the open chat, 0 for none. */
     long chatPersona;
+    /** The chat the open one was branched from, 0 for none. */
+    long parentChat;
     List<String> models = new ArrayList<>();
     boolean connected;
     boolean connecting;
@@ -61,6 +63,10 @@ final class App {
     String generating;
     String streamText = "";
     String streamReasoning = "";
+    /** The reply being swiped or continued as it was (null: a new one), and the reply's id once saved. */
+    private Model.Message generatingBase;
+    private long generatingId;
+    private long generatingChat;
 
     Runnable onChat = () -> {};
     Runnable onCharacters = () -> {};
@@ -223,9 +229,13 @@ final class App {
 
     void openChat(long id) {
         chatId = id;
+        parentChat = 0;
         loaded = PAGE;
         autoSelectPersona(id);
         reloadChat();
+        call("chats.parent", args("id", id), parent -> {
+            if (chatId == id && !parent.equals("null")) parentChat = Long.parseLong(parent);
+        });
     }
 
     /** Loads the open chat's messages again. */
@@ -292,6 +302,7 @@ final class App {
         character = null;
         chatId = 0;
         chatPersona = 0;
+        parentChat = 0;
         chat = new ArrayList<>();
         onChat.run();
     }
@@ -315,12 +326,17 @@ final class App {
         });
     }
 
-    /** Shows another swipe of the last reply; past the last one, generates a new one. */
-    void swipe(int delta) {
-        if (!lastIsReply() || generating != null) return;
-        Model.Message last = chat.get(chat.size() - 1);
-        int next = last.swipeId() + delta;
-        if (next < 0) return;
+    /**
+     * Shows another swipe of the last reply; past the last one, generates a new one. {@code failed}
+     * runs when the chat stays as it was.
+     */
+    void swipe(int delta, Runnable failed) {
+        Model.Message last = lastIsReply() && generating == null ? chat.get(chat.size() - 1) : null;
+        int next = last == null ? -1 : last.swipeId() + delta;
+        if (next < 0) {
+            failed.run();
+            return;
+        }
         if (next >= last.swipes().size()) {
             // A greeting alone cycles through the card's greetings, as SillyTavern's does.
             if (onlyGreeting()) {
@@ -330,7 +346,7 @@ final class App {
                 return;
             }
         }
-        call("messages.swipe", args("id", last.id(), "swipe_id", next), m -> reloadChat());
+        call("messages.swipe", args("id", last.id(), "swipe_id", next), m -> reloadChat(), failed);
     }
 
     void regenerate() {
@@ -387,6 +403,9 @@ final class App {
         generating = mode;
         streamText = "";
         streamReasoning = "";
+        generatingBase = mode.equals("new") || chat.isEmpty() ? null : chat.get(chat.size() - 1);
+        generatingId = 0;
+        generatingChat = chatId;
         onChat.run();
         flushSettings();
         call("generate.start", args("chat_id", chatId, "mode", mode), r -> poll(), this::generationEnded);
@@ -415,6 +434,7 @@ final class App {
             if (state.optBoolean("running")) {
                 streamText = state.optString("text");
                 streamReasoning = state.optString("reasoning");
+                generatingId = state.optLong("id");
                 onStream.run();
                 main.postDelayed(this::poll, POLL_MS);
                 return;
@@ -428,23 +448,28 @@ final class App {
         }, this::generationEnded);
     }
 
-    /** The chat as shown: while generating, the reply in progress is part of it. */
+    /**
+     * The chat as shown: while generating, the reply in progress is part of it. The core saves it as
+     * it streams, so a reload meanwhile brings back a copy, which the live one replaces.
+     */
     List<Model.Message> visible() {
-        if (generating == null || character == null) return chat;
+        if (!writingHere()) return chat;
         List<Model.Message> out = new ArrayList<>(chat);
-        Model.Message last = out.isEmpty() ? null : out.get(out.size() - 1);
-        boolean onLast = last != null && !generating.equals("new");
-        boolean continuing = onLast && generating.equals("continue");
-        String text = continuing ? last.text() + streamText : streamText;
-        String thoughts = continuing ? last.thoughts() + streamReasoning : streamReasoning;
-        Model.Message live = new Model.Message(onLast ? last.id() : 0, character.name(), false, false,
-                List.of(text.isEmpty() && thoughts.isEmpty() ? "..." : text), 0, List.of(thoughts));
-        if (onLast) {
-            out.set(out.size() - 1, live);
-        } else {
-            out.add(live);
-        }
+        Model.Message base = generatingBase;
+        long saved = base != null ? base.id() : generatingId;
+        if (!out.isEmpty() && saved != 0 && out.get(out.size() - 1).id() == saved) out.remove(out.size() - 1);
+        boolean continuing = base != null && generating.equals("continue");
+        String text = continuing ? base.text() + streamText : streamText;
+        String thoughts = continuing ? base.thoughts() + streamReasoning : streamReasoning;
+        // A new reply keeps id 0 while it's written, so its open reasoning stays open.
+        out.add(new Model.Message(base != null ? base.id() : 0, character.name(), false, false,
+                List.of(text.isEmpty() && thoughts.isEmpty() ? "..." : text), 0, List.of(thoughts)));
         return out;
+    }
+
+    /** A reply is being written to the open chat (not one left while it was). */
+    boolean writingHere() {
+        return generating != null && character != null && chatId == generatingChat;
     }
 
     /** o200k_base token counts of {@code texts}, worked out on the device by the core. */

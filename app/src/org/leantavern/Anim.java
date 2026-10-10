@@ -20,6 +20,8 @@ final class Anim {
     static final long DRAWER = 250;
     /** Between SillyTavern's fast (125ms) and slow (375ms) popups. */
     static final long POPUP = 200;
+    /** A message swiped off the screen, or the next one sliding in. */
+    static final long SWIPE = 200;
     /** jQuery's default for {@code slideToggle}. */
     static final long SLIDE = 400;
 

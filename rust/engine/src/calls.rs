@@ -91,6 +91,7 @@ fn characters(store: &Store, method: &str, args: &Value) -> Result<Value> {
         }
         "chats.create" => json!(new_chat(store, id(args)?)?),
         "chats.branch" => json!(branch_chat(store, id(args)?)?),
+        "chats.parent" => json!(store.chat_parent(id(args)?)?),
         "chats.recent" => {
             let a: Recent = arg(args)?;
             json!(store.recent_chats(a.max, &a.pinned)?)

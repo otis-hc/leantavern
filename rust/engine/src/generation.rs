@@ -1,5 +1,5 @@
-//! The reply being generated: at most one at a time, streamed into memory and saved to the chat
-//! when it ends (finished, failed or stopped). The app polls it.
+//! The reply being generated: at most one at a time, streamed into memory and saved to the chat as
+//! it arrives, so a crash or a broken stream keeps what came. The app polls it.
 
 use crate::api::{self, ChatMessage, Delta, Sampling};
 use crate::config::{self, Config};
@@ -10,10 +10,13 @@ use crate::{Engine, lock, prompt, world};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// The most messages a prompt reads back.
 const HISTORY: usize = 1000;
+/// While streaming, the reply is saved at most this often.
+const SAVE_EVERY: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,8 +39,10 @@ pub(crate) struct Generate {
 pub(crate) struct Job {
     chat_id: i64,
     mode: Mode,
-    /// The reply being written to; 0 for a new one.
-    target: i64,
+    /// The reply being swiped or continued, as it was before; `None` for a new one.
+    base: Option<Message>,
+    /// The reply's id; 0 until a new one is first saved.
+    id: i64,
     name: String,
     /// What a continued reply gets before the new text, as the prompt showed it.
     postfix: String,
@@ -80,15 +85,28 @@ impl Engine {
         let log = Arc::clone(&self.log);
         let task = self.runtime.spawn(async move {
             let mut seen_field = None;
+            let mut saved_at: Option<Instant> = None;
             let result = api::chat(&backend, &messages, &sampling, &log, |delta| {
-                if let Some(job) = lock(&jobs).as_mut() {
-                    match delta {
-                        Delta::Text(t) => job.text.push_str(t),
-                        Delta::Reasoning(r, field) => {
-                            job.reasoning.push_str(r);
-                            seen_field = Some(field);
-                        }
+                let mut slot = lock(&jobs);
+                let Some(job) = slot.as_mut().filter(|j| !j.finished) else {
+                    return;
+                };
+                match delta {
+                    Delta::Text(t) => job.text.push_str(t),
+                    Delta::Reasoning(r, field) => {
+                        job.reasoning.push_str(r);
+                        seen_field = Some(field);
                     }
+                }
+                if saved_at.is_some_and(|t| t.elapsed() < SAVE_EVERY) {
+                    return;
+                }
+                let saved = save(job, &lock(&store));
+                drop(slot);
+                match saved {
+                    Ok(Some(_)) => saved_at = Some(Instant::now()),
+                    Ok(None) => {}
+                    Err(e) => log.write("error", || format!("saving the reply: {e}")),
                 }
             })
             .await;
@@ -124,6 +142,7 @@ impl Engine {
         let out = json!({
             "running": !job.finished,
             "chat_id": job.chat_id,
+            "id": job.id,
             "text": job.text.as_str(),
             "reasoning": job.reasoning.as_str(),
             "error": job.error,
@@ -160,9 +179,9 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
     let persona = config::persona(store)?;
     let mut history = store.messages(a.chat_id, HISTORY, 0)?;
     let last = history.last().filter(|m| !m.is_user && !m.is_system);
-    let target = match (a.mode, last) {
-        (Mode::New, _) => 0,
-        (_, Some(m)) => m.id,
+    let base = match (a.mode, last) {
+        (Mode::New, _) => None,
+        (_, Some(m)) => Some(m.clone()),
         _ => {
             return Err(Error::Invalid(
                 "there's no reply to swipe or continue".into(),
@@ -223,7 +242,8 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
         job: Job {
             chat_id: a.chat_id,
             mode: a.mode,
-            target,
+            id: base.as_ref().map_or(0, |m| m.id),
+            base,
             name: character.name,
             postfix,
             text: Zeroizing::new(String::new()),
@@ -339,7 +359,6 @@ fn lore(
 fn sampling(s: &Config, reply_tokens: usize) -> Sampling {
     Sampling {
         max_tokens: u32::try_from(reply_tokens).unwrap_or(u32::MAX),
-        stream: s.flag("openai.stream", true),
         temperature: s.number("openai.temp", 1.0),
         top_p: s.number("openai.top_p", 1.0),
         seed: s.whole("openai.seed", -1, -1, i64::MAX),
@@ -406,32 +425,31 @@ fn prompts(s: &Config) -> (Vec<String>, Vec<prompt::Text>) {
     (order, texts)
 }
 
-/// Saves what the job produced (once, whoever gets here first: the task or `stop`).
+/// Saves what the job produced for the last time (once, whoever gets here first: the task or `stop`).
 fn finish(job: &mut Job, store: &Store, error: Option<Error>) {
     if job.finished {
         return;
     }
     job.finished = true;
     job.error = error.map(|e| e.to_string());
-    if job.text.trim().is_empty() && job.reasoning.trim().is_empty() {
-        return;
-    }
     match save(job, store) {
-        Ok(m) => job.message = Some(m),
+        Ok(m) => job.message = m,
         Err(e) => job.error = Some(e.to_string()),
     }
 }
 
-fn save(job: &Job, store: &Store) -> Result<Message> {
-    let mut m = if job.target == 0 {
-        Message {
-            chat_id: job.chat_id,
-            name: job.name.clone(),
-            ..Default::default()
-        }
-    } else {
-        store.message(job.target)?
-    };
+/// Writes the reply so far over the one saved before, built again from the base each time.
+/// Nothing is written until something has arrived.
+fn save(job: &mut Job, store: &Store) -> Result<Option<Message>> {
+    if job.text.trim().is_empty() && job.reasoning.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut m = job.base.clone().unwrap_or_else(|| Message {
+        chat_id: job.chat_id,
+        name: job.name.clone(),
+        ..Default::default()
+    });
+    m.id = job.id;
     match job.mode {
         Mode::Continue => {
             if let Some(text) = m.swipes.get_mut(m.swipe_id) {
@@ -453,5 +471,6 @@ fn save(job: &Job, store: &Store) -> Result<Message> {
         }
     }
     m.id = store.save_message(&m)?;
-    Ok(m)
+    job.id = m.id;
+    Ok(Some(m))
 }

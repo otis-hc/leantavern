@@ -64,7 +64,6 @@ pub(crate) struct ChatMessage {
 #[derive(Debug, Clone)]
 pub(crate) struct Sampling {
     pub(crate) max_tokens: u32,
-    pub(crate) stream: bool,
     pub(crate) temperature: f64,
     pub(crate) top_p: f64,
     /// Negative: random.
@@ -77,7 +76,6 @@ impl Default for Sampling {
     fn default() -> Self {
         Self {
             max_tokens: 300,
-            stream: true,
             temperature: 1.0,
             top_p: 1.0,
             seed: -1,
@@ -114,8 +112,7 @@ pub(crate) async fn models(backend: &Backend, log: &Log) -> Result<Vec<String>> 
     Ok(ids)
 }
 
-/// Runs one chat completion, handing the reply to `on_delta` piece by piece (all at once when not
-/// streaming).
+/// Runs one chat completion, streamed, handing the reply to `on_delta` piece by piece.
 pub(crate) async fn chat(
     backend: &Backend,
     messages: &[ChatMessage],
@@ -139,21 +136,6 @@ pub(crate) async fn chat(
         .header("content-type", "application/json")
         .body(body.to_vec());
     let response = send(backend, request, log).await?;
-
-    if !sampling.stream {
-        let body = read(response).await?;
-        log.write("response body", || log::body(&body));
-        let parsed: Value = serde_json::from_slice(&body)?;
-        let message = parsed
-            .pointer("/choices/0/message")
-            .ok_or_else(|| response_error(&parsed))?;
-        if let Some((r, field)) = reasoning(message) {
-            on_delta(Delta::Reasoning(r, field));
-        }
-        on_delta(Delta::Text(text(message)));
-        return Ok(());
-    }
-
     let mut raw = log.on().then(|| Zeroizing::new(Vec::new()));
     let result = events(response, &mut on_delta, raw.as_deref_mut()).await;
     if let Some(raw) = raw {
@@ -267,7 +249,6 @@ fn request_body(
     }
     body.insert("messages".into(), messages_json(messages, reasoning_field));
     body.insert("max_tokens".into(), json!(s.max_tokens));
-    body.insert("stream".into(), json!(s.stream));
     for (name, value, default) in [
         ("temperature", s.temperature, neutral.temperature),
         ("top_p", s.top_p, neutral.top_p),
@@ -291,6 +272,8 @@ fn request_body(
     for key in &extra.exclude {
         body.remove(key);
     }
+    // Replies are only read as streams (and saved as they come): extra parameters can't turn it off.
+    body.insert("stream".into(), json!(true));
     Value::Object(body)
 }
 
@@ -384,13 +367,6 @@ fn sensitive_header(name: &str) -> bool {
     ["auth", "key", "token", "secret", "cookie"]
         .iter()
         .any(|part| name.contains(part))
-}
-
-fn response_error(response: &Value) -> Error {
-    response.get("error").map_or_else(
-        || Error::Invalid("server response has no assistant message".into()),
-        |e| Error::Invalid(format!("server error: {}", error_text(e))),
-    )
 }
 
 fn error_text(e: &Value) -> String {
@@ -593,8 +569,11 @@ mod tests {
                 ..Default::default()
             },
             &Extra {
-                body: Map::from_iter([("top_k".to_owned(), json!(40))]),
-                exclude: vec!["stream".into()],
+                body: Map::from_iter([
+                    ("top_k".to_owned(), json!(40)),
+                    ("stream".to_owned(), json!(false)),
+                ]),
+                exclude: vec!["max_tokens".into()],
                 headers: Vec::new(),
             },
             REASONING_FIELDS[0],
@@ -602,7 +581,8 @@ mod tests {
         assert_eq!(changed.get("temperature"), Some(&json!(temperature)));
         assert_eq!(changed.get("model"), Some(&json!("m")));
         assert_eq!(changed.get("top_k"), Some(&json!(40)));
-        assert_eq!(changed.get("stream"), None);
+        assert_eq!(changed.get("max_tokens"), None);
+        assert_eq!(changed.get("stream"), Some(&json!(true)));
         assert_eq!(changed.as_object().unwrap().len(), 5);
     }
 

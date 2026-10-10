@@ -180,8 +180,13 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
-    /// Answers one chat completion with `reply` streamed in two pieces; returns the request head.
-    fn serve_once(listener: TcpListener, reply: String) -> std::thread::JoinHandle<String> {
+    /// Answers one chat completion with `reply` streamed in two pieces, the second once `gate`
+    /// opens; returns the request head.
+    fn serve_once(
+        listener: TcpListener,
+        reply: String,
+        gate: std::sync::mpsc::Receiver<()>,
+    ) -> std::thread::JoinHandle<String> {
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -201,29 +206,33 @@ mod tests {
                 .take(u64::try_from(length).unwrap())
                 .read_to_end(&mut Vec::new())
                 .unwrap();
-            let mut body = String::new();
-            for piece in <[&str; 2]>::from(reply.split_at(reply.len() / 2)) {
-                let event = json!({"choices": [{"delta": {"content": piece}}]});
-                body.push_str("data: ");
-                body.push_str(&event.to_string());
-                body.push_str("\n\n");
-            }
-            body.push_str("data: [DONE]\n\n");
             let mut stream = stream;
-            write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
+            // No length: the body runs until the connection closes.
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let event = |piece: &str| json!({"choices": [{"delta": {"content": piece}}]});
+            let (first, second) = reply.split_at(reply.len() / 2);
+            write!(stream, "data: {}\n\n", event(first)).unwrap();
+            stream.flush().unwrap();
+            gate.recv().unwrap();
+            write!(stream, "data: {}\n\ndata: [DONE]\n\n", event(second)).unwrap();
             head
         })
     }
 
     #[test]
-    fn a_reply_streams_into_the_chat_without_identifying_headers() {
+    fn a_reply_is_saved_while_it_streams_without_identifying_headers() {
         let mut rng = rand::rng();
         let reply: String = (0..rng.random_range(20..200))
             .map(|_| rng.random_range('a'..='z'))
             .collect();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let server = serve_once(listener, reply.clone());
+        let (open, gate) = std::sync::mpsc::channel();
+        let server = serve_once(listener, reply.clone(), gate);
 
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::open(dir.path(), &rng.random()).unwrap();
@@ -240,6 +249,29 @@ mod tests {
         let chat = call("chats.open", json!({"id": character}));
         call("messages.send", json!({"chat_id": chat, "text": "hello"}));
         call("generate.start", json!({"chat_id": chat, "mode": "new"}));
+        let texts = || -> Vec<String> {
+            let messages = call("messages.list", json!({"chat_id": chat}));
+            messages
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| {
+                    m.pointer("/swipes/0")
+                        .and_then(Value::as_str)
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect()
+        };
+        let half = &reply[..reply.len() / 2];
+        while texts().last().map(String::as_str) != Some(half) {
+            assert_eq!(
+                call("generate.poll", Value::Null).get("running"),
+                Some(&json!(true))
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        open.send(()).unwrap();
         let done = loop {
             let state = call("generate.poll", Value::Null);
             if state.get("running") == Some(&json!(false)) {
@@ -249,14 +281,7 @@ mod tests {
         };
         assert_eq!(done.get("error"), Some(&Value::Null));
 
-        let messages = call("messages.list", json!({"chat_id": chat}));
-        let texts: Vec<&str> = messages
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| m.pointer("/swipes/0").and_then(Value::as_str).unwrap())
-            .collect();
-        assert_eq!(texts, ["Hi User.", "hello", reply.as_str()]);
+        assert_eq!(texts(), ["Hi User.", "hello", reply.as_str()]);
         let head = server.join().unwrap().to_ascii_lowercase();
         assert!(head.starts_with("post /v1/chat/completions "), "{head}");
         assert!(head.contains("authorization: bearer k3y"));

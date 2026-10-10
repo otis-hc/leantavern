@@ -279,6 +279,10 @@ final class Shell {
         option(menu, Icon.COMMENTS, "Start new chat", app::newChat);
         option(menu, Icon.XMARK, "Close chat", app::closeChat);
         option(menu, Icon.ADDRESS_BOOK, "Manage chat files", () -> Popups.chatHistory(this));
+        if (app.parentChat != 0) {
+            long parent = app.parentChat;
+            option(menu, Icon.LEFT_LONG, "Back to parent chat", () -> app.openChat(parent));
+        }
         option(menu, Icon.TRASH, "Delete last message", () -> {
             if (!app.chat.isEmpty()) {
                 Model.Message last = app.chat.get(app.chat.size() - 1);
