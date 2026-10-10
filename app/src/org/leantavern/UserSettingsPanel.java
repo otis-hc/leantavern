@@ -39,6 +39,12 @@ final class UserSettingsPanel implements Shell.Panel {
     /** Where the keys live, and whether opening the data needs a fingerprint, face or the screen lock. */
     private static void security(Shell shell, Form f) {
         f.standout("Security");
+        f.checkNote(MainActivity.SCREENSHOTS, "Allow screenshots", false,
+                "Lets screenshots and screen recordings capture the app, and shows its preview in Recents. Never "
+                        + "while it's locked.").setListener(on -> {
+                            shell.app.settings.put(MainActivity.SCREENSHOTS, on);
+                            if (shell.c instanceof MainActivity activity) activity.allowScreenshots(on);
+                        });
         App.Security security = shell.app.security;
         if (security == null) {
             f.note("Key protection is only available on the phone.");

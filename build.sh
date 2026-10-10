@@ -21,6 +21,7 @@ JAR=$SDK/platforms/android-$API/android.jar
 LLVM=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 KS=${LEANTAVERN_KEYSTORE:-$HOME/.config/leantavern/release.jks}
 APK=build/leantavern.apk
+TARGET=${CARGO_TARGET_DIR:-target}/aarch64-linux-android/release
 
 mkdir -p build
 # Intermediates live here only while building.
@@ -39,10 +40,10 @@ export RANLIB_aarch64_linux_android=$LLVM/llvm-ranlib
 # aws-lc-fips-sys generates its bindings at build time, against the NDK's headers.
 export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android$MIN_SDK --sysroot=$LLVM/../sysroot"
 cargo build -q -p bridge --release --locked -j "$JOBS" --target aarch64-linux-android
-cp target/aarch64-linux-android/release/libbridge.so "$OUT/lib/arm64-v8a/"
+cp "$TARGET/libbridge.so" "$OUT/lib/arm64-v8a/"
 # AWS-LC's FIPS module is a shared library of its own (the module boundary), loaded by the bridge.
 FIPS=$("$LLVM/llvm-readelf" -d "$OUT/lib/arm64-v8a/libbridge.so" | grep -o 'libaws_lc_fips[^]]*\.so')
-cp "$(ls -t target/aarch64-linux-android/release/build/aws-lc-fips-sys-*/out/build/artifacts/"$FIPS" | head -1)" "$OUT/lib/arm64-v8a/"
+cp "$(ls -t "$TARGET"/build/aws-lc-fips-sys-*/out/build/artifacts/"$FIPS" | head -1)" "$OUT/lib/arm64-v8a/"
 
 "$BT/aapt2" compile --dir app/res -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$JAR" -A app/assets \

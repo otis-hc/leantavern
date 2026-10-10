@@ -59,10 +59,13 @@ final class App {
     /** Counts connection checks, so a stale one's answer is dropped. */
     private int connection;
 
-    /** The generation in flight: its mode ("new", "swipe", "continue") and the text so far. */
+    /** The generation in flight: its mode ("new", "swipe", "continue"), the text so far, and its reasoning. */
     String generating;
-    String streamText = "";
-    String streamReasoning = "";
+    private String streamText = "";
+    private String streamReasoning = "";
+    /** Whether the model is reasoning right now, and for how long it has so far. */
+    boolean streamThinking;
+    private long streamThoughtMs;
     /** The reply being swiped or continued as it was (null: a new one), and the reply's id once saved. */
     private Model.Message generatingBase;
     private long generatingId;
@@ -88,6 +91,7 @@ final class App {
             main.postDelayed(flushSettings, SAVE_DELAY_MS);
         });
         migrateProxy();
+        if (profiles().length() == 0) addProfile("Main");
     }
 
     /**
@@ -401,8 +405,7 @@ final class App {
     private void generate(String mode) {
         if (character == null || generating != null || core == null) return;
         generating = mode;
-        streamText = "";
-        streamReasoning = "";
+        clearStream();
         generatingBase = mode.equals("new") || chat.isEmpty() ? null : chat.get(chat.size() - 1);
         generatingId = 0;
         generatingChat = chatId;
@@ -413,9 +416,15 @@ final class App {
 
     private void generationEnded() {
         generating = null;
+        clearStream();
+        onChat.run();
+    }
+
+    private void clearStream() {
         streamText = "";
         streamReasoning = "";
-        onChat.run();
+        streamThinking = false;
+        streamThoughtMs = 0;
     }
 
     void stop() {
@@ -434,14 +443,15 @@ final class App {
             if (state.optBoolean("running")) {
                 streamText = state.optString("text");
                 streamReasoning = state.optString("reasoning");
+                streamThinking = state.optBoolean("thinking");
+                streamThoughtMs = state.optLong("thought_ms");
                 generatingId = state.optLong("id");
                 onStream.run();
                 main.postDelayed(this::poll, POLL_MS);
                 return;
             }
             generating = null;
-            streamText = "";
-            streamReasoning = "";
+            clearStream();
             if (!state.isNull("error")) onError.accept(state.optString("error"));
             if (!state.isNull("warning")) onWarning.accept(state.optString("warning"));
             reloadChat();
@@ -461,15 +471,44 @@ final class App {
         boolean continuing = base != null && generating.equals("continue");
         String text = continuing ? base.text() + streamText : streamText;
         String thoughts = continuing ? base.thoughts() + streamReasoning : streamReasoning;
+        long thoughtMs = (continuing ? base.thoughtTime() : 0) + streamThoughtMs;
         // A new reply keeps id 0 while it's written, so its open reasoning stays open.
         out.add(new Model.Message(base != null ? base.id() : 0, character.name(), false, false,
-                List.of(text.isEmpty() && thoughts.isEmpty() ? "..." : text), 0, List.of(thoughts)));
+                List.of(text), 0, List.of(thoughts), List.of(thoughtMs)));
         return out;
+    }
+
+    /** The id the reply being written is saved under (0 until it first is). */
+    long liveId() {
+        return generatingBase != null ? generatingBase.id() : generatingId;
     }
 
     /** A reply is being written to the open chat (not one left while it was). */
     boolean writingHere() {
         return generating != null && character != null && chatId == generatingChat;
+    }
+
+    /** Tokens the prompts take in the open chat before any of its messages: card, persona, lore, prompts. */
+    void promptTokens(Consumer<Long> done) {
+        flushSettings();
+        run(() -> Long.parseLong(core.call("prompt.tokens", args("chat_id", chatId).toString())), done);
+    }
+
+    /**
+     * Tokens by prompt ({@code ids}, plus "chatHistory") and in total for the open chat's next
+     * request: {@code {prompts: {id: n}, total}}, or {@code {error}} when it couldn't be built.
+     */
+    void promptBreakdown(List<String> ids, Consumer<JSONObject> done) {
+        flushSettings();
+        long chat = chatId;
+        run(() -> {
+            try {
+                return new JSONObject(core.call("prompt.breakdown", args("chat_id", chat, "ids", new JSONArray(ids))
+                        .toString()));
+            } catch (Exception e) {
+                return args("error", e.getMessage());
+            }
+        }, done);
     }
 
     /** o200k_base token counts of {@code texts}, worked out on the device by the core. */
@@ -694,6 +733,107 @@ final class App {
         for (long b : activeBooks()) if (b != id) next.put(b);
         if (active) next.put(id);
         settings.put("world_info.active", next);
+    }
+
+    // --- API connections ---
+
+    /**
+     * Connection profiles: {@code [{id, name, url, model, include_body, exclude_body, include_headers,
+     * keys: [{id, label}], key}]}. Each key's value lives in the core as the secret "api.key.<id>". AI
+     * Response Configuration presets don't touch them, so either can change without the other.
+     */
+    static final String PROFILES = "api.profiles";
+    private static final String PROFILE = "api.profile";
+
+    JSONArray profiles() {
+        return settings.array(PROFILES);
+    }
+
+    /** The selected profile, else the first; null only before one exists. */
+    JSONObject profile() {
+        JSONArray all = profiles();
+        String id = settings.string(PROFILE, "");
+        for (int i = 0; i < all.length(); i++) {
+            if (all.optJSONObject(i).optString("id").equals(id)) return all.optJSONObject(i);
+        }
+        return all.optJSONObject(0);
+    }
+
+    boolean hasApi() {
+        JSONObject p = profile();
+        return p != null && !p.optString("url").isBlank();
+    }
+
+    /** Saves changes made to the profiles in place. */
+    void saveProfiles() {
+        settings.put(PROFILES, profiles());
+    }
+
+    /** Adds a profile (a copy of {@code from}'s server, without its keys, when given) and selects it. */
+    void addProfile(String name, JSONObject from) {
+        JSONObject p = new JSONObject();
+        try {
+            if (from != null) {
+                for (String k : new String[] {"url", "model", "include_body", "exclude_body", "include_headers"}) {
+                    p.put(k, from.opt(k));
+                }
+            }
+            p.put("id", newId()).put("name", name).put("keys", new JSONArray()).put("key", "");
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        JSONArray all = profiles();
+        all.put(p);
+        settings.put(PROFILES, all);
+        selectProfile(p.optString("id"));
+    }
+
+    void addProfile(String name) {
+        addProfile(name, null);
+    }
+
+    /** Switches to another profile and checks its server, as connecting by hand would. */
+    void selectProfile(String id) {
+        settings.put(PROFILE, id);
+        disconnect();
+        onConnection.run();
+        if (hasApi()) connect();
+    }
+
+    /** Deletes a profile and its keys; the last one gives way to an empty one. */
+    void deleteProfile(String id) {
+        JSONArray all = profiles();
+        JSONArray kept = new JSONArray();
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject p = all.optJSONObject(i);
+            if (!p.optString("id").equals(id)) {
+                kept.put(p);
+                continue;
+            }
+            JSONArray keys = p.optJSONArray("keys");
+            for (int k = 0; keys != null && k < keys.length(); k++) {
+                setSecret(keySecret(keys.optJSONObject(k).optString("id")), "", null);
+            }
+        }
+        settings.put(PROFILES, kept);
+        if (kept.length() == 0) {
+            addProfile("Main");
+        } else {
+            selectProfile(kept.optJSONObject(0).optString("id"));
+        }
+    }
+
+    static String keySecret(String keyId) {
+        return "api.key." + keyId;
+    }
+
+    /** A short random id for a profile or a key (the core accepts 1 to 32 letters and digits). */
+    static String newId() {
+        String digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+        java.security.SecureRandom random = new java.security.SecureRandom();
+        StringBuilder id = new StringBuilder();
+        for (int i = 0; i < 12; i++) id.append(digits.charAt(random.nextInt(digits.length())));
+        return id.toString();
     }
 
     // --- API ---

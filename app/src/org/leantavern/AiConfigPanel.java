@@ -22,6 +22,8 @@ final class AiConfigPanel implements Shell.Panel {
     private static final String PRESET = "openai.preset";
     private static final String PRESETS = "openai.presets";
     private static final String DEFAULT = "Default";
+    private static final String CONTEXT = "openai.max_context";
+    private static final String REPLY = "openai.max_tokens";
 
     private final Shell shell;
     private final Settings settings;
@@ -192,6 +194,29 @@ final class AiConfigPanel implements Shell.Panel {
                 ((MainActivity) shell.c).documents.save(name + ".json", "application/json", data));
     }
 
+    /**
+     * A context size that leaves no room for the chat once the prompts (in the open chat) and the
+     * max response are in can't be set: the value just changed moves to the nearest one that fits.
+     */
+    private void fitTokens(boolean contextChanged) {
+        shell.app.promptTokens(prompts -> {
+            long size = (long) settings.number(CONTEXT, 0);
+            long max = (long) settings.number(REPLY, 300);
+            if (size <= 0 || max + prompts + 1 <= size) return;
+            long room = size - prompts - 1;
+            if (!contextChanged && room >= 0) {
+                reply.setText(String.valueOf(room));
+                shell.error("Max response lowered to " + room + ": the prompts take " + prompts
+                        + " tokens of the " + size + "-token context size.");
+            } else {
+                long needed = max + prompts + 1;
+                context.setText(String.valueOf(needed));
+                shell.error("Context size raised to " + needed + ": the prompts take " + prompts
+                        + " tokens and the max response " + max + ". 0 is unlimited.");
+            }
+        });
+    }
+
     private static void button(Form f, LinearLayout r, char icon, Runnable action) {
         r.addView(Ui.menuButton(f.c, icon, null, action), Ui.margins(f.c, Ui.wrap(), 4, 0, 0, 0));
     }
@@ -201,10 +226,23 @@ final class AiConfigPanel implements Shell.Panel {
     /** The Quick Prompts fields, kept in step with edits made in the prompt manager. */
     private final Map<String, EditText> quick = new HashMap<>();
 
+    private EditText context;
+    private EditText reply;
+    private PromptManager prompts;
+
+    @Override
+    public void shown() {
+        prompts.recount();
+    }
+
     private void build(Form f) {
         f.standout("Response");
-        f.cells(new String[] {"Context size (tokens)", "Max response (tokens)"},
-                f.numberField("openai.max_context", "4095"), f.numberField("openai.max_tokens", "300"));
+        context = f.numberField(CONTEXT, "0", false, () -> fitTokens(true));
+        reply = f.numberField(REPLY, "300", false, () -> fitTokens(false));
+        f.cells(new String[] {"Context size (tokens)", "Max response (tokens)"}, context, reply);
+        f.note("0 is unlimited: the chat history isn't trimmed to a size, and no reply limit is sent "
+                + "(the server decides). Otherwise the prompts, the max response and at least one more "
+                + "token must fit in the context size.");
 
         f.standout("Sampling");
         f.rangeBlock(new Form.Spec("openai.temp", "Temperature", 0, 2, 0.01, 1));
@@ -257,7 +295,7 @@ final class AiConfigPanel implements Shell.Panel {
             d.checkNote("openai.squash_system_messages", "Squash system messages", false,
                     "Join system messages that follow each other into one. Example dialogues stay as they are.");
         });
-        PromptManager.add(shell, f, key -> {
+        prompts = PromptManager.add(shell, f, key -> {
             EditText field = quick.get(key);
             if (field != null) field.setText(settings.string(key, ""));
         });

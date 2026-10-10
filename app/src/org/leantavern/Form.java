@@ -170,8 +170,16 @@ final class Form {
 
     /** {@link #number}, not yet placed. */
     EditText numberField(String key, String def) {
+        return numberField(key, def, true, null);
+    }
+
+    /**
+     * {@code committed} runs once the number is done with (the field left, or the keyboard's action
+     * key), after a blank one has gone back to its default.
+     */
+    EditText numberField(String key, String def, boolean signed, Runnable committed) {
         EditText e = bind(Ui.textPole(c, def, 1), key, def);
-        e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER | (signed ? InputType.TYPE_NUMBER_FLAG_SIGNED : 0));
         // Left empty (or just "-"), the field goes back to its default instead of sitting blank.
         Runnable restore = () -> {
             try {
@@ -179,6 +187,7 @@ final class Form {
             } catch (NumberFormatException invalid) {
                 e.setText(def);
             }
+            if (committed != null) committed.run();
         };
         e.setOnFocusChangeListener((v, focused) -> {
             if (!focused) restore.run();

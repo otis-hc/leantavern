@@ -4,5 +4,9 @@ package org.leantavern;
 class MainActivity extends android.app.Activity {
     Documents documents;
 
+    static final String SCREENSHOTS = "security.screenshots";
+
     void documentSaved() {}
+
+    void allowScreenshots(boolean on) {}
 }

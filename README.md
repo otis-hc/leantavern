@@ -107,7 +107,12 @@ the data ever leaves the device, and they cost storage on every message.
   vLLM, Ollama, LM Studio, etc.) in their OpenAI-compatible mode.
 - Not supported: SillyTavern's Text Completion APIs and provider-specific modes. Text Completion
   presets and the samplers order list are left out, along with other settings that only apply there.
-- Samplers beyond Temperature and Top P are under *API Connections → Additional Parameters*.
+- **Connection profiles**: save each server as a connection (endpoint, model, extra parameters)
+  with as many named keys as you like, and switch connections from *API Connections* or the chat's
+  ☰ menu. Connections and AI Response Configuration presets are independent, so either can change
+  without the other.
+- Samplers beyond Temperature and Top P are under *API Connections → Additional Parameters*, per
+  connection.
 
 </details>
 
@@ -117,7 +122,8 @@ the data ever leaves the device, and they cost storage on every message.
 - **Chat**: send, stream, stop, regenerate, continue, swipes, edit in place, move and delete
   messages, rename, branches (and back to the parent chat), multiple chats per character, a
   recent-chats list with pinning. Replies always stream, and are saved as they arrive, so a broken
-  stream or a crash keeps what came
+  stream or a crash keeps what came. Reasoning shows under "Thinking..." while it streams, then
+  how long it took
 - **Characters**: create and edit V2 card fields, Advanced Definitions (prompt overrides, Character's
   Note at depth), tags, favorites, Tags as Folders, sorting and search
 - **Personas**: multiple personas, description positions, connections (default, per character,
@@ -184,8 +190,9 @@ export ANDROID_NDK_HOME=~/opt/android-ndk
 ```
 
 - The TLS module (AWS-LC FIPS) needs **Go, CMake and Perl** to build.
-- On first run, a signing keystore is created at `~/.config/leantavern/release.jks`. **Keep it.**
-  Updates must be signed with the same key.
+- On first run, a signing keystore is created at `~/.config/leantavern/release.jks` (or
+  `$LEANTAVERN_KEYSTORE`). **Keep it.** Updates must be signed with the same key.
+- `CARGO_TARGET_DIR` is honored, if you keep build output elsewhere.
 - `JOBS` sets build parallelism (default 2).
 
 ### Previewing the UI without a device

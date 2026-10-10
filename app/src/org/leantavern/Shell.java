@@ -51,6 +51,9 @@ final class Shell {
     interface Panel {
         View view();
 
+        /** The drawer was opened: a chance to catch up with what changed while it was closed. */
+        default void shown() {}
+
         /** Fill the screen's height instead of only what the content needs. */
         default boolean fullHeight() {
             return false;
@@ -172,7 +175,11 @@ final class Shell {
         open = d;
         icons[d.ordinal()].setAlpha(1f);
         Panel panel = panels[d.ordinal()];
-        if (panel == null) panel = panels[d.ordinal()] = d.make.apply(this);
+        if (panel == null) {
+            panel = panels[d.ordinal()] = d.make.apply(this);
+        } else {
+            panel.shown();
+        }
         FrameLayout frame = new FrameLayout(c);
         GradientDrawable bg = Ui.box(c, St.BLUR_TINT, 0);
         float r = Ui.dp(c, 20);
@@ -291,9 +298,32 @@ final class Shell {
         });
         option(menu, Icon.REPEAT, "Regenerate", app::regenerate);
         option(menu, Icon.ARROW_RIGHT, "Continue", app::continueReply);
+        if (app.profiles().length() > 1) {
+            option(menu, Icon.PLUG, "Connection: " + app.profile().optString("name"), this::switchConnection);
+        }
         // Just above the send form, which grows with the text in it.
         int above = Math.max(form.getHeight(), Ui.dp(c, St.FORM_BLOCK)) + Ui.dp(c, 2);
         root.showAt(menu, Gravity.START | Gravity.BOTTOM, Ui.dp(c, 2), above);
+    }
+
+    /** The connection profiles, to switch to another without opening API Connections. */
+    private void switchConnection() {
+        LinearLayout list = Ui.column(c);
+        org.json.JSONArray all = app.profiles();
+        for (int i = 0; i < all.length(); i++) {
+            org.json.JSONObject p = all.optJSONObject(i);
+            boolean current = p == app.profile();
+            android.text.SpannableString model = new android.text.SpannableString(p.optString("model").trim());
+            model.setSpan(new android.text.style.ForegroundColorSpan(St.EM), 0, model.length(), 0);
+            CharSequence label = android.text.TextUtils.concat(p.optString("name"), "  ", model);
+            TextView item = Ui.menuButton(c, current ? Icon.CHECK : Icon.PLUG, label, () -> {
+                root.dismiss();
+                if (!current) app.selectProfile(p.optString("id"));
+            });
+            item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            list.addView(item, Ui.margins(c, Ui.fill(), 0, 3, 0, 3));
+        }
+        root.show(Popups.frame(this, "Switch connection", list), false);
     }
 
     private void option(LinearLayout menu, char glyph, String label, Runnable action) {

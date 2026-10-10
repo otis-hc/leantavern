@@ -1,6 +1,6 @@
 package org.leantavern;
 
-import android.graphics.Typeface;
+import android.text.SpannableString;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
@@ -14,79 +14,105 @@ import android.text.style.TypefaceSpan;
 final class Markup {
     private Markup() {}
 
+    private static final int ITALIC = 1, BOLD = 2, QUOTE = 4, CODE = 8;
+    /** Set while italics opened inside a quote: as in SillyTavern's CSS, the inner one gives the color. */
+    private static final int ITALIC_INSIDE = 16;
+
     static CharSequence format(String text) {
+        return format(text, false);
+    }
+
+    /**
+     * {@code live}: the text is still arriving, so a marker still waiting for its pair styles the rest
+     * instead of showing as a symbol and jumping away when the pair comes.
+     */
+    static CharSequence format(String text, boolean live) {
+        int[] marks = marks(text, live);
         SpannableStringBuilder out = new SpannableStringBuilder();
-        int italicFrom = -1, boldFrom = -1, quoteFrom = -1;
+        int style = 0, runStart = 0;
         for (int i = 0; i < text.length(); i++) {
-            char ch = text.charAt(i);
-            if (ch == '`') {
-                int end = text.indexOf('`', i + 1);
-                if (end > i) {
-                    int from = out.length();
-                    out.append(text, i + 1, end);
-                    out.setSpan(new TypefaceSpan("monospace"), from, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    i = end;
-                    continue;
-                }
-            }
-            if (ch == '*' && i + 1 < text.length() && text.charAt(i + 1) == '*') {
-                if (boldFrom < 0) {
-                    if (text.indexOf("**", i + 2) < 0) {
-                        out.append("**");
-                        i++;
-                        continue;
-                    }
-                    boldFrom = out.length();
-                } else {
-                    style(out, boldFrom, Typeface.BOLD, italicFrom >= 0);
-                    boldFrom = -1;
-                }
-                i++;
+            int mark = marks[i];
+            if (mark == 0) {
+                out.append(text.charAt(i));
                 continue;
             }
-            if (ch == '*') {
-                if (italicFrom < 0) {
-                    if (text.indexOf('*', i + 1) < 0) {
-                        out.append(ch);
-                        continue;
-                    }
-                    italicFrom = out.length();
-                } else {
-                    style(out, italicFrom, Typeface.ITALIC, boldFrom >= 0);
-                    out.setSpan(new ForegroundColorSpan(St.EM), italicFrom, out.length(),
-                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    italicFrom = -1;
-                }
-                continue;
+            // Quotes stay visible, inside their own color.
+            boolean closingQuote = mark == QUOTE && (style & QUOTE) != 0;
+            if (closingQuote) out.append(text.charAt(i));
+            style(out, runStart, style);
+            runStart = out.length();
+            style ^= mark;
+            if (mark == ITALIC || mark == QUOTE) {
+                boolean inside = mark == ITALIC && (style & (ITALIC | QUOTE)) == (ITALIC | QUOTE);
+                style = inside ? style | ITALIC_INSIDE : style & ~ITALIC_INSIDE;
             }
-            if (ch == '"' || ch == '“' || ch == '”') {
-                if (quoteFrom < 0) {
-                    quoteFrom = out.length();
-                    out.append(ch);
-                } else {
-                    out.append(ch);
-                    out.setSpan(new ForegroundColorSpan(St.QUOTE), quoteFrom, out.length(),
-                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    quoteFrom = -1;
-                }
-                continue;
-            }
-            out.append(ch);
+            if (mark == QUOTE && !closingQuote) out.append(text.charAt(i));
+            if (mark == BOLD) i++;
         }
-        if (boldFrom >= 0 && (italicFrom < 0 || boldFrom >= italicFrom)) out.insert(boldFrom, "**");
-        if (italicFrom >= 0) out.insert(italicFrom, "*");
-        if (boldFrom >= 0 && italicFrom >= 0 && boldFrom < italicFrom) out.insert(boldFrom, "**");
+        style(out, runStart, style);
         return out;
     }
 
-    private static void style(SpannableStringBuilder out, int from, int style, boolean alsoOther) {
-        boolean bold = style == Typeface.BOLD || alsoOther;
-        boolean italic = style == Typeface.ITALIC || alsoOther;
-        out.setSpan(new TypefaceSpan(St.font(bold, italic)), from, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    /**
+     * Which characters toggle a style (by index, 0: plain text). Markers pair up in order; one left
+     * over is plain text, or when {@code live} opens a style that runs to the end.
+     */
+    private static int[] marks(String text, boolean live) {
+        int[] marks = new int[text.length()];
+        int[] last = new int[CODE + 1];
+        int[] count = new int[CODE + 1];
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            int mark;
+            if (ch == '`') {
+                int end = text.indexOf('`', i + 1);
+                if (end < 0 && !live) continue;
+                marks[i] = CODE;
+                if (end < 0) break;
+                marks[end] = CODE;
+                i = end;
+                continue;
+            } else if (ch == '*') {
+                mark = i + 1 < text.length() && text.charAt(i + 1) == '*' ? BOLD : ITALIC;
+            } else if (ch == '"' || ch == '“' || ch == '”') {
+                mark = QUOTE;
+            } else {
+                continue;
+            }
+            marks[i] = mark;
+            last[mark] = i;
+            count[mark]++;
+            if (mark == BOLD) i++;
+        }
+        if (!live) {
+            for (int mark : new int[] {ITALIC, BOLD, QUOTE}) if (count[mark] % 2 == 1) marks[last[mark]] = 0;
+        }
+        return marks;
+    }
+
+    private static void style(SpannableStringBuilder out, int from, int style) {
+        int to = out.length();
+        if (style == 0 || from >= to) return;
+        boolean bold = (style & BOLD) != 0, italic = (style & ITALIC) != 0;
+        if ((style & CODE) != 0) {
+            span(out, new TypefaceSpan("monospace"), from, to);
+        } else if (bold || italic) {
+            span(out, new TypefaceSpan(St.font(bold, italic)), from, to);
+        }
+        boolean quote = (style & QUOTE) != 0;
+        if (italic && (!quote || (style & ITALIC_INSIDE) != 0)) {
+            span(out, new ForegroundColorSpan(St.EM), from, to);
+        } else if (quote) {
+            span(out, new ForegroundColorSpan(St.QUOTE), from, to);
+        }
+    }
+
+    private static void span(SpannableStringBuilder out, Object span, int from, int to) {
+        out.setSpan(span, from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
     static CharSequence bold(String text) {
-        android.text.SpannableString s = new android.text.SpannableString(text);
+        SpannableString s = new SpannableString(text);
         s.setSpan(new TypefaceSpan(St.font(true, false)), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return s;
     }

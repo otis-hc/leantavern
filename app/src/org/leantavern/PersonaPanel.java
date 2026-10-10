@@ -1,6 +1,11 @@
 package org.leantavern;
 
-import android.text.TextUtils;
+import android.graphics.Typeface;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
@@ -123,69 +128,79 @@ final class PersonaPanel implements Shell.Panel {
                 row.setGravity(Gravity.TOP);
                 list.addView(row, Ui.fill());
             }
-            row.addView(tile(p, on), Ui.weight(1));
+            row.addView(tile(p, on), Ui.margins(shell.c, Ui.weight(1), 2, 2, 2, 2));
         }
         if (row != null) for (int i = shown.size() % perRow; i > 0 && i < perRow; i++) row.addView(new View(shell.c), Ui.weight(1));
     }
 
-    /** List view: avatar, name with its connection badges, the start of the description. */
+    /** List view: avatar, then one line of name, title and badges over the start of the description. */
     private View entry(Model.Persona p, boolean selected) {
         var c = shell.c;
         LinearLayout r = Ui.row(c);
-        r.setGravity(Gravity.TOP);
-        r.setPadding(Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5));
+        r.setPadding(Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 12), Ui.dp(c, 6));
         r.setBackground(Ui.box(c, selected ? St.WHITE30 : St.BLACK30, 10));
-        r.addView(new Avatar(c, shell.app.userAvatar, 46), Ui.margins(c, Ui.wrap(), 0, 0, 8, 0));
+        r.addView(new Avatar(c, shell.app.userAvatar, 46), Ui.margins(c, Ui.wrap(), 0, 0, 10, 0));
         LinearLayout text = Ui.column(c);
-        LinearLayout name = Ui.row(c);
-        name.addView(Ui.oneLine(Ui.bold(Ui.body(c, p.name()))), Ui.weight(1));
-        badges(name, p);
+        LinearLayout head = Ui.row(c);
+        SpannableStringBuilder line = new SpannableStringBuilder(p.name());
+        line.setSpan(new StyleSpan(Typeface.BOLD), 0, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         if (!p.title().isEmpty()) {
-            TextView title = Ui.oneLine(Ui.small(c, p.title()));
-            title.setAlpha(0.8f);
-            name.addView(title, Ui.margins(c, Ui.wrap(), 6, 0, 0, 0));
+            int from = line.length();
+            line.append("  ").append(p.title());
+            line.setSpan(new RelativeSizeSpan(0.85f), from, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            line.setSpan(new ForegroundColorSpan(St.EM), from, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
-        text.addView(name, Ui.fill());
-        TextView description = Ui.text(c, p.description().isEmpty() ? "[No description]" : p.description(),
-                St.FONT * 0.85f, St.EM);
-        description.setMaxLines(2);
-        description.setEllipsize(TextUtils.TruncateAt.END);
+        head.addView(Ui.oneLine(Ui.body(c, line)), Ui.weight(1));
+        LinearLayout marks = badges(p, false);
+        if (marks.getChildCount() > 0) head.addView(marks, Ui.margins(c, Ui.wrap(), 6, 0, 0, 0));
+        text.addView(head, Ui.fill());
+        TextView description = Ui.oneLine(Ui.text(c, p.description().isEmpty() ? "[No description]" : p.description(),
+                St.FONT * 0.85f, St.EM));
         text.addView(description, Ui.fill());
         r.addView(text, Ui.weight(1));
         Ui.clickable(r, () -> shell.app.selectPersona(p.id()));
         return r;
     }
 
-    /** Grid view: avatar and name. */
+    /** Grid view: avatar and name, with the badges stacked in the tile's corner beside the avatar. */
     private View tile(Model.Persona p, boolean selected) {
         var c = shell.c;
+        FrameLayout tile = new FrameLayout(c);
+        tile.setBackground(Ui.box(c, selected ? St.WHITE30 : St.BLACK30, 10));
         LinearLayout col = Ui.column(c);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setPadding(Ui.dp(c, 4), Ui.dp(c, 6), Ui.dp(c, 4), Ui.dp(c, 6));
-        if (selected) col.setBackground(Ui.box(c, St.WHITE30, 10));
-        col.addView(new Avatar(c, shell.app.userAvatar, 56));
-        LinearLayout name = Ui.row(c);
-        name.setGravity(Gravity.CENTER);
+        col.setPadding(Ui.dp(c, 6), Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 8));
+        col.addView(new Avatar(c, shell.app.userAvatar, 56), Ui.wrap());
         TextView label = Ui.oneLine(Ui.small(c, p.name()));
-        name.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
         label.setGravity(Gravity.CENTER);
-        badges(name, p);
-        col.addView(name, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
-        Ui.clickable(col, () -> shell.app.selectPersona(p.id()));
-        return col;
+        col.addView(label, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
+        tile.addView(col, new FrameLayout.LayoutParams(-1, -2));
+        LinearLayout marks = badges(p, true);
+        tile.addView(marks, Ui.margins(c, Ui.frame(-2, -2, Gravity.TOP | Gravity.END), 0, 5, 5, 0));
+        Ui.clickable(tile, () -> shell.app.selectPersona(p.id()));
+        return tile;
     }
 
     /** Crown: the default persona. Lock: locked to the open chat. Card: locked to the open character. */
-    private void badges(LinearLayout row, Model.Persona p) {
+    private LinearLayout badges(Model.Persona p, boolean stacked) {
         App app = shell.app;
+        LinearLayout row = stacked ? Ui.column(shell.c) : Ui.row(shell.c);
+        row.setGravity(Gravity.CENTER);
         if (app.settings.number("persona.default", 0) == p.id()) badge(row, Icon.CROWN);
         if (app.chatPersona == p.id() && app.chatId != 0) badge(row, Icon.LOCK);
         if (app.character != null && p.characters().contains(app.character.id())) badge(row, Icon.ADDRESS_CARD);
+        return row;
     }
 
     private void badge(LinearLayout row, char icon) {
-        TextView t = Ui.icon(shell.c, icon, 11, St.GOLDEN);
-        row.addView(t, Ui.margins(shell.c, Ui.wrap(), 4, 0, 0, 0));
+        TextView t = Ui.icon(shell.c, icon, 12, St.GOLDEN);
+        int glow = Ui.dp(shell.c, 2);
+        t.setShadowLayer(glow, 0, 0, St.SHADOW);
+        // Room for the glow and the glyph's overhang, which the text's own width leaves out.
+        t.setPadding(glow, glow, glow, glow);
+        int gap = 0;
+        boolean stacked = row.getOrientation() == LinearLayout.VERTICAL;
+        row.addView(t, Ui.margins(shell.c, Ui.wrap(), stacked ? 0 : gap, stacked ? gap : 0, 0, 0));
     }
 
     // --- Current persona ---

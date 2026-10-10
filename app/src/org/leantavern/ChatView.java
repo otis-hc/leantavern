@@ -1,5 +1,8 @@
 package org.leantavern;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
@@ -10,7 +13,7 @@ import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
-import android.view.ViewPropertyAnimator;
+import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -38,11 +41,15 @@ final class ChatView extends ScrollView {
     private final LinearLayout list;
     /** Shown while the chat is scrolled up from its end. */
     final TextView jump;
-    /** The last message's text and reasoning, which streaming rewrites in place. */
-    private TextView lastText;
-    private TextView lastThoughts;
-    private TextView lastThoughtsTitle;
-    /** Messages whose reasoning is open, by id (the reply being written: 0). */
+    /** The reply being written, updated in place as it streams; null when none is shown. */
+    private Reveal liveText;
+    private Reveal liveThoughts;
+    private Thoughts liveBox;
+    /** The id the reply being written is saved under, so its reasoning stays open once it's done. */
+    private long liveSaved;
+    /** Keeps the end of the chat in view while the reply grows. */
+    private boolean follow;
+    /** Messages whose reasoning is open, by id (a new reply being written: 0). */
     private final Set<Long> openThoughts = new HashSet<>();
     /** After loading older messages: the distance kept from the content's end (-1: none). */
     private int anchor = -1;
@@ -69,13 +76,27 @@ final class ChatView extends ScrollView {
     @Override
     protected void onScrollChanged(int x, int y, int oldX, int oldY) {
         super.onScrollChanged(x, y, oldX, oldY);
-        showJump(app.character != null && !atBottom());
+        boolean bottom = atBottom();
+        showJump(app.character != null && !bottom);
+        // Only a scroll up lets go of the end: a scroll on its way down to it doesn't.
+        if (bottom) {
+            follow = true;
+        } else if (y < oldY) {
+            follow = false;
+        }
     }
 
-    /** Content that shrinks to fit (a message deleted from the top) can leave the scroll where it was. */
+    /**
+     * Held at the end, the chat stays there while the last reply changes size (streaming, or swiping
+     * between swipes of different lengths). Content that shrinks to fit (a message deleted from the
+     * top) can leave the scroll where it was.
+     */
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         super.onLayout(changed, l, t, r, b);
+        if (follow && (liveText != null || neighbor != null)) {
+            scrollTo(0, Math.max(0, list.getBottom() - getHeight()));
+        }
         if (atBottom()) showJump(false);
     }
 
@@ -108,17 +129,28 @@ final class ChatView extends ScrollView {
         int y = getScrollY();
         boolean down = toBottom && anchor < 0 && (atBottom() || app.visible().size() != shownCount);
         shownCount = app.character == null ? 0 : app.visible().size();
-        int slideFrom = swipeIn;
-        swipeIn = 0;
         list.removeAllViews();
-        lastText = null;
-        lastThoughts = null;
-        lastThoughtsTitle = null;
+        if (!app.writingHere()) {
+            if (liveSaved != 0 && openThoughts.remove(0L)) openThoughts.add(liveSaved);
+            liveSaved = 0;
+        }
+        liveText = null;
+        liveThoughts = null;
+        liveBox = null;
+        follow = down;
         openActions = null;
         openHint = null;
         recentList = null;
         swipeRow = null;
-        dragged = null;
+        swipePage = null;
+        neighbor = null;
+        dragging = false;
+        turning = false;
+        if (swipeAnim != null) {
+            ValueAnimator running = swipeAnim;
+            swipeAnim = null;
+            running.cancel();
+        }
         if (app.character == null) {
             list.addView(welcome(), Ui.fill());
             showJump(false);
@@ -136,9 +168,14 @@ final class ChatView extends ScrollView {
         List<Model.Message> shown = app.visible();
         for (int i = 0; i < shown.size(); i++) {
             boolean last = i == shown.size() - 1;
-            View row = message(shown.get(i), last);
-            list.addView(row, Ui.fill());
-            if (last && slideFrom != 0) slideIn(row, slideFrom);
+            View row = message(shown.get(i), last, false);
+            if (row == swipeRow) {
+                swipePage = new FrameLayout(getContext());
+                swipePage.addView(row, new FrameLayout.LayoutParams(-1, -2));
+                list.addView(swipePage, Ui.fill());
+            } else {
+                list.addView(row, Ui.fill());
+            }
         }
         if (shown.isEmpty()) list.addView(emptyChat(), Ui.fill());
         if (app.generating == null) loadRecent();
@@ -167,36 +204,127 @@ final class ChatView extends ScrollView {
     /** Shows the reply in progress without rebuilding the chat; follows it only from the end. */
     void stream() {
         if (!app.writingHere()) return;
-        List<Model.Message> shown = app.visible();
-        Model.Message m = shown.isEmpty() ? null : shown.get(shown.size() - 1);
-        if (m == null || lastText == null || (lastThoughts == null && !m.thoughts().isEmpty())) {
+        if (liveText == null) {
             refresh();
             return;
         }
-        boolean follow = atBottom();
-        lastText.setText(Markup.format(m.text()));
-        if (lastThoughts != null) {
-            lastThoughts.setText(Markup.format(m.thoughts()));
-            lastThoughtsTitle.setText(thoughtsTitle(m, true, openThoughts.contains(m.id())));
-        }
-        if (follow) post(() -> fullScroll(FOCUS_DOWN));
+        List<Model.Message> shown = app.visible();
+        showLive(shown.get(shown.size() - 1));
     }
 
-    private View message(Model.Message m, boolean last) {
+    private void bindLive(Model.Message m, TextView text, Thoughts box) {
+        liveText = new Reveal(text, m.text());
+        liveThoughts = new Reveal(box.text, Thoughts.tidy(m.thoughts()));
+        liveBox = box;
+        showLive(m);
+    }
+
+    private void showLive(Model.Message m) {
+        liveSaved = app.liveId();
+        boolean thoughts = !m.thoughts().isEmpty();
+        if (thoughts && liveBox.getVisibility() != VISIBLE) {
+            liveBox.setVisibility(VISIBLE);
+            Anim.fadeIn(liveBox, Anim.FAST);
+        } else if (!thoughts) {
+            liveBox.setVisibility(GONE);
+        }
+        String reasoning = Thoughts.tidy(m.thoughts());
+        liveBox.setState(app.streamThinking, m.thoughtTime(), reasoning);
+        liveThoughts.set(reasoning);
+        if (m.text().isEmpty()) {
+            liveText.placeholder(Markup.format("*" + m.name() + " is writing...*"));
+            // While it reasons, the header says so: no placeholder under it.
+            liveText.view.setVisibility(thoughts ? GONE : VISIBLE);
+        } else {
+            liveText.view.setVisibility(VISIBLE);
+            liveText.set(m.text());
+        }
+    }
+
+    /**
+     * Streamed text shown a little at a time: each poll's piece is drawn out over the next few draws
+     * instead of landing at once. A marker waiting for its pair already styles what follows it.
+     * Each draw lays the whole text out again, so draws are spaced out (not every vsync) and skipped
+     * while the text is hidden.
+     */
+    private final class Reveal implements Runnable {
+        private static final long DRAW_MS = 33;
+
+        final TextView view;
+        private String target;
+        private int shown;
+        private boolean scheduled;
+
+        /** Starts with {@code text} shown in full: a rebuild mid-stream doesn't replay it. */
+        Reveal(TextView view, String text) {
+            this.view = view;
+            target = text;
+            shown = text.length();
+            view.setText(Markup.format(text, true));
+        }
+
+        void set(String text) {
+            if (text.equals(target)) return;
+            int same = 0;
+            int max = Math.min(shown, text.length());
+            while (same < max && text.charAt(same) == target.charAt(same)) same++;
+            shown = Anim.reduced ? text.length() : same;
+            target = text;
+            if (Anim.reduced) {
+                draw();
+            } else if (!scheduled) {
+                scheduled = true;
+                view.postOnAnimation(this);
+            }
+        }
+
+        void placeholder(CharSequence text) {
+            if (target.isEmpty() && shown == 0 && view.getText().length() > 0) return;
+            target = "";
+            shown = 0;
+            view.setText(text);
+        }
+
+        /** Shows all of it now: hidden text that's about to be shown. */
+        void showAll() {
+            if (shown == target.length()) return;
+            shown = target.length();
+            draw();
+        }
+
+        @Override
+        public void run() {
+            scheduled = false;
+            if (!view.isShown() || shown >= target.length()) return;
+            // Catches up with what's left within a few draws, however much arrived.
+            shown = Math.min(target.length(), shown + Math.max(3, (target.length() - shown) / 3));
+            if (shown < target.length() && Character.isLowSurrogate(target.charAt(shown))) shown++;
+            draw();
+            if (shown < target.length()) {
+                scheduled = true;
+                view.postOnAnimationDelayed(this, DRAW_MS);
+            }
+        }
+
+        private void draw() {
+            view.setText(Markup.format(target.substring(0, shown), true));
+        }
+    }
+
+    /** {@code preview}: a swipe being dragged in, which never becomes the swipeable reply itself. */
+    private View message(Model.Message m, boolean last, boolean preview) {
         Context c = getContext();
         LinearLayout row = Ui.row(c);
         row.setGravity(Gravity.TOP);
         row.setPadding(Ui.dp(c, 10), Ui.dp(c, 12), Ui.dp(c, 10), Ui.dp(c, 12));
         if (m.isUser()) row.setBackgroundColor(USER_TINT);
-        boolean live = app.writingHere() && last;
-        boolean editing = m.id() != 0 && m.id() == editingId;
+        boolean live = !preview && app.writingHere() && last;
+        boolean editing = !live && !preview && m.id() != 0 && m.id() == editingId;
 
         CharSequence title = m.isSystem() ? TextUtils.concat(m.name(), "  ", Markup.icon(Icon.GHOST)) : m.name();
         TextView name = Ui.oneLine(Ui.bold(Ui.body(c, title)));
         name.setLineSpacing(0, 1);
-        boolean waiting = live && m.text().equals("...") && m.thoughts().isEmpty();
-        // Streaming reuses this view for the reply: it keeps the body color, the markup greys the placeholder.
-        TextView text = Ui.body(c, Markup.format(waiting ? "*" + m.name() + " is writing...*" : m.text()));
+        TextView text = Ui.body(c, live ? "" : Markup.format(m.text()));
         text.setLineSpacing(0, 1.13f);
         text.setTextIsSelectable(false);
 
@@ -218,18 +346,19 @@ final class ChatView extends ScrollView {
             row.addView(block, Ui.weight(1));
             return row;
         }
-        if (!m.thoughts().isEmpty()) {
-            block.addView(thoughts(m, live, last), Ui.margins(c, Ui.fill(), 0, TEXT_GAP, 6, 0));
-        }
-        if (last) lastText = text;
+        Thoughts box = live || !m.thoughts().isEmpty() ? thoughts(m, live) : null;
+        if (box != null) block.addView(box, Ui.margins(c, Ui.fill(), 0, TEXT_GAP, 6, 0));
         block.addView(text, Ui.margins(c, Ui.fill(), 0, TEXT_GAP, 6, 0));
+        if (live) bindLive(m, text, box);
         boolean greetings = app.onlyGreeting() && m.swipes().size() > 1;
         if (last && !live && app.lastIsReply() && (app.chat.size() > 1 || greetings)) {
             LinearLayout.LayoutParams lp = Ui.margins(c, Ui.wrap(), 0, 2, -10, -10);
             lp.gravity = Gravity.END;
             block.addView(swipes(m), lp);
-            swipeRow = row;
-            swipeBack = m.swipeId() > 0;
+            if (!preview) {
+                swipeRow = row;
+                swipeBack = m.swipeId() > 0;
+            }
         }
         row.addView(block, Ui.weight(1));
         return row;
@@ -239,7 +368,7 @@ final class ChatView extends ScrollView {
     private View swipes(Model.Message m) {
         Context c = getContext();
         LinearLayout swipes = Ui.row(c);
-        TextView left = swipeButton(Icon.CHEVRON_LEFT, () -> swipeTo(-1));
+        TextView left = swipeButton(Icon.CHEVRON_LEFT, () -> turn(-1));
         // Kept in place, so the counter and the right arrow don't move between swipes.
         if (m.swipeId() == 0) left.setVisibility(INVISIBLE);
         swipes.addView(left);
@@ -248,7 +377,7 @@ final class ChatView extends ScrollView {
             counter.setAlpha(0.4f);
             swipes.addView(counter);
         }
-        swipes.addView(swipeButton(Icon.CHEVRON_RIGHT, () -> swipeTo(1)));
+        swipes.addView(swipeButton(Icon.CHEVRON_RIGHT, () -> turn(1)));
         return swipes;
     }
 
@@ -262,13 +391,23 @@ final class ChatView extends ScrollView {
 
     // --- Swiping the last reply ---
 
-    /** The last reply while it can be swiped, and whether it has an older swipe to go back to. */
+    /**
+     * The last reply while it can be swiped, and the frame it sits in with the swipe beside it while
+     * dragged: like pages, the neighbor follows the finger in from its side.
+     */
     private View swipeRow;
+    private FrameLayout swipePage;
     private boolean swipeBack;
-    /** The side the next last reply slides in from: 1 the right, -1 the left, 0 none. */
-    private int swipeIn;
-    /** The row under a touch that may become a swipe, where it began, and whether it has. */
-    private View dragged;
+    /** The swipe beside the reply, and its side: 1 the next (on the right), -1 the previous. */
+    private View neighbor;
+    private int neighborSide;
+    /** Their heights while side by side: the frame goes from one to the other as the drag goes. */
+    private int rowHeight, neighborHeight;
+    private ValueAnimator swipeAnim;
+    /** A swipe was let go onto: everything waits for the chat to show it. */
+    private boolean turning;
+    /** Whether a touch on the reply may become a swipe, where it began, and whether it has. */
+    private boolean dragging;
     private float downX, downY;
     private boolean swiping;
     private final VelocityTracker velocity = VelocityTracker.obtain();
@@ -284,15 +423,17 @@ final class ChatView extends ScrollView {
     }
 
     /**
-     * A sideways drag on the last reply: it follows the finger, then on release goes to the next
-     * swipe (dragged left) or the previous one (right), or springs back. True once it has taken the
-     * touch from the scroll. A touch may arrive here twice (intercept, then touch), so each step
-     * must be safe to repeat.
+     * A sideways drag on the last reply: it and its neighbor follow the finger, then on release the
+     * neighbor settles in (the next swipe from the right, the previous from the left) or both spring
+     * back. True once it has taken the touch from the scroll. A touch may arrive here twice
+     * (intercept, then touch), so each step must be safe to repeat.
      */
     private boolean swipeGesture(MotionEvent e) {
         if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
             float y = e.getY() + getScrollY();
-            dragged = swipeRow != null && y >= swipeRow.getTop() && y < swipeRow.getBottom() ? swipeRow : null;
+            View page = swipePage;
+            dragging = page != null && swipeAnim == null && !turning && app.generating == null
+                    && y >= page.getTop() && y < page.getBottom();
             downX = e.getX();
             downY = e.getY();
             swiping = false;
@@ -300,8 +441,7 @@ final class ChatView extends ScrollView {
             velocity.addMovement(e);
             return false;
         }
-        View row = dragged;
-        if (row == null) return false;
+        if (!dragging) return false;
         velocity.addMovement(e);
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_MOVE -> {
@@ -310,33 +450,32 @@ final class ChatView extends ScrollView {
                     float dx = e.getX() - downX;
                     float dy = e.getY() - downY;
                     if (Math.abs(dy) > slop && Math.abs(dy) >= Math.abs(dx)) {
-                        dragged = null;
+                        dragging = false;
                         return false;
                     }
                     if (Math.abs(dx) <= slop) return false;
                     swiping = true;
-                    // From here the row moves with the finger, without first jumping by the slop.
+                    // From here the reply moves with the finger, without first jumping by the slop.
                     downX += Math.signum(dx) * slop;
                     getParent().requestDisallowInterceptTouchEvent(true);
                 }
-                follow(row, e.getX() - downX);
+                drag(e.getX() - downX);
                 return true;
             }
             case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                dragged = null;
+                dragging = false;
                 if (!swiping) return false;
                 swiping = false;
                 velocity.computeCurrentVelocity(1000);
-                float offset = row.getTranslationX();
+                float offset = swipeRow.getTranslationX();
                 float fling = velocity.getXVelocity();
-                int delta = offset < 0 ? 1 : -1;
+                int side = offset < 0 ? 1 : -1;
                 boolean far = Math.abs(offset) > getWidth() / 4f
                         || (Math.abs(fling) > Ui.dp(getContext(), FLING) && Math.signum(fling) == Math.signum(offset));
-                boolean possible = delta > 0 || swipeBack;
-                if (e.getActionMasked() == MotionEvent.ACTION_UP && far && possible && row == swipeRow) {
-                    swipeTo(delta);
+                if (e.getActionMasked() == MotionEvent.ACTION_UP && far && neighbor != null && neighborSide == side) {
+                    turn(side);
                 } else {
-                    settle(row);
+                    settle();
                 }
                 return true;
             }
@@ -346,84 +485,125 @@ final class ChatView extends ScrollView {
         }
     }
 
-    private void follow(View row, float offset) {
-        // Nothing older to go back to: the row resists.
-        if (offset > 0 && !swipeBack) offset /= 4;
-        row.setTranslationX(offset);
-        row.setAlpha(1 - 0.7f * Math.min(1, Math.abs(offset) / getWidth()));
+    private void drag(float offset) {
+        int side = offset < 0 ? 1 : -1;
+        if (side < 0 && !swipeBack) {
+            // Nothing older to go back to: the reply resists.
+            dropNeighbor();
+            offset /= 4;
+        } else if (offset != 0) {
+            showNeighbor(side);
+        }
+        place(offset);
     }
 
-    /** The last reply leaves to its side; then the next swipe (delta 1) or the previous (-1) slides in. */
-    private void swipeTo(int delta) {
-        View row = swipeRow;
-        if (row == null) return;
-        swipeRow = null;
-        slide(row, -delta * getWidth(), 0).withEndAction(() -> {
-            swipeIn = delta;
-            app.swipe(delta, () -> {
-                swipeIn = 0;
-                if (row.getParent() == null) return;
-                swipeRow = row;
-                settle(row);
-            });
+    private void place(float offset) {
+        swipeRow.setTranslationX(offset);
+        if (neighbor == null) return;
+        int width = swipePage.getWidth();
+        neighbor.setTranslationX(offset + neighborSide * width);
+        float progress = Math.min(1, Math.abs(offset) / Math.max(1, width));
+        setHeight(swipePage, Math.round(rowHeight + (neighborHeight - rowHeight) * progress));
+    }
+
+    private static void setHeight(View v, int height) {
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp.height == height) return;
+        lp.height = height;
+        v.setLayoutParams(lp);
+    }
+
+    /** Brings in the swipe on {@code side} (the arrows, or a drag let go far enough), then shows it for real. */
+    private void turn(int side) {
+        if (swipeRow == null || swipeAnim != null || turning) return;
+        showNeighbor(side);
+        if (neighbor == null) return;
+        turning = true;
+        animateTo(-side * swipePage.getWidth(), () -> app.swipe(side, this::settle));
+    }
+
+    private void settle() {
+        turning = false;
+        animateTo(0, this::dropNeighbor);
+    }
+
+    private void animateTo(float target, Runnable end) {
+        ValueAnimator running = swipeAnim;
+        swipeAnim = null;
+        if (running != null) running.cancel();
+        ValueAnimator a = ValueAnimator.ofFloat(swipeRow.getTranslationX(), target);
+        a.setDuration(Anim.reduced ? 0 : Anim.SWIPE);
+        a.setInterpolator(new DecelerateInterpolator(1.5f));
+        a.addUpdateListener(x -> place((Float) x.getAnimatedValue()));
+        a.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator x) {
+                if (swipeAnim != a) return;
+                swipeAnim = null;
+                end.run();
+            }
         });
+        swipeAnim = a;
+        a.start();
     }
 
-    private void slideIn(View row, int from) {
-        row.setTranslationX(from * getWidth());
-        row.setAlpha(0);
-        settle(row);
+    private void showNeighbor(int side) {
+        if (neighbor != null && neighborSide == side) return;
+        dropNeighbor();
+        neighbor = neighborRow(side);
+        if (neighbor == null) return;
+        neighborSide = side;
+        int width = swipePage.getWidth();
+        neighbor.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+        neighborHeight = neighbor.getMeasuredHeight();
+        rowHeight = swipeRow.getHeight();
+        // Each at its own full height, cut off by the frame while it's shorter.
+        setHeight(swipeRow, rowHeight);
+        swipePage.addView(neighbor, new FrameLayout.LayoutParams(-1, neighborHeight));
+        neighbor.setTranslationX(side * width);
     }
 
-    private void settle(View row) {
-        slide(row, 0, 1);
-    }
-
-    private ViewPropertyAnimator slide(View row, float x, float alpha) {
-        return row.animate().translationX(x).alpha(alpha).setDuration(Anim.reduced ? 0 : Anim.SWIPE)
-                .setInterpolator(new DecelerateInterpolator());
+    private void dropNeighbor() {
+        if (neighbor == null) return;
+        swipePage.removeView(neighbor);
+        neighbor = null;
+        neighborSide = 0;
+        setHeight(swipeRow, ViewGroup.LayoutParams.WRAP_CONTENT);
+        setHeight(swipePage, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
     /**
-     * {@code .mes_reasoning_details}: the model's reasoning, under a header that opens and closes
-     * it (closed at first).
+     * The reply as the swipe on {@code side} shows it: the next one (past the newest, the new one
+     * about to be written; a greeting alone wraps around) or the previous one.
      */
-    private View thoughts(Model.Message m, boolean live, boolean last) {
-        Context c = getContext();
-        boolean open = openThoughts.contains(m.id());
-        LinearLayout box = Ui.column(c);
-        TextView title = Ui.text(c, thoughtsTitle(m, live, open), St.FONT * 0.9f, St.BODY);
-        title.setBackground(Ui.box(c, St.GREY30, 5));
-        title.setPadding(Ui.dp(c, 14), Ui.dp(c, 7), Ui.dp(c, 14), Ui.dp(c, 7));
-        box.addView(title, Ui.wrap());
-
-        LinearLayout body = Ui.row(c);
-        body.setGravity(Gravity.TOP);
-        View bar = new View(c);
-        bar.setBackgroundColor(St.EM);
-        body.addView(bar, new LinearLayout.LayoutParams(Ui.dp(c, 2), -1));
-        TextView text = Ui.text(c, Markup.format(m.thoughts()), St.FONT * 0.9f, St.EM);
-        text.setLineSpacing(0, 1.13f);
-        body.addView(text, Ui.margins(c, Ui.weight(1), 12, 5, 0, 5));
-        body.setVisibility(open ? VISIBLE : GONE);
-        box.addView(body, Ui.margins(c, Ui.fill(), 0, 5, 0, 0));
-
-        Ui.clickable(title, () -> {
-            boolean opening = openThoughts.add(m.id());
-            if (!opening) openThoughts.remove(m.id());
-            title.setText(thoughtsTitle(m, app.writingHere() && last, opening));
-            Anim.slide(body, opening);
-        });
-        if (last) {
-            lastThoughts = text;
-            lastThoughtsTitle = title;
-        }
-        return box;
+    private View neighborRow(int side) {
+        Model.Message m = app.chat.get(app.chat.size() - 1);
+        int next = m.swipeId() + side;
+        if (next < 0) return null;
+        if (next < m.swipes().size()) return message(m.withSwipe(next), true, true);
+        if (app.onlyGreeting()) return message(m.withSwipe(0), true, true);
+        Model.Message writing = new Model.Message(0, m.name(), false, false,
+                List.of("*" + m.name() + " is writing...*"), 0, List.of(), List.of());
+        return message(writing, true, true);
     }
 
-    private static CharSequence thoughtsTitle(Model.Message m, boolean live, boolean open) {
-        String label = live && m.text().isEmpty() ? "Thinking..." : "Thought for some time";
-        return TextUtils.concat(label, "  ", Markup.icon(open ? Icon.CHEVRON_UP : Icon.CHEVRON_DOWN));
+    /** The message's reasoning, closed at first; a live one is filled as it streams. */
+    private Thoughts thoughts(Model.Message m, boolean live) {
+        long id = m.id();
+        Thoughts box = new Thoughts(getContext(), openThoughts.contains(id), open -> {
+            if (open) {
+                openThoughts.add(id);
+                if (live && liveThoughts != null) liveThoughts.showAll();
+            } else {
+                openThoughts.remove(id);
+            }
+        });
+        if (!live) {
+            box.setState(false, m.thoughtTime(), "");
+            box.text.setText(Markup.format(Thoughts.tidy(m.thoughts())));
+        }
+        return box;
     }
 
     /**
@@ -660,7 +840,7 @@ final class ChatView extends ScrollView {
             loadRecent();
         }
         page.addView(panel, Ui.margins(c, Ui.fill(), 10, 10, 10, 5));
-        boolean hasApi = !app.settings.string("api.url", "").isBlank();
+        boolean hasApi = app.hasApi();
         if (!hasApi || app.characters.isEmpty()) page.addView(gettingStarted(hasApi), Ui.fill());
         return page;
     }

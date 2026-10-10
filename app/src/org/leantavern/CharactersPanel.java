@@ -1,10 +1,16 @@
 package org.leantavern;
 
-import android.text.TextUtils;
+import android.graphics.Typeface;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -155,7 +161,7 @@ final class CharactersPanel implements Shell.Panel {
                 View v = e instanceof Model.Summary s ? (grid ? tile(s, fill[0]) : entry(s, fill[0]))
                         : folder((Tags.Tag) e, grid, fill[0]);
                 if (!grid) {
-                    entries.addView(v, Ui.fill());
+                    entries.addView(v, Ui.margins(c, Ui.fill(), 0, 2, 0, 2));
                     continue;
                 }
                 if (n++ % perRow == 0) {
@@ -163,9 +169,13 @@ final class CharactersPanel implements Shell.Panel {
                     row.setGravity(Gravity.TOP);
                     entries.addView(row, Ui.fill());
                 }
-                row.addView(v, Ui.weight(1));
+                row.addView(v, Ui.margins(c, Ui.weight(1), 2, 2, 2, 2));
             }
-            if (row != null) for (int i = n % perRow; i > 0 && i < perRow; i++) row.addView(new View(c), Ui.weight(1));
+            if (row != null) {
+                for (int i = n % perRow; i > 0 && i < perRow; i++) {
+                    row.addView(new View(c), Ui.margins(c, Ui.weight(1), 2, 2, 2, 2));
+                }
+            }
             if (shown.isEmpty()) {
                 TextView empty = Ui.text(c, shell.app.characters.isEmpty()
                         ? "No characters yet. Create one with the person-plus button." : "No characters match.",
@@ -345,34 +355,36 @@ final class CharactersPanel implements Shell.Panel {
         }
     }
 
-    /** A character in list view: avatar, name with its star and version, excerpt, tags. */
+    /** A character in list view: avatar, then one line of name, version and star over the excerpt and tags. */
     private View entry(Model.Summary ch, Runnable refill) {
         var c = shell.c;
         LinearLayout r = Ui.row(c);
         r.setGravity(ch.excerpt().isBlank() ? Gravity.CENTER_VERTICAL : Gravity.TOP);
-        r.setPadding(Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5));
+        card(r, bulk && selected.contains(ch.id()));
+        r.setPadding(Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 12), Ui.dp(c, 6));
         if (bulk) {
             Check box = new Check(c, selected.contains(ch.id()));
             // The row toggles the selection.
             box.setClickable(false);
             r.addView(box, Ui.margins(c, Ui.wrap(), 0, 16, 8, 0));
         }
-        r.addView(new Avatar(c, ch.avatar(), 50), Ui.margins(c, Ui.wrap(), 0, 0, 6, 0));
+        r.addView(new Avatar(c, ch.avatar(), 50), Ui.margins(c, Ui.wrap(), 0, 0, 10, 0));
         LinearLayout text = Ui.column(c);
-        LinearLayout name = Ui.row(c);
-        name.addView(Ui.oneLine(Ui.bold(Ui.body(c, ch.name()))), new LinearLayout.LayoutParams(0, -2, 1));
-        if (ch.fav()) name.addView(Ui.icon(c, Icon.STAR, 13, St.GOLDEN), Ui.margins(c, Ui.wrap(), 4, 0, 4, 0));
+        LinearLayout head = Ui.row(c);
+        SpannableStringBuilder line = new SpannableStringBuilder(ch.name());
+        line.setSpan(new StyleSpan(Typeface.BOLD), 0, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         if (!ch.version().isEmpty()) {
-            TextView version = Ui.small(c, ch.version());
-            version.setAlpha(0.8f);
-            name.addView(version);
+            int from = line.length();
+            line.append("  ").append(ch.version());
+            line.setSpan(new RelativeSizeSpan(0.85f), from, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            line.setSpan(new ForegroundColorSpan(St.EM), from, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
-        text.addView(name, Ui.fill());
+        head.addView(Ui.oneLine(Ui.body(c, line)), Ui.weight(1));
+        if (ch.fav()) head.addView(star(), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+        text.addView(head, Ui.fill());
         if (!ch.excerpt().isBlank()) {
-            TextView description = Ui.text(c, ch.excerpt(), St.FONT * 0.85f, St.BODY);
-            description.setSingleLine(true);
-            description.setEllipsize(TextUtils.TruncateAt.END);
-            text.addView(description, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
+            TextView description = Ui.oneLine(Ui.text(c, ch.excerpt(), St.FONT * 0.85f, St.EM));
+            text.addView(description, Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
         }
         Flow tags = new Flow(c);
         for (String t : ch.tags()) {
@@ -385,20 +397,22 @@ final class CharactersPanel implements Shell.Panel {
         return r;
     }
 
-    /** A character in grid view: avatar and name. */
+    /** A character in grid view: avatar and name, with its star in the tile's corner. */
     private View tile(Model.Summary ch, Runnable refill) {
         var c = shell.c;
+        FrameLayout tile = new FrameLayout(c);
+        card(tile, bulk && selected.contains(ch.id()));
         LinearLayout col = Ui.column(c);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setPadding(Ui.dp(c, 4), Ui.dp(c, 6), Ui.dp(c, 4), Ui.dp(c, 6));
-        if (bulk && selected.contains(ch.id())) col.setBackground(Ui.box(c, St.WHITE30, 10));
-        col.addView(new Avatar(c, ch.avatar(), 64));
+        col.setPadding(Ui.dp(c, 6), Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 8));
+        col.addView(new Avatar(c, ch.avatar(), 64), Ui.wrap());
         TextView name = Ui.oneLine(Ui.small(c, ch.name()));
         name.setGravity(Gravity.CENTER);
-        if (ch.fav()) name.setTextColor(St.GOLDEN);
         col.addView(name, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
-        Ui.clickable(col, () -> pick(ch, refill));
-        return col;
+        tile.addView(col, new FrameLayout.LayoutParams(-1, -2));
+        if (ch.fav()) tile.addView(star(), Ui.margins(c, Ui.frame(-2, -2, Gravity.TOP | Gravity.END), 0, 5, 5, 0));
+        Ui.clickable(tile, () -> pick(ch, refill));
+        return tile;
     }
 
     /** A tag folder: opening it filters to its characters and adds it to the breadcrumbs. */
@@ -407,20 +421,20 @@ final class CharactersPanel implements Shell.Panel {
         long count = shell.app.characters.stream().filter(s -> s.tags().contains(t.name())).count();
         LinearLayout r = grid ? Ui.column(c) : Ui.row(c);
         r.setGravity(grid ? Gravity.CENTER_HORIZONTAL : Gravity.CENTER_VERTICAL);
-        r.setPadding(Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5));
+        card(r, false);
+        r.setPadding(Ui.dp(c, 6), Ui.dp(c, grid ? 8 : 6), Ui.dp(c, grid ? 6 : 12), Ui.dp(c, grid ? 8 : 6));
         TextView icon = Ui.icon(c, Icon.FOLDER, grid ? 44 : 34, t.color() != 0 ? t.color() | 0xFF000000 : St.BODY);
         r.addView(icon, grid ? new LinearLayout.LayoutParams(Ui.dp(c, 64), Ui.dp(c, 64))
-                : Ui.margins(c, new LinearLayout.LayoutParams(Ui.dp(c, 50), Ui.dp(c, 50)), 0, 0, 6, 0));
+                : Ui.margins(c, new LinearLayout.LayoutParams(Ui.dp(c, 50), Ui.dp(c, 50)), 0, 0, 10, 0));
         LinearLayout text = Ui.column(c);
-        TextView name = Ui.oneLine(Ui.bold(Ui.body(c, t.name())));
+        TextView name = Ui.oneLine(Ui.bold(grid ? Ui.small(c, t.name()) : Ui.body(c, t.name())));
         if (grid) name.setGravity(Gravity.CENTER);
         text.addView(name, Ui.fill());
-        TextView info = Ui.small(c, count + " character" + (count == 1 ? "" : "s")
-                + (t.folder().equals("CLOSED") ? " (closed folder)" : ""));
-        info.setAlpha(0.7f);
+        TextView info = Ui.oneLine(Ui.text(c, count + " character" + (count == 1 ? "" : "s")
+                + (t.folder().equals("CLOSED") ? " (closed folder)" : ""), St.FONT * 0.85f, St.EM));
         if (grid) info.setGravity(Gravity.CENTER);
         text.addView(info, Ui.fill());
-        r.addView(text, grid ? Ui.fill() : Ui.weight(1));
+        r.addView(text, grid ? Ui.margins(c, Ui.fill(), 0, 4, 0, 0) : Ui.weight(1));
         Ui.clickable(r, () -> {
             Tags.setState(shell.app, t.name(), 1);
             List<String> path = Model.strings(shell.app.settings.array("characters.path"));
@@ -429,6 +443,20 @@ final class CharactersPanel implements Shell.Panel {
             refill.run();
         });
         return r;
+    }
+
+    /** The rounded box every list row and grid tile sits in; brighter when selected. */
+    private void card(View v, boolean on) {
+        v.setBackground(Ui.box(shell.c, on ? St.WHITE30 : St.BLACK30, 10));
+    }
+
+    /** The favorite's star, with room for its glow and the glyph's overhang. */
+    private TextView star() {
+        TextView t = Ui.icon(shell.c, Icon.STAR, 13, St.GOLDEN);
+        int glow = Ui.dp(shell.c, 2);
+        t.setShadowLayer(glow, 0, 0, St.SHADOW);
+        t.setPadding(glow, glow, glow, glow);
+        return t;
     }
 
     /** Opens the character, or in bulk edit toggles its selection. */

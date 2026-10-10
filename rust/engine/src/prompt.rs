@@ -4,6 +4,7 @@
 //! insertions (lore, persona, Character's Note) inside it.
 
 use crate::api::{ChatMessage, Role};
+use crate::error::{Error, Result};
 use crate::model::{Character, Message, Persona, PersonaPosition};
 use crate::world::Activated;
 
@@ -90,13 +91,19 @@ pub(crate) fn count_tokens(text: &str) -> usize {
         .len()
 }
 
-pub(crate) fn build(input: &Input<'_>) -> Vec<ChatMessage> {
-    let fill = |text: &str| {
-        outlets(
-            &macros(text, &input.character.name, &input.persona.name),
-            &input.lore.outlets,
-        )
-    };
+/// The prompts around the chat history, before any chat message is placed.
+struct Frame {
+    before: Vec<ChatMessage>,
+    after: Vec<ChatMessage>,
+    start: Vec<ChatMessage>,
+    nudge: Vec<ChatMessage>,
+    at_depth: Vec<(usize, ChatMessage)>,
+    with_history: bool,
+    /// Tokens all of them take.
+    tokens: usize,
+}
+
+fn frame(input: &Input<'_>, fill: &impl Fn(&str) -> String) -> Frame {
     let mut before = Vec::new();
     let mut after = Vec::new();
     let mut with_history = false;
@@ -124,14 +131,13 @@ pub(crate) fn build(input: &Input<'_>) -> Vec<ChatMessage> {
     let mut at_depth = Vec::new();
     let mut nudge = Vec::new();
     if with_history {
-        start.extend(filled(Role::System, &input.formats.new_chat, &fill));
-        at_depth = depth_insertions(input, &fill);
+        start.extend(filled(Role::System, &input.formats.new_chat, fill));
+        at_depth = depth_insertions(input, fill);
         if input.continue_last && !input.continue_prefill {
             nudge.extend(nonempty(Role::System, &input.formats.continue_nudge));
         }
     }
-
-    let fixed: usize = before
+    let tokens = before
         .iter()
         .chain(&after)
         .chain(&start)
@@ -139,6 +145,54 @@ pub(crate) fn build(input: &Input<'_>) -> Vec<ChatMessage> {
         .chain(at_depth.iter().map(|(_, m)| m))
         .map(|m| count_tokens(&m.content))
         .sum();
+    Frame {
+        before,
+        after,
+        start,
+        nudge,
+        at_depth,
+        with_history,
+        tokens,
+    }
+}
+
+fn filler<'a>(input: &'a Input<'_>) -> impl Fn(&str) -> String + 'a {
+    |text: &str| {
+        outlets(
+            &macros(text, &input.character.name, &input.persona.name),
+            &input.lore.outlets,
+        )
+    }
+}
+
+/// Tokens the prompts take without the chat history.
+pub(crate) fn prompt_tokens(input: &Input<'_>) -> usize {
+    frame(input, &filler(input)).tokens
+}
+
+/// The prompts, and the chat history that fits with them, its at-depth insertions in place.
+struct Parts {
+    before: Vec<ChatMessage>,
+    /// The new chat marker, the history and the continue nudge: what `chatHistory` stands for.
+    history: Vec<ChatMessage>,
+    after: Vec<ChatMessage>,
+}
+
+/// # Errors
+///
+/// When the chat has messages but not even the newest fits in what the context size leaves after
+/// the prompts and the reply: sending the prompts alone would answer nothing.
+fn parts(input: &Input<'_>) -> Result<Parts> {
+    let fill = filler(input);
+    let Frame {
+        before,
+        after,
+        start,
+        nudge,
+        mut at_depth,
+        with_history,
+        tokens: fixed,
+    } = frame(input, &fill);
     let budget = input
         .context_tokens
         .saturating_sub(input.reply_tokens)
@@ -148,6 +202,14 @@ pub(crate) fn build(input: &Input<'_>) -> Vec<ChatMessage> {
     } else {
         Vec::new()
     };
+    if with_history && history.is_empty() && input.history.iter().any(|m| !m.is_system) {
+        return Err(Error::Invalid(format!(
+            "the chat doesn't fit: the prompts take {fixed} tokens and the reply {} of the {}-token \
+             context size. Raise the context size in AI Response Configuration (0: unlimited), or \
+             lower the max response",
+            input.reply_tokens, input.context_tokens
+        )));
+    }
     if input.continue_last
         && let Some(last) = history.last_mut()
     {
@@ -158,12 +220,59 @@ pub(crate) fn build(input: &Input<'_>) -> Vec<ChatMessage> {
     for (depth, m) in at_depth {
         history.insert(history.len().saturating_sub(depth), m);
     }
+    let mut all = start;
+    all.extend(history);
+    all.extend(nudge);
+    Ok(Parts {
+        before,
+        history: all,
+        after,
+    })
+}
 
-    before.extend(start);
+/// # Errors
+///
+/// See [`parts`].
+pub(crate) fn build(input: &Input<'_>) -> Result<Vec<ChatMessage>> {
+    let Parts {
+        mut before,
+        history,
+        after,
+    } = parts(input)?;
     before.extend(history);
-    before.extend(nudge);
     before.extend(after);
-    before
+    Ok(before)
+}
+
+/// Tokens by prompt, as the prompt manager lists them: each of `ids` on its own (enabled or not),
+/// and `chatHistory` for the chat with what goes in it. `total` is the request as it would go out.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct Breakdown {
+    pub(crate) prompts: std::collections::BTreeMap<String, usize>,
+    pub(crate) total: usize,
+}
+
+/// # Errors
+///
+/// See [`parts`].
+pub(crate) fn breakdown(input: &Input<'_>, ids: &[String]) -> Result<Breakdown> {
+    let fill = filler(input);
+    let parts = parts(input)?;
+    let tokens = |messages: &[ChatMessage]| -> usize {
+        messages.iter().map(|m| count_tokens(&m.content)).sum()
+    };
+    let mut prompts: std::collections::BTreeMap<String, usize> = ids
+        .iter()
+        .filter(|id| *id != CHAT_HISTORY)
+        .filter_map(|id| Some((id.clone(), count_tokens(&fill(&piece(input, id)?.1)))))
+        .collect();
+    prompts.insert(CHAT_HISTORY.into(), tokens(&parts.history));
+    Ok(Breakdown {
+        prompts,
+        total: tokens(&parts.before)
+            .saturating_add(tokens(&parts.history))
+            .saturating_add(tokens(&parts.after)),
+    })
 }
 
 /// One prompt of the order, unfilled; `None` when it has nothing to say.
@@ -383,6 +492,10 @@ mod tests {
         }
     }
 
+    fn build_tokens(messages: &[ChatMessage]) -> usize {
+        messages.iter().map(|m| count_tokens(&m.content)).sum()
+    }
+
     #[test]
     fn counts_o200k_tokens() {
         assert_eq!(count_tokens("Hello, world!"), 4);
@@ -444,7 +557,7 @@ mod tests {
             context_tokens: 1000,
             reply_tokens: 200,
         };
-        let out = build(&input);
+        let out = build(&input).unwrap();
 
         let system = &out.first().unwrap().content;
         assert!(system.contains(&format!("{} meets Ann.", character.name)));
@@ -455,5 +568,26 @@ mod tests {
         assert_eq!(out.iter().rev().nth(1).unwrap().content, "deep");
         assert!(out.last().unwrap().content.contains(&key));
         assert!(out.iter().all(|m| !m.content.contains(&hidden)));
+
+        let tokens = build_tokens(&out);
+        let by_prompt = breakdown(&input, &order).unwrap();
+        assert_eq!(by_prompt.total, tokens);
+        assert_eq!(
+            by_prompt.prompts.get("charDescription"),
+            Some(&count_tokens(&format!("{} meets Ann.", character.name)))
+        );
+
+        let crowded = Input {
+            reply_tokens: input.context_tokens,
+            ..input
+        };
+        assert!(build(&crowded).is_err());
+
+        // What the context size check counts is what goes out besides the chat.
+        let alone = Input {
+            history: &[],
+            ..crowded
+        };
+        assert_eq!(prompt_tokens(&alone), build_tokens(&build(&alone).unwrap()));
     }
 }

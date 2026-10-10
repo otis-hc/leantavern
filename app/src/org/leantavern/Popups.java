@@ -287,14 +287,14 @@ final class Popups {
         view.setTypeface(Typeface.MONOSPACE);
         view.setTextIsSelectable(true);
         view.setTextClassifier(TextClassifier.NO_OP);
-        body.addView(view, Ui.fill());
         Runnable load = () -> shell.app.debugLog(log -> view.setText(logText(log)));
         LinearLayout buttons = Ui.row(c);
         buttons.setGravity(Gravity.CENTER);
         buttons.addView(Ui.menuButton(c, Icon.REPEAT, "Refresh", load), Ui.buttonMargins(c));
         buttons.addView(Ui.menuButton(c, Icon.TRASH, "Clear", () -> shell.app.clearDebugLog(load)),
                 Ui.buttonMargins(c));
-        body.addView(buttons, Ui.fill());
+        body.addView(buttons, Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
+        body.addView(view, Ui.fill());
         shell.root.show(frame(shell, "Debug Log", body), false);
         load.run();
     }

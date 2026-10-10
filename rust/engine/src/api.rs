@@ -63,19 +63,20 @@ pub(crate) struct ChatMessage {
 /// Generation settings. Values at their neutral default aren't sent.
 #[derive(Debug, Clone)]
 pub(crate) struct Sampling {
-    pub(crate) max_tokens: u32,
+    /// `None`: no limit sent, the server decides.
+    pub(crate) max_tokens: Option<u32>,
     pub(crate) temperature: f64,
     pub(crate) top_p: f64,
     /// Negative: random.
     pub(crate) seed: i64,
-    pub(crate) reasoning_effort: Option<&'static str>,
+    pub(crate) reasoning_effort: Option<Effort>,
     pub(crate) verbosity: Option<&'static str>,
 }
 
 impl Default for Sampling {
     fn default() -> Self {
         Self {
-            max_tokens: 300,
+            max_tokens: Some(300),
             temperature: 1.0,
             top_p: 1.0,
             seed: -1,
@@ -83,6 +84,44 @@ impl Default for Sampling {
             verbosity: None,
         }
     }
+}
+
+/// "Reasoning Effort", sent the way the server takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Effort {
+    Minimum,
+    Low,
+    Medium,
+    High,
+    Maximum,
+}
+
+impl Effort {
+    /// `reasoning_effort` for OpenAI-compatible servers, as `SillyTavern` maps it.
+    const fn openai(self) -> &'static str {
+        match self {
+            Self::Minimum | Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High | Self::Maximum => "high",
+        }
+    }
+
+    /// `reasoning.effort` for `OpenRouter`, which has a level past each end.
+    const fn openrouter(self) -> &'static str {
+        match self {
+            Self::Minimum => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Maximum => "xhigh",
+        }
+    }
+}
+
+/// `OpenRouter` takes its own form of some parameters; the endpoint tells it apart.
+fn is_openrouter(url: &Url) -> bool {
+    url.host_str()
+        .is_some_and(|h| h == "openrouter.ai" || h.ends_with(".openrouter.ai"))
 }
 
 /// A piece of the reply as it arrives.
@@ -120,16 +159,15 @@ pub(crate) async fn chat(
     log: &Log,
     mut on_delta: impl FnMut(Delta<'_>),
 ) -> Result<()> {
-    let url = join(
-        &endpoint(&backend.url, backend.proxy.is_some())?,
-        "chat/completions",
-    );
+    let base = endpoint(&backend.url, backend.proxy.is_some())?;
+    let url = join(&base, "chat/completions");
     let body = Zeroizing::new(serde_json::to_vec(&request_body(
         &backend.model,
         messages,
         sampling,
         &backend.extra,
         backend.reasoning_field,
+        is_openrouter(&base),
     ))?);
     let request = client(backend.proxy.as_ref())?
         .post(url)
@@ -241,6 +279,7 @@ fn request_body(
     s: &Sampling,
     extra: &Extra,
     reasoning_field: &str,
+    openrouter: bool,
 ) -> Value {
     let neutral = Sampling::default();
     let mut body = Map::new();
@@ -248,7 +287,9 @@ fn request_body(
         body.insert("model".into(), json!(model));
     }
     body.insert("messages".into(), messages_json(messages, reasoning_field));
-    body.insert("max_tokens".into(), json!(s.max_tokens));
+    if let Some(n) = s.max_tokens {
+        body.insert("max_tokens".into(), json!(n));
+    }
     for (name, value, default) in [
         ("temperature", s.temperature, neutral.temperature),
         ("top_p", s.top_p, neutral.top_p),
@@ -260,13 +301,20 @@ fn request_body(
     if s.seed >= 0 {
         body.insert("seed".into(), json!(s.seed));
     }
-    for (name, value) in [
-        ("reasoning_effort", s.reasoning_effort),
-        ("verbosity", s.verbosity),
-    ] {
-        if let Some(v) = value {
-            body.insert(name.into(), json!(v));
+    match s.reasoning_effort {
+        Some(e) if openrouter => {
+            body.insert(
+                "reasoning".into(),
+                json!({ "effort": e.openrouter(), "enabled": true }),
+            );
         }
+        Some(e) => {
+            body.insert("reasoning_effort".into(), json!(e.openai()));
+        }
+        None => {}
+    }
+    if let Some(v) = s.verbosity {
+        body.insert("verbosity".into(), json!(v));
     }
     body.extend(extra.body.clone());
     for key in &extra.exclude {
@@ -551,6 +599,7 @@ mod tests {
             &Sampling::default(),
             &Extra::default(),
             REASONING_FIELDS[0],
+            false,
         );
         let keys: Vec<&str> = neutral
             .as_object()
@@ -559,6 +608,28 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert_eq!(keys, ["max_tokens", "messages", "stream"]);
+        let unlimited = Sampling {
+            max_tokens: None,
+            ..Default::default()
+        };
+        let body = request_body("", &messages, &unlimited, &Extra::default(), "", false);
+        assert_eq!(body.get("max_tokens"), None);
+
+        let thinking = Sampling {
+            reasoning_effort: Some(Effort::Maximum),
+            ..Default::default()
+        };
+        let body = request_body("", &messages, &thinking, &Extra::default(), "", false);
+        assert_eq!(body.get("reasoning_effort"), Some(&json!("high")));
+        let body = request_body("", &messages, &thinking, &Extra::default(), "", true);
+        assert_eq!(
+            body.get("reasoning"),
+            Some(&json!({ "effort": "xhigh", "enabled": true }))
+        );
+        assert_eq!(body.get("reasoning_effort"), None);
+        let openrouter = |u: &str| is_openrouter(&Url::parse(u).unwrap());
+        assert!(openrouter("https://openrouter.ai/api/v1"));
+        assert!(!openrouter("https://openrouter.ai.example.com/v1"));
 
         let temperature = rng.random_range(0.0..0.99);
         let changed = request_body(
@@ -577,6 +648,7 @@ mod tests {
                 headers: Vec::new(),
             },
             REASONING_FIELDS[0],
+            false,
         );
         assert_eq!(changed.get("temperature"), Some(&json!(temperature)));
         assert_eq!(changed.get("model"), Some(&json!("m")));

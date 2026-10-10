@@ -54,6 +54,12 @@ final class PromptManager {
     private final Shell shell;
     private final Settings settings;
     private final LinearLayout rows;
+    private final TextView total;
+    private final TextView totalNote;
+    /** Each listed prompt's token counter, by identifier. */
+    private final java.util.Map<String, TextView> counters = new java.util.HashMap<>();
+    /** Counts each recount, so a late answer to an older one is dropped. */
+    private int counting;
     private final Select picker;
     /** Gets a built-in prompt's setting after its text is edited here. */
     private final Consumer<String> edited;
@@ -83,11 +89,19 @@ final class PromptManager {
         f.add(header, Ui.margins(f.c, Ui.fill(), 6, 6, 6, 2));
         f.add(Ui.divider(f.c));
         rows = f.add(Ui.column(f.c));
+        f.add(Ui.divider(f.c));
+        LinearLayout footer = Ui.row(f.c);
+        totalNote = Ui.small(f.c, "");
+        totalNote.setAlpha(0.6f);
+        footer.addView(totalNote, Ui.weight(1));
+        total = Ui.bold(Ui.small(f.c, ""));
+        footer.addView(total);
+        f.add(footer, Ui.margins(f.c, Ui.fill(), 6, 4, 6, 2));
         refresh();
     }
 
-    static void add(Shell shell, Form f, Consumer<String> edited) {
-        new PromptManager(shell, f, edited);
+    static PromptManager add(Shell shell, Form f, Consumer<String> edited) {
+        return new PromptManager(shell, f, edited);
     }
 
     private TextView tool(char icon, Runnable action) {
@@ -101,7 +115,8 @@ final class PromptManager {
         List<JSONObject> out = new ArrayList<>();
         JSONArray saved = settings.array(ORDER);
         try {
-            if (saved.length() == 0) {
+            // An emptied list stays empty, as the core reads it; only a missing one is the default.
+            if (settings.get(ORDER) == null) {
                 for (Builtin b : BUILTIN) out.add(new JSONObject().put("identifier", b.id()).put("enabled", b.on()));
             }
             for (int i = 0; i < saved.length(); i++) out.add(saved.getJSONObject(i));
@@ -154,26 +169,17 @@ final class PromptManager {
 
     private void refresh() {
         rows.removeAllViews();
+        counters.clear();
         List<JSONObject> order = order();
         List<String> present = new ArrayList<>();
-        List<String> texts = new ArrayList<>();
-        List<TextView> counters = new ArrayList<>();
         for (JSONObject p : order) {
             String id = p.optString("identifier");
             present.add(id);
             TextView tokens = Ui.small(shell.c, "-");
-            String text = text(id);
-            if (text != null) {
-                texts.add(text);
-                counters.add(tokens);
-            }
+            counters.put(id, tokens);
             rows.addView(row(id, p.optBoolean("enabled", true), tokens), Ui.fill());
         }
-        if (!texts.isEmpty()) {
-            shell.app.countTokens(texts, n -> {
-                for (int i = 0; i < counters.size(); i++) counters.get(i).setText(String.valueOf(n.get(i)));
-            });
-        }
+        recount();
         pickable = new ArrayList<>();
         List<String> names = new ArrayList<>();
         for (Builtin b : BUILTIN) {
@@ -225,6 +231,33 @@ final class PromptManager {
         tokens.setGravity(Gravity.END);
         r.addView(tokens, new LinearLayout.LayoutParams(Ui.dp(c, 36), -2));
         return r;
+    }
+
+    /**
+     * Tokens of every listed prompt as it would go out in the open chat's next request (markers
+     * filled from the card, persona, lore and chat), and the request's total, as SillyTavern shows.
+     */
+    void recount() {
+        int n = ++counting;
+        shell.app.promptBreakdown(new ArrayList<>(counters.keySet()), b -> {
+            if (n != counting) return;
+            JSONObject counts = b.optJSONObject("prompts");
+            for (var e : counters.entrySet()) {
+                long tokens = counts == null ? 0 : counts.optLong(e.getKey());
+                e.getValue().setText(tokens > 0 ? String.valueOf(tokens) : "-");
+            }
+            String error = b.optString("error");
+            if (!error.isEmpty()) {
+                total.setText("");
+                totalNote.setText(error);
+                totalNote.setTextColor(St.RED_WARNING);
+                return;
+            }
+            totalNote.setText(shell.app.character == null ? "No chat open: the prompts alone"
+                    : "Input for the next message in this chat");
+            totalNote.setTextColor(St.BODY);
+            total.setText("Total Tokens: " + b.optLong("total"));
+        });
     }
 
     /** A row's icon button, with room around it for a finger. */

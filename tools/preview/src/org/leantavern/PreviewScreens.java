@@ -19,7 +19,7 @@ public final class PreviewScreens {
 
     public static List<String> names() {
         return List.of("chat", "ai-config", "api", "formatting", "world-info", "user-settings", "backgrounds",
-                "extensions", "persona", "characters", "character-edit", "options", "advanced-definitions",
+                "extensions", "persona", "persona-grid", "characters", "characters-grid", "character-edit", "options", "advanced-definitions",
                 "welcome", "world-info-entry", "welcome-empty", "chat-edit", "chat-greeting");
     }
 
@@ -33,9 +33,17 @@ public final class PreviewScreens {
                 new Model.Summary(1, "Marlo", true, "1.0", card.getString("description"), "img/sample-avatar.png",
                         List.of("Fantasy", "Innkeeper"), 3, 5, 2400),
                 new Model.Summary(2, "Assistant", false, "", "A helpful assistant.", Model.DEFAULT_AVATAR,
-                        List.of(), 1, 2, 300));
+                        List.of(), 1, 2, 300),
+                new Model.Summary(3, "Seraphina Nightingale of the Whispering Woods", true, "2.1",
+                        "A forest guardian who speaks with the owls.", Model.DEFAULT_AVATAR, List.of("Fantasy"), 1, 1,
+                        900));
         app.personas = List.of(Model.Persona.of(1, "User", "A traveler caught in the rain."),
-                Model.Persona.of(2, "Wanderer", ""));
+                Model.Persona.of(2, "Wanderer", ""),
+                Model.Persona.of(3, "Captain Aurelia Vantablack of the Northern Fleet",
+                        "A retired sailor who runs a bookshop by the harbor and never stops telling stories.")
+                        .with("title", "Harbor bookseller"));
+        app.settings.put("persona.default", 3);
+        app.chatPersona = 3;
         app.lorebooks = List.of(new Model.Lorebook(1, "Lantern Inn", 3));
         app.settings.put("world_info.active", new org.json.JSONArray().put(1));
         Shell shell = new Shell(c, app);
@@ -56,14 +64,14 @@ public final class PreviewScreens {
             List<Model.Message> chat = new ArrayList<>();
             if (screen.equals("chat-greeting")) {
                 chat.add(new Model.Message(1, "Marlo", false, false, List.of(GREETING,
-                        "*Marlo looks up from the ledger.* \"Late for travelers. Room or a meal?\""), 1, List.of()));
+                        "*Marlo looks up from the ledger.* \"Late for travelers. Room or a meal?\""), 1, List.of(), List.of()));
             } else {
-                chat.add(new Model.Message(1, "Marlo", false, false, List.of(GREETING), 0, List.of()));
+                chat.add(new Model.Message(1, "Marlo", false, false, List.of(GREETING), 0, List.of(), List.of()));
                 chat.add(new Model.Message(2, "User", true, false,
-                        List.of("\"Thanks. Is there a room for the night?\" *I shake the rain off my coat.*"), 0, List.of()));
+                        List.of("\"Thanks. Is there a room for the night?\" *I shake the rain off my coat.*"), 0, List.of(), List.of()));
                 chat.add(new Model.Message(3, "Marlo", false, false, List.of("...",
                         "\"Last one upstairs, with a window over the river.\" *He sets a brass key beside your bowl.* "
-                                + "\"Eat first. The stairs creak, but the bed doesn't.\"", "..."), 1, List.of()));
+                                + "\"Eat first. The stairs creak, but the bed doesn't.\"", "..."), 1, List.of(), List.of()));
             }
             app.chat = chat;
             app.onChat.run();
@@ -97,7 +105,12 @@ public final class PreviewScreens {
             case "backgrounds" -> shell.show(Shell.Drawer.BACKGROUNDS);
             case "extensions" -> shell.show(Shell.Drawer.EXTENSIONS);
             case "persona" -> shell.show(Shell.Drawer.PERSONA);
-            case "characters" -> {
+            case "persona-grid" -> {
+                app.settings.put("persona.grid", true);
+                shell.show(Shell.Drawer.PERSONA);
+            }
+            case "characters", "characters-grid" -> {
+                app.settings.put("characters.grid", screen.equals("characters-grid"));
                 app.character = null;
                 shell.show(Shell.Drawer.CHARACTERS);
                 app.character = marlo;

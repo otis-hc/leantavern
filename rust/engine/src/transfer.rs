@@ -998,7 +998,7 @@ mod tests {
         let data = json!({"entries": {"0": {"key": ["valid"]}, "1": {"key": [7]}}});
 
         assert!(import_lorebook(&store, "Broken", &data).is_err());
-        assert!(store.lorebooks().unwrap().is_empty());
+        assert_eq!(store.lorebooks().unwrap().len(), 0);
     }
 
     #[test]

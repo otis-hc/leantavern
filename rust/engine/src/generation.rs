@@ -1,7 +1,7 @@
 //! The reply being generated: at most one at a time, streamed into memory and saved to the chat as
 //! it arrives, so a crash or a broken stream keeps what came. The app polls it.
 
-use crate::api::{self, ChatMessage, Delta, Sampling};
+use crate::api::{self, ChatMessage, Delta, Effort, Sampling};
 use crate::config::{self, Config};
 use crate::error::{Error, Result};
 use crate::model::{Character, LoreEntry, Message, Persona, Source};
@@ -48,6 +48,10 @@ pub(crate) struct Job {
     postfix: String,
     text: Zeroizing<String>,
     reasoning: Zeroizing<String>,
+    /// While the model reasons: since when. It stops at the first visible text.
+    thinking_since: Option<Instant>,
+    /// Reasoning time of finished stretches.
+    thought: Duration,
     finished: bool,
     error: Option<String>,
     /// Shown to the user once, without stopping anything.
@@ -92,8 +96,19 @@ impl Engine {
                     return;
                 };
                 match delta {
-                    Delta::Text(t) => job.text.push_str(t),
+                    Delta::Text(t) => {
+                        if !t.trim().is_empty() {
+                            job.stop_thinking();
+                        }
+                        job.text.push_str(t);
+                    }
                     Delta::Reasoning(r, field) => {
+                        if !r.is_empty()
+                            && job.thinking_since.is_none()
+                            && job.text.trim().is_empty()
+                        {
+                            job.thinking_since = Some(Instant::now());
+                        }
                         job.reasoning.push_str(r);
                         seen_field = Some(field);
                     }
@@ -145,6 +160,8 @@ impl Engine {
             "id": job.id,
             "text": job.text.as_str(),
             "reasoning": job.reasoning.as_str(),
+            "thinking": job.thinking_since.is_some(),
+            "thought_ms": job.thought_ms(),
             "error": job.error,
             "warning": job.warning.take(),
             "message": job.message,
@@ -172,6 +189,20 @@ impl Engine {
     }
 }
 
+impl Job {
+    fn stop_thinking(&mut self) {
+        if let Some(since) = self.thinking_since.take() {
+            self.thought = self.thought.saturating_add(since.elapsed());
+        }
+    }
+
+    /// Time spent reasoning so far, the stretch in progress included.
+    fn thought_ms(&self) -> u64 {
+        let running = self.thinking_since.map_or(Duration::ZERO, |s| s.elapsed());
+        u64::try_from(self.thought.saturating_add(running).as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
 fn prepare(store: &Store, a: Generate) -> Result<Request> {
     let s = Config::load(store)?;
     let backend = config::backend(store)?;
@@ -193,27 +224,102 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
     if a.mode == Mode::Swipe {
         history.pop();
     }
-    let lore = lore(store, &s, &character, &persona, &history, a)?;
+    let lore = lore(store, &s, &character, &persona, &history, a, true)?;
     let warning = lore
         .overflow_warning
         .then(|| "World info budget reached.".to_owned());
+    let prompts = prompts(&s);
+    let input = input(&s, &character, &persona, &history, &lore, &prompts, a.mode);
+    let reply_tokens = input.reply_tokens;
+    let messages = prompt::build(&input)?;
+    let sampling = sampling(&s, reply_tokens);
+    Ok(Request {
+        job: Job {
+            chat_id: a.chat_id,
+            mode: a.mode,
+            id: base.as_ref().map_or(0, |m| m.id),
+            base,
+            name: character.name,
+            postfix: prompts.postfix.clone(),
+            text: Zeroizing::new(String::new()),
+            reasoning: Zeroizing::new(String::new()),
+            thinking_since: None,
+            thought: Duration::ZERO,
+            finished: false,
+            error: None,
+            warning,
+            message: None,
+            task: None,
+        },
+        messages,
+        sampling,
+        backend,
+    })
+}
 
-    let reply_tokens = s.count("openai.max_tokens", 300, 1, 1_048_576);
-    let (order, texts) = prompts(&s);
-    let postfix = match s.text("openai.continue_postfix", "Space").as_str() {
-        "None" => "",
-        "Newline" => "\n",
-        "Double Newline" => "\n\n",
-        _ => " ",
-    }
-    .to_owned();
-    let messages = prompt::build(&prompt::Input {
-        character: &character,
-        persona: &persona,
-        history: &history,
-        lore: &lore,
-        order: &order,
-        texts: &texts,
+/// Tokens the prompts take in `chat_id` (0: none open, only the prompt manager's), before any chat
+/// message. Reads only: the chat's timed lore effects stay as they are.
+pub(crate) fn prompt_tokens(store: &Store, chat_id: i64) -> Result<usize> {
+    next_prompt(store, chat_id, |input| Ok(prompt::prompt_tokens(input)))
+}
+
+/// Tokens by prompt for the next message in `chat_id` (0: none open), as [`prompt::breakdown`].
+pub(crate) fn prompt_breakdown(
+    store: &Store,
+    chat_id: i64,
+    ids: &[String],
+) -> Result<prompt::Breakdown> {
+    next_prompt(store, chat_id, |input| prompt::breakdown(input, ids))
+}
+
+/// Hands `f` the input of the next message's prompt in `chat_id`, without changing anything: the
+/// chat's timed lore effects stay as they are.
+fn next_prompt<T>(
+    store: &Store,
+    chat_id: i64,
+    f: impl FnOnce(&prompt::Input<'_>) -> Result<T>,
+) -> Result<T> {
+    let s = Config::load(store)?;
+    let persona = config::persona(store)?;
+    let a = Generate {
+        chat_id,
+        mode: Mode::New,
+    };
+    let (character, history, lore) = if chat_id == 0 {
+        (
+            Character::default(),
+            Vec::new(),
+            world::Activated::default(),
+        )
+    } else {
+        let character = store.character(store.chat_character(chat_id)?)?;
+        let history = store.messages(chat_id, HISTORY, 0)?;
+        let lore = lore(store, &s, &character, &persona, &history, a, false)?;
+        (character, history, lore)
+    };
+    let prompts = prompts(&s);
+    f(&input(
+        &s, &character, &persona, &history, &lore, &prompts, a.mode,
+    ))
+}
+
+/// The prompt builder's input from the settings and what was read for this chat.
+fn input<'a>(
+    s: &Config,
+    character: &'a Character,
+    persona: &'a Persona,
+    history: &'a [Message],
+    lore: &'a world::Activated,
+    prompts: &'a Prompts,
+    mode: Mode,
+) -> prompt::Input<'a> {
+    prompt::Input {
+        character,
+        persona,
+        history,
+        lore,
+        order: &prompts.order,
+        texts: &prompts.texts,
         formats: prompt::Formats {
             world_info: s.text("openai.wi_format", "{0}"),
             scenario: s.text("openai.scenario_format", "{{scenario}}"),
@@ -232,36 +338,15 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
             _ => prompt::Names::PastPersonas,
         },
         continue_prefill: s.flag("openai.continue_prefill", false),
-        continue_postfix: &postfix,
-        context_tokens: s.count("openai.max_context", 4095, 1, 16_777_216),
-        reply_tokens,
-        continue_last: a.mode == Mode::Continue,
-    });
-    let sampling = sampling(&s, reply_tokens);
-    Ok(Request {
-        job: Job {
-            chat_id: a.chat_id,
-            mode: a.mode,
-            id: base.as_ref().map_or(0, |m| m.id),
-            base,
-            name: character.name,
-            postfix,
-            text: Zeroizing::new(String::new()),
-            reasoning: Zeroizing::new(String::new()),
-            finished: false,
-            error: None,
-            warning,
-            message: None,
-            task: None,
-        },
-        messages,
-        sampling,
-        backend,
-    })
+        continue_postfix: &prompts.postfix,
+        context_tokens: context_tokens(s),
+        reply_tokens: s.count("openai.max_tokens", 300, 0, 1_048_576),
+        continue_last: mode == Mode::Continue,
+    }
 }
 
 /// The World Info activated for this generation: persona, character and global lore, each book
-/// once. The chat's timed effects are updated.
+/// once. With `save`, the chat's timed effects move on.
 fn lore(
     store: &Store,
     s: &Config,
@@ -269,6 +354,7 @@ fn lore(
     persona: &Persona,
     history: &[Message],
     a: Generate,
+    save: bool,
 ) -> Result<world::Activated> {
     let global_ids = s.ids("world_info.active");
     let mut global = Vec::new();
@@ -341,7 +427,7 @@ fn lore(
         chat_length: store
             .message_count(a.chat_id)?
             .saturating_sub(usize::from(a.mode == Mode::Swipe)),
-        max_context: s.count("openai.max_context", 4095, 1, 16_777_216),
+        max_context: context_tokens(s),
     };
     let books = world::Books {
         persona: &persona_lore,
@@ -351,22 +437,33 @@ fn lore(
     let fill = |text: &str| prompt::macros(text, &character.name, &persona.name);
     let mut timed = store.timed(a.chat_id)?;
     let activated = world::scan(&scan, &books, &mut timed, &fill);
-    store.set_timed(a.chat_id, &timed)?;
+    if save {
+        store.set_timed(a.chat_id, &timed)?;
+    }
     Ok(activated)
 }
 
-/// The request's generation settings.
+/// The context size; 0 (the default) is unlimited.
+fn context_tokens(s: &Config) -> usize {
+    match s.count("openai.max_context", 0, 0, 16_777_216) {
+        0 => usize::MAX,
+        n => n,
+    }
+}
+
+/// The request's generation settings. A reply limit of 0 sends none.
 fn sampling(s: &Config, reply_tokens: usize) -> Sampling {
     Sampling {
-        max_tokens: u32::try_from(reply_tokens).unwrap_or(u32::MAX),
+        max_tokens: (reply_tokens > 0).then(|| u32::try_from(reply_tokens).unwrap_or(u32::MAX)),
         temperature: s.number("openai.temp", 1.0),
         top_p: s.number("openai.top_p", 1.0),
         seed: s.whole("openai.seed", -1, -1, i64::MAX),
-        // SillyTavern's mapping for custom OpenAI-compatible servers.
         reasoning_effort: match s.text("openai.reasoning_effort", "Auto").as_str() {
-            "Minimum" | "Low" => Some("low"),
-            "Medium" => Some("medium"),
-            "High" | "Maximum" => Some("high"),
+            "Minimum" => Some(Effort::Minimum),
+            "Low" => Some(Effort::Low),
+            "Medium" => Some(Effort::Medium),
+            "High" => Some(Effort::High),
+            "Maximum" => Some(Effort::Maximum),
             _ => None,
         },
         verbosity: match s.text("openai.verbosity", "Auto").as_str() {
@@ -378,8 +475,17 @@ fn sampling(s: &Config, reply_tokens: usize) -> Sampling {
     }
 }
 
-/// The prompt manager's enabled prompts in order, and the prompts with text of their own.
-fn prompts(s: &Config) -> (Vec<String>, Vec<prompt::Text>) {
+/// The prompt manager's settings.
+struct Prompts {
+    /// The enabled prompts in order.
+    order: Vec<String>,
+    /// The prompts with text of their own.
+    texts: Vec<prompt::Text>,
+    /// What a continued reply gets before the new text.
+    postfix: String,
+}
+
+fn prompts(s: &Config) -> Prompts {
     let order = s
         .value("openai.prompt_order")
         .and_then(Value::as_array)
@@ -422,7 +528,18 @@ fn prompts(s: &Config) -> (Vec<String>, Vec<prompt::Text>) {
     if let Some(custom) = s.value("openai.custom_prompts") {
         texts.extend(Vec::<prompt::Text>::deserialize(custom).unwrap_or_default());
     }
-    (order, texts)
+    let postfix = match s.text("openai.continue_postfix", "Space").as_str() {
+        "None" => "",
+        "Newline" => "\n",
+        "Double Newline" => "\n\n",
+        _ => " ",
+    }
+    .to_owned();
+    Prompts {
+        order,
+        texts,
+        postfix,
+    }
 }
 
 /// Saves what the job produced for the last time (once, whoever gets here first: the task or `stop`).
@@ -431,6 +548,7 @@ fn finish(job: &mut Job, store: &Store, error: Option<Error>) {
         return;
     }
     job.finished = true;
+    job.stop_thinking();
     job.error = error.map(|e| e.to_string());
     match save(job, store) {
         Ok(m) => job.message = m,
@@ -468,6 +586,10 @@ fn save(job: &mut Job, store: &Store) -> Result<Option<Message>> {
         m.reasoning.resize(m.swipes.len(), String::new());
         if let Some(r) = m.reasoning.get_mut(m.swipe_id) {
             r.push_str(&job.reasoning);
+        }
+        m.thought_ms.resize(m.swipes.len(), 0);
+        if let Some(ms) = m.thought_ms.get_mut(m.swipe_id) {
+            *ms = ms.saturating_add(job.thought_ms());
         }
     }
     m.id = store.save_message(&m)?;

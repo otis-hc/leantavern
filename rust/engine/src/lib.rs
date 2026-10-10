@@ -56,6 +56,7 @@ impl Engine {
     pub fn open(dir: &Path, key: &[u8; KEY_BYTES]) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         let store = Store::open(&dir.join("tavern.db"), key)?;
+        config::migrate(&store)?;
         let debug = config::Config::load(&store)?.flag(DEBUG_LOG, false);
         let engine = Self {
             store: Arc::new(Mutex::new(store)),
@@ -139,6 +140,28 @@ impl Engine {
             )),
             "generate.start" => self.start(calls::arg(&args)?).map(|()| Value::Null),
             "generate.poll" => Ok(self.poll()),
+            "prompt.breakdown" => {
+                let ids: Vec<String> = args
+                    .get("ids")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let chat_id = args.get("chat_id").and_then(Value::as_i64).unwrap_or(0);
+                Ok(json!(generation::prompt_breakdown(
+                    &self.store(),
+                    chat_id,
+                    &ids
+                )?))
+            }
+            "prompt.tokens" => Ok(json!(generation::prompt_tokens(
+                &self.store(),
+                args.get("chat_id").and_then(Value::as_i64).unwrap_or(0)
+            )?)),
             "generate.stop" => {
                 self.stop();
                 Ok(self.poll())
@@ -239,9 +262,12 @@ mod tests {
         let call = |method: &str, args: Value| engine.call(method, &args.to_string()).unwrap();
         call(
             "settings.set",
-            json!({"key": "settings", "value": {"api.url": format!("http://127.0.0.1:{port}/v1")}}),
+            json!({"key": "settings", "value": {
+                "api.profiles": [{"id": "a1", "url": format!("http://127.0.0.1:{port}/v1"), "key": "k1"}],
+                "api.profile": "a1",
+            }}),
         );
-        call("secrets.set", json!({"key": "api.key", "value": "k3y"}));
+        call("secrets.set", json!({"key": "api.key.k1", "value": "k3y"}));
         let character = call(
             "characters.save",
             json!({"name": "Sera", "first_mes": "Hi {{user}}."}),

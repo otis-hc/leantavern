@@ -46,8 +46,9 @@ final class Model {
      * One message (no timestamp); {@code swipes} are its alternative replies and {@code swipeId} the
      * one shown. {@code reasoning} is each swipe's, by the same index.
      */
+    /** {@code thoughtMs}: how long each swipe's reasoning took, by the same index (0 or missing: unknown). */
     record Message(long id, String name, boolean isUser, boolean isSystem, List<String> swipes, int swipeId,
-            List<String> reasoning) {
+            List<String> reasoning, List<Long> thoughtMs) {
         String text() {
             return swipeId < swipes.size() ? swipes.get(swipeId) : "";
         }
@@ -56,10 +57,22 @@ final class Model {
             return swipeId < reasoning.size() ? reasoning.get(swipeId) : "";
         }
 
+        long thoughtTime() {
+            return swipeId < thoughtMs.size() ? thoughtMs.get(swipeId) : 0;
+        }
+
+        /** The same message showing another swipe. */
+        Message withSwipe(int id) {
+            return new Message(this.id, name, isUser, isSystem, swipes, id, reasoning, thoughtMs);
+        }
+
         static Message of(JSONObject o) {
+            JSONArray thought = o.optJSONArray("thought_ms");
+            List<Long> ms = new ArrayList<>();
+            for (int i = 0; thought != null && i < thought.length(); i++) ms.add(thought.optLong(i));
             return new Message(o.optLong("id"), o.optString("name"), o.optBoolean("is_user"),
                     o.optBoolean("is_system"), strings(o.optJSONArray("swipes")), o.optInt("swipe_id"),
-                    strings(o.optJSONArray("reasoning")));
+                    strings(o.optJSONArray("reasoning")), ms);
         }
     }
 

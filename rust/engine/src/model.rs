@@ -84,7 +84,8 @@ pub(crate) struct Chat {
 }
 
 /// One chat message, without a timestamp. Regenerations are kept as `swipes`; `swipe_id` is the
-/// one shown. `reasoning` is each swipe's reasoning, by the same index (missing: none).
+/// one shown. `reasoning` is each swipe's reasoning and `thought_ms` how long it took, by the same
+/// index (missing: none or unknown). A duration, never a clock time.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Message {
@@ -97,6 +98,8 @@ pub(crate) struct Message {
     pub(crate) swipe_id: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) reasoning: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) thought_ms: Vec<u64>,
 }
 
 impl Message {

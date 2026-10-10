@@ -27,6 +27,7 @@ import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
     private static final String LOCK_TIMEOUT = "security.lock_timeout";
+    static final String SCREENSHOTS = "security.screenshots";
 
     private FrameLayout host;
     private Vault vault;
@@ -87,6 +88,7 @@ public final class MainActivity extends Activity {
         shell = new Shell(this, app);
         host.removeAllViews();
         host.addView(shell.view(), new FrameLayout.LayoutParams(-1, -1));
+        allowScreenshots(app.settings.flag(SCREENSHOTS, false));
         app.loadCharacters();
         app.loadPersonas();
         app.loadLorebooks();
@@ -105,6 +107,7 @@ public final class MainActivity extends Activity {
 
     /** What shows while the data is locked: why, and the way forward. */
     private void locked(String why) {
+        allowScreenshots(false);
         LinearLayout col = Ui.column(this);
         col.setGravity(Gravity.CENTER);
         col.setPadding(Ui.dp(this, 24), 0, Ui.dp(this, 24), 0);
@@ -132,6 +135,15 @@ public final class MainActivity extends Activity {
         col.addView(erase[0], Ui.margins(this, Ui.wrap(), 0, 24, 0, 0));
         host.removeAllViews();
         host.addView(col, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    /** Off by default (FLAG_SECURE), and always off while locked: the setting lives in the locked data. */
+    void allowScreenshots(boolean on) {
+        if (on) {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        } else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
     }
 
     private App.Security security() {

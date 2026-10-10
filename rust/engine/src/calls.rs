@@ -1,6 +1,6 @@
 //! The requests answered from the database alone, one function per area.
 
-use crate::config::{Config, persona};
+use crate::config::{Config, key_secret, persona};
 use crate::error::{Error, Result};
 use crate::model::{Character, LoreEntry, Message, Persona};
 use crate::prompt;
@@ -11,8 +11,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-/// Secrets the app may set. They're stored apart from settings and never read back by the app.
-const SECRETS: [&str; 2] = ["api.key", "proxy.password"];
+/// Secrets the app may set besides API keys ([`key_secret`]). They're stored apart from settings
+/// and never read back by the app.
+const SECRETS: [&str; 1] = ["proxy.password"];
 /// Messages loaded per page.
 const PAGE: usize = 100;
 
@@ -39,7 +40,12 @@ fn settings(store: &Store, method: &str, args: &Value) -> Result<Value> {
         }
         "secrets.set" => {
             let a: Secret = arg(args)?;
-            if !SECRETS.contains(&a.key.as_str()) {
+            let api_key = a
+                .key
+                .strip_prefix("api.key.")
+                .and_then(key_secret)
+                .is_some();
+            if !api_key && !SECRETS.contains(&a.key.as_str()) {
                 return Err(Error::Invalid(format!("unknown secret {}", a.key)));
             }
             store.set_secret(&a.key, a.value.trim())?;

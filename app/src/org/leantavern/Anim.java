@@ -11,6 +11,7 @@ import android.view.animation.LinearInterpolator;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 
 /** SillyTavern's animations and timings ({@code --animation-duration} and its multiples). */
 final class Anim {
@@ -61,15 +62,28 @@ final class Anim {
 
     /** Height from where it is now to what the view needs (capped at {@code max} px when positive). */
     static void grow(View v, int width, int max, long ms) {
+        grow(v, width, max, ms, false);
+    }
+
+    /** {@code follow}: measured again each frame, so content still arriving is followed, not cut off. */
+    private static void grow(View v, int width, int max, long ms, boolean follow) {
         int from = v.getVisibility() == View.VISIBLE ? v.getHeight() : 0;
         ViewGroup.LayoutParams lp = v.getLayoutParams();
         int natural = stop(v, lp);
         v.setVisibility(View.VISIBLE);
         if (width <= 0 || reduced) return;
-        v.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                max > 0 ? View.MeasureSpec.makeMeasureSpec(max, View.MeasureSpec.AT_MOST)
-                        : View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        int target = natural == ViewGroup.LayoutParams.MATCH_PARENT && max > 0 ? max : v.getMeasuredHeight();
+        int widthSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
+        int heightSpec = max > 0 ? View.MeasureSpec.makeMeasureSpec(max, View.MeasureSpec.AT_MOST)
+                : View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        IntSupplier target = () -> {
+            if (natural == ViewGroup.LayoutParams.MATCH_PARENT && max > 0) return max;
+            v.measure(widthSpec, heightSpec);
+            return v.getMeasuredHeight();
+        };
+        if (!follow) {
+            int fixed = target.getAsInt();
+            target = () -> fixed;
+        }
         height(v, lp, from, target, natural, ms, null);
     }
 
@@ -82,16 +96,16 @@ final class Anim {
             end.run();
             return;
         }
-        height(v, lp, from, 0, natural, ms, end);
+        height(v, lp, from, () -> 0, natural, ms, end);
     }
 
     /** Animates the height; at the end it's {@code natural} again (wrap or match) and {@code end} runs. */
-    private static void height(View v, ViewGroup.LayoutParams lp, int from, int to, int natural, long ms,
+    private static void height(View v, ViewGroup.LayoutParams lp, int from, IntSupplier to, int natural, long ms,
             Runnable end) {
         lp.height = Math.max(1, from);
         v.setLayoutParams(lp);
         ValueAnimator a = run(ms, f -> {
-            lp.height = f >= 1 ? natural : Math.max(1, Math.round(from + (to - from) * f));
+            lp.height = f >= 1 ? natural : Math.max(1, Math.round(from + (to.getAsInt() - from) * f));
             v.setLayoutParams(lp);
         }, () -> {
             HEIGHTS.remove(v);
@@ -112,14 +126,18 @@ final class Anim {
 
     /** {@code slideToggle}: in or out of the layout, pushing what follows. */
     static void slide(View v, boolean show) {
+        slide(v, show, SLIDE);
+    }
+
+    static void slide(View v, boolean show, long ms) {
         if (show) {
             View parent = (View) v.getParent();
             ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) v.getLayoutParams();
             int width = parent.getWidth() - parent.getPaddingLeft() - parent.getPaddingRight() - lp.leftMargin
                     - lp.rightMargin;
-            grow(v, width, 0, SLIDE);
+            grow(v, width, 0, ms, true);
         } else {
-            shrink(v, SLIDE, () -> v.setVisibility(View.GONE));
+            shrink(v, ms, () -> v.setVisibility(View.GONE));
         }
     }
 
