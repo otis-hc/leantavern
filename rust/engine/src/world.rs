@@ -422,15 +422,16 @@ impl<'a, 'b> Pass<'a, 'b> {
                 }
                 break;
             }
-            if l.entry.probability < 100
-                && !effects.sticky.contains(&l.entry.id)
-                && roll() * 100.0 > f64::from(l.entry.probability)
-            {
+            if misses_probability(
+                l.entry.probability,
+                effects.sticky.contains(&l.entry.id),
+                roll(),
+            ) {
                 self.failed.insert(l.entry.id);
                 continue;
             }
             let cost = count_tokens(&l.content).saturating_add(1);
-            if !ignores_budget && self.used.saturating_add(cost) >= self.budget {
+            if !ignores_budget && self.used.saturating_add(cost) > self.budget {
                 self.overflowed = true;
                 continue;
             }
@@ -439,6 +440,10 @@ impl<'a, 'b> Pass<'a, 'b> {
             self.activated.push(l);
         }
     }
+}
+
+fn misses_probability(probability: u8, sticky: bool, random: f64) -> bool {
+    probability < 100 && !sticky && random * 100.0 >= f64::from(probability)
 }
 
 /// Persona lore first, then character and global lore by the strategy; highest `order` first.
@@ -880,6 +885,37 @@ mod tests {
             content: content.to_owned(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn probability_and_budget_boundaries_are_inclusive() {
+        assert!(misses_probability(0, false, 0.0));
+        assert!(!misses_probability(100, false, 0.999));
+        assert!(!misses_probability(0, true, 0.999));
+
+        let content = "fits exactly";
+        let mut exact = entry(1, &[], content);
+        exact.constant = true;
+        let mut settings = settings(false);
+        settings.budget_cap = count_tokens(content).saturating_add(1);
+        let input = Scan {
+            settings: &settings,
+            messages: &[],
+            sources: &[],
+            trigger: "normal",
+            character: "",
+            tags: &[],
+            chat_length: 0,
+            max_context: usize::MAX,
+        };
+        let books = Books {
+            persona: &[],
+            character: &[exact],
+            global: &[],
+        };
+
+        let activated = scan(&input, &books, &mut Timed::default(), &str::to_owned);
+        assert_eq!(activated.before, content);
     }
 
     #[test]

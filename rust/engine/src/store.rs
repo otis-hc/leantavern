@@ -180,7 +180,7 @@ impl Store {
     pub(crate) fn characters(&self) -> Result<Vec<CharacterSummary>> {
         let mut stmt = self.db.prepare(
             "SELECT c.id, c.name, c.fav, c.version,
-                    substr(coalesce(json_extract(c.data, '$.creator_notes'), ''), 1, 120),
+                    c.excerpt,
                     json_extract(c.data, '$.tags'),
                     coalesce(s.chats, 0), coalesce(s.recent, 0),
                     length(c.data)

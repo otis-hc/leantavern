@@ -7,8 +7,8 @@ edition = "2024"
 license = "0BSD"
 
 [profile.release]
-panic = "abort"
-lto = "thin"
-codegen-units = 1
 opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
 strip = true
