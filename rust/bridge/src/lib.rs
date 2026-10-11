@@ -79,8 +79,8 @@ extern "system" fn Java_org_leantavern_Core_nativeCall<'local>(
         if handle == 0 {
             return Err(Failure("engine is not open".into()));
         }
-        // SAFETY: `handle` comes from nativeOpen, and Java makes every call, nativeClose included,
-        // from one worker thread, so the engine outlives this call.
+        // SAFETY: `handle` comes from nativeOpen. Java's lifetime lock lets calls overlap but keeps
+        // nativeClose out until every call has returned.
         let engine = unsafe { &*(handle as *const Engine) };
         let result = engine.call(&method.try_to_string(env)?, &args.try_to_string(env)?)?;
         Ok(env.new_string(result.to_string())?)
@@ -143,4 +143,19 @@ extern "system" fn Java_org_leantavern_Core_nativeClose(
     // SAFETY: `handle` came from `Box::into_raw` in `nativeOpen` and Java takes it only once.
     let engine = unsafe { Box::from_raw(handle as *mut Engine) };
     engine.close();
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_leantavern_Core_nativeCancel(
+    _: EnvUnowned<'_>,
+    _: JClass<'_>,
+    handle: jlong,
+) {
+    if handle == 0 {
+        return;
+    }
+    // SAFETY: Java calls this before taking the exclusive lifetime lock; nativeClose cannot have
+    // consumed the handle, and it waits for any call woken here before doing so.
+    let engine = unsafe { &*(handle as *const Engine) };
+    engine.cancel();
 }

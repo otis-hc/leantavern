@@ -77,6 +77,7 @@ final class Shell {
     private View form;
     private final LinearLayout toasts;
     private Drawer open;
+    private long shownCharacter;
 
     Shell(Context c, App app) {
         this.c = c;
@@ -113,7 +114,7 @@ final class Shell {
         root.addView(toasts, Ui.margins(c, Ui.frame(-1, -2, Gravity.TOP), 10, St.TOP_BAR + 8, 10, 0));
 
         app.onChat = this::chatChanged;
-        app.onCharacters = this::chatChanged;
+        app.onCharacters = this::charactersChanged;
         app.onStream = chat::stream;
         app.onPersonas = () -> {
             if (panels[Drawer.PERSONA.ordinal()] instanceof PersonaPanel p) p.refresh();
@@ -264,7 +265,7 @@ final class Shell {
 
     private TextView formButton(char glyph, Runnable onClick) {
         TextView t = Ui.icon(c, glyph, 26, St.BODY);
-        t.setAlpha(0.7f);
+        t.setAlpha(0.6f);
         return Ui.clickable(t, onClick);
     }
 
@@ -348,8 +349,19 @@ final class Shell {
         }
         form.setVisibility(chatOpen ? View.VISIBLE : View.GONE);
         sendButton.setText(String.valueOf(app.generating != null ? Icon.CIRCLE_STOP : Icon.PAPER_PLANE));
+        long character = app.character == null ? 0 : app.character.id();
+        if (character != shownCharacter) {
+            shownCharacter = character;
+            Panel characters = panels[Drawer.CHARACTERS.ordinal()];
+            if (characters instanceof CharactersPanel p) p.refresh();
+        }
+    }
+
+    private void charactersChanged() {
         Panel characters = panels[Drawer.CHARACTERS.ordinal()];
         if (characters instanceof CharactersPanel p) p.refresh();
+        // Character summaries give the welcome page its recent-chat names and avatars.
+        if (app.character == null) chat.refresh();
     }
 
     /** A toastr-style error under the top bar that fades on its own. */

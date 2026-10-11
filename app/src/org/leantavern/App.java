@@ -58,6 +58,9 @@ final class App {
     boolean connecting;
     /** Counts connection checks, so a stale one's answer is dropped. */
     private int connection;
+    private boolean closed;
+    /** Counts chat opens so a rapid second choice discards the first one's result. */
+    private int opening;
 
     /** The generation in flight: its mode ("new", "swipe", "continue"), the text so far, and its reasoning. */
     String generating;
@@ -110,6 +113,8 @@ final class App {
 
     /** Stops UI polling and destroys the core, saving a partial generation first. */
     void close() {
+        closed = true;
+        connection++;
         main.removeCallbacksAndMessages(null);
         core.close();
     }
@@ -180,6 +185,27 @@ final class App {
 
     // --- Characters ---
 
+    /** Loads the small lists needed throughout the UI in one database and JNI round trip. */
+    void bootstrap() {
+        run(() -> new JSONObject(core.call("app.bootstrap", "")), found -> {
+            try {
+                characters = Model.list(found.getJSONArray("characters"), Model.Summary::of);
+                personas = Model.list(found.getJSONArray("personas"), Model.Persona::of);
+                lorebooks = Model.list(found.getJSONArray("lorebooks"), Model.Lorebook::of);
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+            onCharacters.run();
+            onLorebooks.run();
+            if (personas.isEmpty()) {
+                savePersona(Model.Persona.of(0, "User", ""), true);
+            } else {
+                if (persona() == null) settings.put("persona.current", personas.get(0).id());
+                onPersonas.run();
+            }
+        });
+    }
+
     void loadCharacters() {
         loadCharacters(null);
     }
@@ -194,14 +220,7 @@ final class App {
 
     /** Opens the character's latest chat (a new one with its greeting if it has none). */
     void open(long characterId) {
-        run(() -> {
-            JSONObject card = new JSONObject(core.call("characters.get", args("id", characterId).toString()));
-            long chat = Long.parseLong(core.call("chats.open", args("id", characterId).toString()));
-            return new Object[] {Model.Character.of(card), chat};
-        }, r -> {
-            character = (Model.Character) r[0];
-            openChat((Long) r[1]);
-        });
+        loadChat(args("character_id", characterId, "limit", PAGE));
     }
 
     /** Creates ({@code id} 0) or updates a card; reopens it when it's the open one. */
@@ -232,14 +251,7 @@ final class App {
     // --- Chats ---
 
     void openChat(long id) {
-        chatId = id;
-        parentChat = 0;
-        loaded = PAGE;
-        autoSelectPersona(id);
-        reloadChat();
-        call("chats.parent", args("id", id), parent -> {
-            if (chatId == id && !parent.equals("null")) parentChat = Long.parseLong(parent);
-        });
+        loadChat(args("chat_id", id, "limit", PAGE));
     }
 
     /** Loads the open chat's messages again. */
@@ -288,11 +300,27 @@ final class App {
 
     /** Opens one chat of a character. */
     void openChat(long characterId, long chatId) {
-        run(() -> Model.Character.of(new JSONObject(core.call("characters.get", args("id", characterId).toString()))),
-                card -> {
-                    character = card;
-                    openChat(chatId);
-                });
+        loadChat(args("chat_id", chatId, "limit", PAGE));
+    }
+
+    /** Loads everything needed for the first frame of a chat in one core/database round trip. */
+    private void loadChat(JSONObject request) {
+        int requested = ++opening;
+        run(() -> new JSONObject(core.call("chats.load", request.toString())), found -> {
+            if (requested != opening) return;
+            try {
+                character = Model.Character.of(found.getJSONObject("character"));
+                chatId = found.getLong("chat_id");
+                loaded = PAGE;
+                chat = Model.list(found.getJSONArray("messages"), Model.Message::of);
+                olderMessages = chat.size() >= loaded;
+                parentChat = found.isNull("parent") ? 0 : found.getLong("parent");
+                selectPersonaForChat(chatId, found.getJSONObject("persona"));
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+            onChat.run();
+        });
     }
 
     void deleteChat(long id, Runnable done) {
@@ -303,6 +331,7 @@ final class App {
     }
 
     void closeChat() {
+        opening++;
         character = null;
         chatId = 0;
         chatPersona = 0;
@@ -642,27 +671,25 @@ final class App {
         });
     }
 
-    /** On opening a chat: its locked persona, else the character's, else the default (as SillyTavern). */
-    private void autoSelectPersona(long chat) {
-        run(() -> new JSONObject(core.call("personas.for_chat", args("id", chat).toString())), found -> {
-            if (chat != chatId) return;
-            String source = found.optString("source");
-            List<Long> ids = new ArrayList<>();
-            JSONArray a = found.optJSONArray("personas");
-            for (int i = 0; a != null && i < a.length(); i++) ids.add(a.optLong(i));
-            chatPersona = source.equals("chat") ? ids.get(0) : 0;
-            if (ids.isEmpty()) {
-                onPersonas.run();
-                return;
-            }
-            if (ids.size() > 1 && settings.flag("persona.allow_multi", false)) {
-                List<Model.Persona> options = new ArrayList<>();
-                for (long id : ids) if (persona(id) != null) options.add(persona(id));
-                onChoosePersona.accept(options, this::switchTo);
-            } else {
-                switchTo(ids.get(0));
-            }
-        });
+    /** Selects a chat's locked persona, else the character's, else the default (as SillyTavern). */
+    private void selectPersonaForChat(long chat, JSONObject found) {
+        if (chat != chatId) return;
+        String source = found.optString("source");
+        List<Long> ids = new ArrayList<>();
+        JSONArray a = found.optJSONArray("personas");
+        for (int i = 0; a != null && i < a.length(); i++) ids.add(a.optLong(i));
+        chatPersona = source.equals("chat") && !ids.isEmpty() ? ids.get(0) : 0;
+        if (ids.isEmpty()) {
+            onPersonas.run();
+            return;
+        }
+        if (ids.size() > 1 && settings.flag("persona.allow_multi", false)) {
+            List<Model.Persona> options = new ArrayList<>();
+            for (long id : ids) if (persona(id) != null) options.add(persona(id));
+            onChoosePersona.accept(options, this::switchTo);
+        } else {
+            switchTo(ids.get(0));
+        }
     }
 
     private void switchTo(long id) {
@@ -861,14 +888,14 @@ final class App {
         int attempt = ++connection;
         onConnection.run();
         flushSettings();
-        Async.run(() -> Model.strings(new JSONArray(core.call("api.models", ""))), list -> {
-            if (attempt != connection) return;
+        Async.network(() -> Model.strings(new JSONArray(core.call("api.models", ""))), list -> {
+            if (closed || attempt != connection) return;
             connecting = false;
             models = list;
             connected = true;
             onConnection.run();
         }, e -> {
-            if (attempt != connection) return;
+            if (closed || attempt != connection) return;
             connecting = false;
             connected = false;
             onConnection.run();

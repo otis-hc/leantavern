@@ -182,10 +182,14 @@ impl Store {
             "SELECT c.id, c.name, c.fav, c.version,
                     substr(coalesce(json_extract(c.data, '$.creator_notes'), ''), 1, 120),
                     json_extract(c.data, '$.tags'),
-                    (SELECT count(*) FROM chats WHERE character_id = c.id),
-                    (SELECT coalesce(max(used), 0) FROM chats WHERE character_id = c.id),
+                    coalesce(s.chats, 0), coalesce(s.recent, 0),
                     length(c.data)
-             FROM characters c ORDER BY c.name COLLATE NOCASE",
+             FROM characters c
+             LEFT JOIN (
+                 SELECT character_id, count(*) chats, max(used) recent
+                 FROM chats GROUP BY character_id
+             ) s ON s.character_id = c.id
+             ORDER BY c.name COLLATE NOCASE",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -716,8 +720,9 @@ impl Store {
 
     pub(crate) fn lorebooks(&self) -> Result<Vec<Lorebook>> {
         let mut stmt = self.db.prepare(
-            "SELECT b.id, b.name, (SELECT count(*) FROM lore_entries WHERE book_id = b.id)
-             FROM lorebooks b ORDER BY b.name COLLATE NOCASE",
+            "SELECT b.id, b.name, count(e.id)
+             FROM lorebooks b LEFT JOIN lore_entries e ON e.book_id = b.id
+             GROUP BY b.id ORDER BY b.name COLLATE NOCASE",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(Lorebook {

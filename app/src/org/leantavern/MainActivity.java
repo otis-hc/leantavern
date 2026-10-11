@@ -37,6 +37,8 @@ public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private long lockAt = Long.MAX_VALUE;
     private boolean foreground;
+    private boolean unlocking;
+    private boolean destroyed;
     private final Runnable lockWhenDue = this::lockWhenDue;
     final Documents documents = new Documents(this);
     private float downX, downY;
@@ -74,23 +76,31 @@ public final class MainActivity extends Activity {
     }
 
     private void unlock() {
+        if (unlocking || destroyed) return;
+        unlocking = true;
         host.removeAllViews();
         vault.unlock(key -> Async.run(() -> {
             Core core = new Core(data, key);
             String saved = core.call("settings.get", "{\"key\":\"settings\"}");
             return new App(core, saved.equals("null") ? new JSONObject() : new JSONObject(saved), security());
-        }, this::ready, e -> locked("Couldn't open your data: " + e.getMessage())), this::locked);
+        }, this::ready, e -> unlockFailed("Couldn't open your data: " + e.getMessage())), this::unlockFailed);
     }
 
     private void ready(App opened) {
+        unlocking = false;
+        if (destroyed) {
+            Async.run(() -> {
+                opened.close();
+                return true;
+            }, null, null);
+            return;
+        }
         app = opened;
         shell = new Shell(this, app);
         host.removeAllViews();
         host.addView(shell.view(), new FrameLayout.LayoutParams(-1, -1));
         allowScreenshots(app.settings.flag(SCREENSHOTS, false));
-        app.loadCharacters();
-        app.loadPersonas();
-        app.loadLorebooks();
+        app.bootstrap();
         if (app.settings.flag("api.auto_connect", false)) app.connect();
     }
 
@@ -133,6 +143,11 @@ public final class MainActivity extends Activity {
         col.addView(erase[0], Ui.margins(this, Ui.wrap(), 0, 24, 0, 0));
         host.removeAllViews();
         host.addView(col, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void unlockFailed(String why) {
+        unlocking = false;
+        if (!destroyed) locked(why);
     }
 
     /** Off by default (FLAG_SECURE), and always off while locked: the setting lives in the locked data. */
@@ -198,6 +213,22 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (app != null) app.flushSettings();
+    }
+
+    @Override
+    protected void onDestroy() {
+        destroyed = true;
+        main.removeCallbacksAndMessages(null);
+        App closing = app;
+        app = null;
+        shell = null;
+        if (closing != null) {
+            Async.run(() -> {
+                closing.close();
+                return true;
+            }, null, null);
+        }
+        super.onDestroy();
     }
 
 

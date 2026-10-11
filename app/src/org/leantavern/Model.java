@@ -161,7 +161,10 @@ final class Model {
     }
 
     static <T> List<T> list(String json, java.util.function.Function<JSONObject, T> parse) throws JSONException {
-        JSONArray a = new JSONArray(json);
+        return list(new JSONArray(json), parse);
+    }
+
+    static <T> List<T> list(JSONArray a, java.util.function.Function<JSONObject, T> parse) throws JSONException {
         List<T> out = new ArrayList<>(a.length());
         for (int i = 0; i < a.length(); i++) out.add(parse.apply(a.getJSONObject(i)));
         return out;

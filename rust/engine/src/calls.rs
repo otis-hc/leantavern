@@ -19,11 +19,23 @@ const PAGE: usize = 100;
 
 pub(crate) fn handle(store: &Store, method: &str, args: &Value) -> Result<Value> {
     match method.split_once('.').map_or(method, |(area, _)| area) {
+        "app" => app(store, method),
         "settings" | "secrets" | "tokens" | "presets" => settings(store, method, args),
         "characters" | "chats" => characters(store, method, args),
         "messages" => messages(store, method, args),
         "personas" => personas(store, method, args),
         "lorebooks" | "lore" => lore(store, method, args),
+        _ => Err(unknown(method)),
+    }
+}
+
+fn app(store: &Store, method: &str) -> Result<Value> {
+    match method {
+        "app.bootstrap" => Ok(json!({
+            "characters": store.characters()?,
+            "personas": store.personas()?,
+            "lorebooks": store.lorebooks()?,
+        })),
         _ => Err(unknown(method)),
     }
 }
@@ -96,6 +108,27 @@ fn characters(store: &Store, method: &str, args: &Value) -> Result<Value> {
                 Some(chat) => json!(chat),
                 None => json!(new_chat(store, character_id)?),
             }
+        }
+        "chats.load" => {
+            let a: LoadChat = arg(args)?;
+            let (character_id, chat_id) = if let Some(chat_id) = a.chat_id {
+                (store.chat_character(chat_id)?, chat_id)
+            } else if let Some(character_id) = a.character_id {
+                let chat_id = match store.latest_chat(character_id)? {
+                    Some(chat) => chat,
+                    None => new_chat(store, character_id)?,
+                };
+                (character_id, chat_id)
+            } else {
+                return Err(Error::Invalid("chat_id or character_id is required".into()));
+            };
+            json!({
+                "character": store.character(character_id)?,
+                "chat_id": chat_id,
+                "messages": store.messages(chat_id, a.limit.unwrap_or(PAGE), 0)?,
+                "parent": store.chat_parent(chat_id)?,
+                "persona": for_chat(store, chat_id)?,
+            })
         }
         "chats.create" => json!(new_chat(store, id(args)?)?),
         "chats.branch" => json!(branch_chat(store, id(args)?)?),
@@ -390,6 +423,13 @@ struct Page {
     limit: Option<usize>,
     #[serde(default)]
     before: i64,
+}
+
+#[derive(Deserialize)]
+struct LoadChat {
+    character_id: Option<i64>,
+    chat_id: Option<i64>,
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize)]

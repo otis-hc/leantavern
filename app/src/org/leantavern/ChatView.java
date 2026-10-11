@@ -28,7 +28,8 @@ import java.util.Set;
 final class ChatView extends ScrollView {
     /** Between the name and the text. */
     private static final int TEXT_GAP = 5;
-    private static final float MES_BUTTON_ALPHA = 0.3f;
+    private static final float MESSAGE_META_ALPHA = 0.78f;
+    private static final float MES_BUTTON_ALPHA = 0.22f;
     /** Around each message button: a finger-sized touch area. */
     private static final int MES_BUTTON_PAD = 8;
     /** Tells the user's messages from the character's at a glance. */
@@ -53,6 +54,8 @@ final class ChatView extends ScrollView {
     private final Set<Long> openThoughts = new HashSet<>();
     /** After loading older messages: the distance kept from the content's end (-1: none). */
     private int anchor = -1;
+    /** Distance from the content's end kept while the keyboard changes the viewport height. */
+    private int resizeAnchor = Integer.MIN_VALUE;
 
     ChatView(Shell shell) {
         super(shell.c);
@@ -94,10 +97,20 @@ final class ChatView extends ScrollView {
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         super.onLayout(changed, l, t, r, b);
+        if (resizeAnchor != Integer.MIN_VALUE) {
+            scrollTo(0, Math.max(0, list.getBottom() - getHeight() - resizeAnchor));
+            resizeAnchor = Integer.MIN_VALUE;
+        }
         if (follow && (liveText != null || neighbor != null)) {
             scrollTo(0, Math.max(0, list.getBottom() - getHeight()));
         }
         if (atBottom()) showJump(false);
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        if (oldH > 0 && h != oldH) resizeAnchor = list.getBottom() - oldH - getScrollY();
+        super.onSizeChanged(w, h, oldW, oldH);
     }
 
     private boolean atBottom() {
@@ -323,6 +336,7 @@ final class ChatView extends ScrollView {
 
         CharSequence title = m.isSystem() ? TextUtils.concat(m.name(), "  ", Markup.icon(Icon.GHOST)) : m.name();
         TextView name = Ui.oneLine(Ui.bold(Ui.body(c, title)));
+        name.setAlpha(MESSAGE_META_ALPHA);
         name.setLineSpacing(0, 1);
         TextView text = Ui.body(c, live ? "" : Markup.format(m.text()));
         text.setLineSpacing(0, 1.13f);
@@ -374,7 +388,7 @@ final class ChatView extends ScrollView {
         swipes.addView(left);
         if (m.swipes().size() > 1) {
             TextView counter = Ui.text(c, (m.swipeId() + 1) + "/" + m.swipes().size(), 12, St.BODY);
-            counter.setAlpha(0.4f);
+            counter.setAlpha(0.32f);
             swipes.addView(counter);
         }
         swipes.addView(swipeButton(Icon.CHEVRON_RIGHT, () -> turn(1)));
@@ -385,7 +399,7 @@ final class ChatView extends ScrollView {
         TextView t = Ui.iconButton(getContext(), glyph, 18, action);
         int pad = Ui.dp(getContext(), 10);
         t.setPadding(pad, pad, pad, pad);
-        t.setAlpha(0.4f);
+        t.setAlpha(0.32f);
         return t;
     }
 
@@ -916,6 +930,10 @@ final class ChatView extends ScrollView {
     }
 
     private void loadRecent() {
+        if (app.characters.isEmpty()) {
+            showRecent(List.of());
+            return;
+        }
         app.recentChats(setting("max", DEFAULT_MAX), pinned(), chats -> {
             if (chats.equals(recent)) return;
             showRecent(chats);

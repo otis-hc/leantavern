@@ -17,10 +17,25 @@ final class Async {
         t.setDaemon(true);
         return t;
     });
+    /** Slow server checks must never hold up local database and vault work. */
+    private static final ExecutorService NETWORK = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "network-check");
+        t.setDaemon(true);
+        return t;
+    });
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     static <T> void run(Callable<T> work, Consumer<T> done, Consumer<Exception> failed) {
-        WORKER.execute(() -> {
+        execute(WORKER, work, done, failed);
+    }
+
+    static <T> void network(Callable<T> work, Consumer<T> done, Consumer<Exception> failed) {
+        execute(NETWORK, work, done, failed);
+    }
+
+    private static <T> void execute(ExecutorService executor, Callable<T> work, Consumer<T> done,
+            Consumer<Exception> failed) {
+        executor.execute(() -> {
             try {
                 T result = work.call();
                 if (done != null) MAIN.post(() -> done.accept(result));

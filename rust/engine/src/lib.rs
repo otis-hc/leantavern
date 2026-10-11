@@ -29,6 +29,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use store::Store;
+use tokio::sync::watch;
 
 /// The open data and everything that works on it: made by [`Engine::open`], driven by
 /// [`Engine::call`].
@@ -37,6 +38,7 @@ pub struct Engine {
     runtime: tokio::runtime::Runtime,
     job: Arc<Mutex<Option<generation::Job>>>,
     log: Arc<log::Log>,
+    closing: watch::Sender<bool>,
 }
 
 /// Shows nothing of the data the engine holds.
@@ -58,6 +60,7 @@ impl Engine {
         let store = Store::open(&dir.join("tavern.db"), key)?;
         config::migrate(&store)?;
         let debug = config::Config::load(&store)?.flag(DEBUG_LOG, false);
+        let (closing, _) = watch::channel(false);
         let engine = Self {
             store: Arc::new(Mutex::new(store)),
             runtime: tokio::runtime::Builder::new_multi_thread()
@@ -66,6 +69,7 @@ impl Engine {
                 .build()?,
             job: Arc::new(Mutex::new(None)),
             log: Arc::new(log::Log::new(debug)),
+            closing,
         };
         // Building o200k_base's tables takes a moment: do it before the first count needs it.
         engine.runtime.spawn_blocking(|| prompt::count_tokens(""));
@@ -117,6 +121,7 @@ impl Engine {
 
     /// Stops any generation, saving what arrived, before the engine and database are dropped.
     pub fn close(self) {
+        self.cancel();
         self.stop();
     }
 
@@ -129,9 +134,17 @@ impl Engine {
         match method {
             "api.models" => {
                 let backend = config::backend(&self.store())?;
-                Ok(json!(
-                    self.runtime.block_on(api::models(&backend, &self.log))?
-                ))
+                let mut closing = self.closing.subscribe();
+                if *closing.borrow() {
+                    return Err(Error::Invalid("engine is closing".into()));
+                }
+                let models = self.runtime.block_on(async {
+                    tokio::select! {
+                        result = api::models(&backend, &self.log) => result,
+                        _ = closing.changed() => Err(Error::Invalid("engine is closing".into())),
+                    }
+                })?;
+                Ok(json!(models))
             }
             "proxy.describe" => Ok(proxy::describe(
                 args.get("address")
@@ -185,6 +198,11 @@ impl Engine {
 
     fn store(&self) -> MutexGuard<'_, Store> {
         lock(&self.store)
+    }
+
+    /// Cancels blocking network discovery so shutdown cannot wait for its timeout.
+    pub fn cancel(&self) {
+        self.closing.send_replace(true);
     }
 }
 
