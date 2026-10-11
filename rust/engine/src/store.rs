@@ -253,10 +253,14 @@ impl Store {
 
     /// Every tag on any character, sorted, each once.
     pub(crate) fn tags(&self) -> Result<Vec<String>> {
-        let all: Vec<Character> = self.all("SELECT id, data FROM characters", [])?;
-        let tags: std::collections::BTreeSet<String> =
-            all.into_iter().flat_map(|c| c.tags).collect();
-        Ok(tags.into_iter().collect())
+        let mut stmt = self.db.prepare(
+            "SELECT DISTINCT tag.value
+             FROM characters, json_each(characters.data, '$.tags') tag
+             WHERE tag.type = 'text'
+             ORDER BY tag.value",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Renames a tag on every character (`to` `None`: takes it off them); returns how many changed.
@@ -499,13 +503,25 @@ impl Store {
     }
 
     pub(crate) fn message(&self, id: i64) -> Result<Message> {
-        let mut m: Message = self.one("SELECT id, data FROM messages WHERE id = ?1", id)?;
-        m.chat_id = self
-            .db
-            .query_row("SELECT chat_id FROM messages WHERE id = ?1", [id], |r| {
-                r.get(0)
-            })?;
-        Ok(m)
+        self.db
+            .query_row(
+                "SELECT chat_id, data FROM messages WHERE id = ?1",
+                [id],
+                |row| {
+                    let chat_id = row.get(0)?;
+                    let data: String = row.get(1)?;
+                    Ok((chat_id, Zeroizing::new(data)))
+                },
+            )
+            .optional()?
+            .map(|(chat_id, data)| {
+                let mut message: Message = serde_json::from_str(&data)?;
+                message.id = id;
+                message.chat_id = chat_id;
+                Ok::<Message, Error>(message)
+            })
+            .transpose()?
+            .ok_or_else(|| Error::Invalid(format!("no messages row {id}")))
     }
 
     /// Saves the message and moves its chat to the front of the recently used; returns the id.

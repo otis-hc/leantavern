@@ -467,19 +467,26 @@ pub(crate) fn macros(text: &str, char_name: &str, user: &str) -> String {
             rest = after;
             break;
         };
-        match name.trim().to_ascii_lowercase().as_str() {
-            "char" => out.push_str(char_name),
-            "user" => out.push_str(user),
-            _ => {
-                out.push_str("{{");
-                out.push_str(name);
-                out.push_str("}}");
-            }
+        let trimmed = name.trim();
+        if trimmed.eq_ignore_ascii_case("char") {
+            out.push_str(char_name);
+        } else if trimmed.eq_ignore_ascii_case("user") {
+            out.push_str(user);
+        } else {
+            out.push_str("{{");
+            out.push_str(name);
+            out.push_str("}}");
         }
         rest = tail;
     }
     out.push_str(rest);
-    out.replace("<BOT>", char_name).replace("<USER>", user)
+    if out.contains("<BOT>") {
+        out = out.replace("<BOT>", char_name);
+    }
+    if out.contains("<USER>") {
+        out = out.replace("<USER>", user);
+    }
+    out
 }
 
 #[cfg(test)]

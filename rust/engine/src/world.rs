@@ -207,14 +207,12 @@ impl Buffer<'_> {
             return String::new();
         }
         let mut text = String::from("\x01");
-        let messages: Vec<&str> = self
-            .scan
-            .messages
-            .iter()
-            .take(depth)
-            .map(|m| m.trim())
-            .collect();
-        text.push_str(&messages.join(JOINER));
+        for (index, message) in self.scan.messages.iter().take(depth).enumerate() {
+            if index > 0 {
+                text.push_str(JOINER);
+            }
+            text.push_str(message.trim());
+        }
         for (bit, (_, value)) in self.scan.sources.iter().enumerate() {
             if sources & (1 << bit) != 0 {
                 text.push_str(JOINER);

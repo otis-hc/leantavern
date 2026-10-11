@@ -206,16 +206,21 @@ async fn events(
         // Only the new bytes are searched, so a long line arriving in pieces isn't rescanned.
         let mut from = pending.len();
         pending.extend_from_slice(&chunk);
-        while let Some(end) = pending
+        let mut consumed = 0;
+        while let Some(relative_end) = pending
             .get(from..)
             .and_then(|new| new.iter().position(|&b| b == b'\n'))
-            .and_then(|at| at.checked_add(from))
         {
-            let line: Zeroizing<Vec<u8>> = Zeroizing::new(pending.drain(..=end).collect());
-            if handle_event(&line, on_delta)? {
+            let end = from.saturating_add(relative_end);
+            let line = pending.get(consumed..=end).unwrap_or_default();
+            if handle_event(line, on_delta)? {
                 return Ok(());
             }
-            from = 0;
+            consumed = end.saturating_add(1);
+            from = consumed;
+        }
+        if consumed > 0 {
+            pending.drain(..consumed);
         }
     }
     if !pending.trim_ascii().is_empty() && handle_event(&pending, on_delta)? {
