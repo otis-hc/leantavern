@@ -39,6 +39,10 @@ export AR_aarch64_linux_android=$LLVM/llvm-ar
 export RANLIB_aarch64_linux_android=$LLVM/llvm-ranlib
 # aws-lc-fips-sys generates its bindings at build time, against the NDK's headers.
 export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android$MIN_SDK --sysroot=$LLVM/../sysroot"
+# A configure without the env above pins AWS-LC's CMake cache to the host, and CMake never re-detects it.
+for sys in "$TARGET"/build/aws-lc-fips-sys-*/out/build/CMakeFiles/*/CMakeSystem.cmake; do
+    [[ -f $sys ]] && ! grep -q 'CMAKE_SYSTEM_NAME "Android"' "$sys" && rm -rf "${sys%/CMakeFiles/*}"
+done
 cargo build -q -p bridge --release --locked -j "$JOBS" --target aarch64-linux-android
 cp "$TARGET/libbridge.so" "$OUT/lib/arm64-v8a/"
 # AWS-LC's FIPS module is a shared library of its own (the module boundary), loaded by the bridge.
