@@ -462,13 +462,8 @@ final class App {
     }
 
     private void poll() {
-        call("generate.poll", null, json -> {
-            JSONObject state;
-            try {
-                state = new JSONObject(json);
-            } catch (JSONException e) {
-                throw new IllegalStateException(e);
-            }
+        // Parsed off the main thread: the whole reply so far comes back on every poll.
+        run(() -> new JSONObject(core.call("generate.poll", "")), state -> {
             if (state.optBoolean("running")) {
                 streamText = state.optString("text");
                 streamReasoning = state.optString("reasoning");

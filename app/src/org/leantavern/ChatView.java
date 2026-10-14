@@ -341,6 +341,7 @@ final class ChatView extends ScrollView {
         TextView text = Ui.body(c, live ? "" : Markup.format(m.text()));
         text.setLineSpacing(0, 1.13f);
         text.setTextIsSelectable(false);
+        CodeBlock.onCopy(text, this::copy);
 
         String avatar = m.isUser() ? app.userAvatar : app.character.avatar();
         Rect place = avatarBounds(name, text);
@@ -617,6 +618,7 @@ final class ChatView extends ScrollView {
             box.setState(false, m.thoughtTime(), "");
             box.text.setText(Markup.format(Thoughts.tidy(m.thoughts())));
         }
+        CodeBlock.onCopy(box.text, this::copy);
         return box;
     }
 
@@ -1011,7 +1013,7 @@ final class ChatView extends ScrollView {
         head.addView(more);
         info.addView(head, Ui.fill());
 
-        TextView last = Ui.text(c, Markup.format(chat.last()), St.FONT * 0.85f, St.BODY);
+        TextView last = Ui.text(c, Markup.format(excerpt(chat)), St.FONT * 0.85f, St.BODY);
         last.setMaxLines(2);
         last.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(last, Ui.margins(c, Ui.fill(), 0, 2, 8, 0));
@@ -1025,6 +1027,13 @@ final class ChatView extends ScrollView {
         info.addView(meta, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
         row.addView(info, Ui.weight(1));
         return Ui.clickable(row, () -> app.openChat(chat.characterId(), chat.id()));
+    }
+
+    /** One paragraph, so line breaks and code fences don't spend the two lines it gets. */
+    private static String excerpt(Model.Chat chat) {
+        String text = chat.last().strip().replaceAll("\\s+", " ");
+        if (!text.isEmpty()) return text;
+        return chat.messages() == 0 ? "*No messages yet.*" : "*Empty message.*";
     }
 
     private void togglePin(long chat) {

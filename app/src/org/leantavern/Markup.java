@@ -7,15 +7,18 @@ import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.TypefaceSpan;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * The subset of SillyTavern's message markdown that roleplay text uses: {@code *actions*} in the italics
- * color, {@code "speech"} in the quote color, {@code **bold**} and {@code `code`}. Never HTML: text from a
- * model or a card is only ever drawn as text.
+ * color, {@code "speech"} in the quote color, {@code **bold**}, {@code `code`} and fenced code blocks.
+ * Never HTML: text from a model or a card is only ever drawn as text.
  */
 final class Markup {
     private Markup() {}
 
-    private static final int ITALIC = 1, BOLD = 2, QUOTE = 4, CODE = 8;
+    private static final int ITALIC = 1, BOLD = 2, QUOTE = 4, CODE = 8, HIDDEN = 16;
     private static final float PARAGRAPH_GAP_SIZE = 0.35f;
 
     static CharSequence format(String text) {
@@ -24,18 +27,35 @@ final class Markup {
 
     /**
      * {@code live}: the text is still arriving, so a marker still waiting for its pair styles the rest
-     * instead of showing as a symbol and jumping away when the pair comes.
+     * instead of showing as a symbol and jumping away when the pair comes. So does an open code fence.
      */
     static CharSequence format(String text, boolean live) {
+        Out out = new Out();
+        int prose = 0;
+        for (int at = 0; at < text.length(); at = lineEnd(text, at)) {
+            String fence = fence(text, at);
+            if (fence == null) continue;
+            inline(out, text.substring(prose, at), live);
+            int body = lineEnd(text, at), close = body;
+            while (close < text.length() && !closes(text, close, fence)) close = lineEnd(text, close);
+            prose = lineEnd(text, close);
+            codeBlock(out, info(text, at + fence.length(), body), text.substring(body, close), prose < text.length());
+            at = close;
+        }
+        inline(out, text.substring(prose), live);
+        return out.build();
+    }
+
+    private static void inline(Out out, String text, boolean live) {
         int[] marks = marks(text, live);
-        SpannableStringBuilder out = new SpannableStringBuilder();
-        int style = 0, runStart = 0;
+        int from = out.length(), style = 0, runStart = from;
         for (int i = 0; i < text.length(); i++) {
             int mark = marks[i];
             if (mark == 0) {
                 out.append(text.charAt(i));
                 continue;
             }
+            if (mark == HIDDEN) continue;
             // Quotes stay visible, inside their own color.
             boolean closingQuote = mark == QUOTE && (style & QUOTE) != 0;
             if (closingQuote) out.append(text.charAt(i));
@@ -46,8 +66,66 @@ final class Markup {
             if (mark == BOLD) i++;
         }
         style(out, runStart, style);
-        compactParagraphGaps(out);
-        return out;
+        compactParagraphGaps(out, from);
+    }
+
+    /** A label line, then the code as it is; the box starts on a line of its own. */
+    private static void codeBlock(Out out, String label, String code, boolean more) {
+        if (out.length() > 0 && out.charAt(out.length() - 1) != '\n') out.append('\n');
+        int start = out.length();
+        out.append(label.isEmpty() ? " " : label);
+        out.span(new RelativeSizeSpan(0.8f), start, out.length());
+        out.span(new ForegroundColorSpan(St.EM), start, out.length());
+        out.append('\n');
+        if (code.endsWith("\n")) code = code.substring(0, code.length() - 1);
+        int body = out.length();
+        out.append(code.isEmpty() ? " " : code);
+        out.span(new TypefaceSpan("monospace"), body, out.length());
+        if (more) out.append('\n');
+        out.span(new CodeBlock(code), start, out.length());
+    }
+
+    private static int lineEnd(String text, int at) {
+        int end = text.indexOf('\n', at);
+        return end < 0 ? text.length() : end + 1;
+    }
+
+    /** The opening fence starting this line ({@code ```} or {@code ~~~}, longer allowed), or null. */
+    private static String fence(String text, int at) {
+        at = skipIndent(text, at);
+        if (at >= text.length() || (text.charAt(at) != '`' && text.charAt(at) != '~')) return null;
+        int end = run(text, at);
+        if (end - at < 3) return null;
+        String fence = text.substring(at, end);
+        // A backtick fence's label can't hold backticks: that's inline code.
+        if (fence.charAt(0) == '`' && text.substring(end, lineEnd(text, end)).indexOf('`') >= 0) return null;
+        return fence;
+    }
+
+    /** Whether this line closes {@code fence}: the same marker, at least as long, and nothing after it. */
+    private static boolean closes(String text, int at, String fence) {
+        at = skipIndent(text, at);
+        if (!text.startsWith(fence, at)) return false;
+        return text.substring(run(text, at), lineEnd(text, at)).isBlank();
+    }
+
+    private static String info(String text, int from, int to) {
+        String info = text.substring(from, to).strip();
+        int space = info.indexOf(' ');
+        return space < 0 ? info : info.substring(0, space);
+    }
+
+    /** Fences may be indented up to three spaces. */
+    private static int skipIndent(String text, int at) {
+        for (int i = 0; i < 3 && at < text.length() && text.charAt(at) == ' '; i++) at++;
+        return at;
+    }
+
+    /** The end of the run of the character at {@code at}. */
+    private static int run(String text, int at) {
+        int end = at;
+        while (end < text.length() && text.charAt(end) == text.charAt(at)) end++;
+        return end;
     }
 
     /**
@@ -62,12 +140,16 @@ final class Markup {
             char ch = text.charAt(i);
             int mark;
             if (ch == '`') {
-                int end = text.indexOf('`', i + 1);
-                if (end < 0 && !live) continue;
-                marks[i] = CODE;
+                int length = run(text, i) - i;
+                int end = closingTicks(text, i + length, length);
+                if (end < 0 && !live) {
+                    i += length - 1;
+                    continue;
+                }
+                ticks(marks, i, length);
                 if (end < 0) break;
-                marks[end] = CODE;
-                i = end;
+                ticks(marks, end, length);
+                i = end + length - 1;
                 continue;
             } else if (ch == '*') {
                 mark = i + 1 < text.length() && text.charAt(i + 1) == '*' ? BOLD : ITALIC;
@@ -87,6 +169,23 @@ final class Markup {
             for (int mark : new int[] {ITALIC, BOLD, QUOTE}) if (count[mark] % 2 == 1) marks[last[mark]] = 0;
         }
         return marks;
+    }
+
+    /** Inline code closes with a run of exactly as many backticks as it opened with. */
+    private static int closingTicks(String text, int from, int length) {
+        int at = text.indexOf('`', from);
+        while (at >= 0) {
+            int end = run(text, at);
+            if (end - at == length) return at;
+            at = text.indexOf('`', end);
+        }
+        return -1;
+    }
+
+    /** The first backtick toggles code, the rest of the run is hidden. */
+    private static void ticks(int[] marks, int at, int length) {
+        marks[at] = CODE;
+        java.util.Arrays.fill(marks, at + 1, at + length, HIDDEN);
     }
 
     /** A quote after a number is inches, except when it clearly closes already-open speech. */
@@ -109,34 +208,67 @@ final class Markup {
         return false;
     }
 
-    private static void style(SpannableStringBuilder out, int from, int style) {
+    private static void style(Out out, int from, int style) {
         int to = out.length();
         if (style == 0 || from >= to) return;
         boolean bold = (style & BOLD) != 0, italic = (style & ITALIC) != 0;
         if ((style & CODE) != 0) {
-            span(out, new TypefaceSpan("monospace"), from, to);
+            out.span(new TypefaceSpan("monospace"), from, to);
         } else if (bold || italic) {
-            span(out, new TypefaceSpan(St.font(bold, italic)), from, to);
+            out.span(new TypefaceSpan(St.font(bold, italic)), from, to);
         }
         boolean quote = (style & QUOTE) != 0;
         if (quote) {
-            span(out, new ForegroundColorSpan(St.QUOTE), from, to);
+            out.span(new ForegroundColorSpan(St.QUOTE), from, to);
         } else if (italic) {
-            span(out, new ForegroundColorSpan(St.EM), from, to);
+            out.span(new ForegroundColorSpan(St.EM), from, to);
         }
     }
 
     /** Blank markdown lines separate paragraphs without taking a full body-text line. */
-    private static void compactParagraphGaps(SpannableStringBuilder out) {
-        for (int i = 1; i < out.length(); i++) {
+    private static void compactParagraphGaps(Out out, int from) {
+        for (int i = Math.max(1, from); i < out.length(); i++) {
             if (out.charAt(i - 1) == '\n' && out.charAt(i) == '\n') {
-                span(out, new RelativeSizeSpan(PARAGRAPH_GAP_SIZE), i, i + 1);
+                out.span(new RelativeSizeSpan(PARAGRAPH_GAP_SIZE), i, i + 1);
             }
         }
     }
 
-    private static void span(SpannableStringBuilder out, Object span, int from, int to) {
-        out.setSpan(span, from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    /**
+     * Text with spans, set only once it's all there: each append to a SpannableStringBuilder walks
+     * all its spans, which makes building a long reply quadratic.
+     */
+    private static final class Out {
+        private final StringBuilder text = new StringBuilder();
+        private final List<Span> spans = new ArrayList<>();
+
+        private record Span(Object what, int from, int to) {}
+
+        void append(char ch) {
+            text.append(ch);
+        }
+
+        void append(String s) {
+            text.append(s);
+        }
+
+        int length() {
+            return text.length();
+        }
+
+        char charAt(int i) {
+            return text.charAt(i);
+        }
+
+        void span(Object span, int from, int to) {
+            spans.add(new Span(span, from, to));
+        }
+
+        CharSequence build() {
+            SpannableString out = new SpannableString(text);
+            for (Span s : spans) out.setSpan(s.what, s.from, s.to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            return out;
+        }
     }
 
     static CharSequence bold(String text) {
