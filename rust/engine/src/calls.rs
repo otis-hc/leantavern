@@ -4,7 +4,7 @@ use crate::config::{Config, key_secret, persona};
 use crate::error::{Error, Result};
 use crate::model::{Character, LoreEntry, Message, Persona};
 use crate::prompt;
-use crate::store::Store;
+use crate::store::{Owner, Store};
 use crate::transfer;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -16,6 +16,8 @@ use zeroize::Zeroizing;
 const SECRETS: [&str; 1] = ["proxy.password"];
 /// Messages loaded per page.
 const PAGE: usize = 100;
+/// Gallery images listed per page.
+const IMAGE_PAGE: usize = 60;
 
 pub(crate) fn handle(store: &Store, method: &str, args: &Value) -> Result<Value> {
     match method.split_once('.').map_or(method, |(area, _)| area) {
@@ -25,6 +27,7 @@ pub(crate) fn handle(store: &Store, method: &str, args: &Value) -> Result<Value>
         "messages" => messages(store, method, args),
         "personas" => personas(store, method, args),
         "lorebooks" | "lore" => lore(store, method, args),
+        "images" | "avatar" => images(store, method, args),
         _ => Err(unknown(method)),
     }
 }
@@ -32,8 +35,8 @@ pub(crate) fn handle(store: &Store, method: &str, args: &Value) -> Result<Value>
 fn app(store: &Store, method: &str) -> Result<Value> {
     match method {
         "app.bootstrap" => Ok(json!({
-            "characters": store.characters()?,
-            "personas": store.personas()?,
+            "characters": with_avatars(store, Owner::Character, json!(store.characters()?))?,
+            "personas": with_avatars(store, Owner::Persona, json!(store.personas()?))?,
             "lorebooks": store.lorebooks()?,
         })),
         _ => Err(unknown(method)),
@@ -80,13 +83,15 @@ fn settings(store: &Store, method: &str, args: &Value) -> Result<Value> {
 
 fn characters(store: &Store, method: &str, args: &Value) -> Result<Value> {
     Ok(match method {
-        "characters.list" => json!(store.characters()?),
+        "characters.list" => with_avatars(store, Owner::Character, json!(store.characters()?))?,
         "characters.tags" => json!(store.tags()?),
         "characters.retag" => {
             let a: Retag = arg(args)?;
             json!(store.retag(&a.from, a.to.as_deref())?)
         }
-        "characters.get" => json!(store.character(id(args)?)?),
+        "characters.get" => {
+            with_avatars(store, Owner::Character, json!(store.character(id(args)?)?))?
+        }
         "characters.save" => {
             let c: Character = arg(args)?;
             json!(store.atomic(|| {
@@ -223,7 +228,7 @@ fn messages(store: &Store, method: &str, args: &Value) -> Result<Value> {
 
 fn personas(store: &Store, method: &str, args: &Value) -> Result<Value> {
     Ok(match method {
-        "personas.list" => json!(store.personas()?),
+        "personas.list" => with_avatars(store, Owner::Persona, json!(store.personas()?))?,
         "personas.for_chat" => for_chat(store, id(args)?)?,
         "personas.save" => json!(store.save_persona(&arg::<Persona>(args)?)?),
         "personas.delete" => {
@@ -360,6 +365,50 @@ fn for_chat(store: &Store, chat_id: i64) -> Result<Value> {
     Ok(json!({ "source": "", "personas": [] }))
 }
 
+fn images(store: &Store, method: &str, args: &Value) -> Result<Value> {
+    Ok(match method {
+        "images.list" => {
+            let a: Gallery = arg(args)?;
+            json!(store.images(a.before, a.query.trim(), a.fav, IMAGE_PAGE)?)
+        }
+        "images.usage" => {
+            let (count, bytes) = store.images_usage()?;
+            json!({ "count": count, "bytes": bytes })
+        }
+        "images.fav" => {
+            let a: Fav = arg(args)?;
+            store.set_image_fav(a.id, a.fav)?;
+            Value::Null
+        }
+        "images.delete" => {
+            store.delete_images(&arg::<Ids>(args)?.ids)?;
+            Value::Null
+        }
+        "avatar.remove" => {
+            let a: Whose = arg(args)?;
+            store.set_avatar(a.owner, a.id, None)?;
+            Value::Null
+        }
+        _ => return Err(unknown(method)),
+    })
+}
+
+/// `records` (one or a list) with `"avatar"`, the app's key to load it by, on those that have one.
+fn with_avatars(store: &Store, owner: Owner, mut records: Value) -> Result<Value> {
+    let ids = store.with_avatars(owner)?;
+    let mut tag = |record: &mut Value| {
+        let id = record.get("id").and_then(Value::as_i64).unwrap_or(0);
+        if let Some(fields) = record.as_object_mut().filter(|_| ids.contains(&id)) {
+            fields.insert("avatar".into(), json!(owner.key(id)));
+        }
+    };
+    match &mut records {
+        Value::Array(list) => list.iter_mut().for_each(&mut tag),
+        record => tag(record),
+    }
+    Ok(records)
+}
+
 fn unknown(method: &str) -> Error {
     Error::Invalid(format!("unknown method {method}"))
 }
@@ -370,6 +419,34 @@ pub(crate) fn arg<T: DeserializeOwned>(args: &Value) -> Result<T> {
 
 fn id(args: &Value) -> Result<i64> {
     Ok(arg::<Id>(args)?.id)
+}
+
+#[derive(Deserialize)]
+struct Gallery {
+    /// List from below this id; 0: from the newest.
+    #[serde(default)]
+    before: i64,
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    fav: bool,
+}
+
+#[derive(Deserialize)]
+struct Fav {
+    id: i64,
+    fav: bool,
+}
+
+#[derive(Deserialize)]
+struct Ids {
+    ids: Vec<i64>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Whose {
+    pub(crate) owner: Owner,
+    pub(crate) id: i64,
 }
 
 #[derive(Deserialize)]

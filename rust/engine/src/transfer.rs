@@ -4,7 +4,8 @@ use crate::api::Role;
 use crate::config::SETTINGS;
 use crate::error::{Error, Result};
 use crate::model::{Character, Logic, LoreEntry, Persona, Position, Source};
-use crate::store::Store;
+use crate::picture;
+use crate::store::{Owner, Store};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value, json};
@@ -13,7 +14,7 @@ const MAX_NAME: usize = 200;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DOCUMENT: usize = 16 << 20;
 const PRESETS: &str = "openai.presets";
-const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+pub(crate) const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 pub(crate) fn import_character(store: &Store, _args: &Value, bytes: &[u8]) -> Result<Value> {
     let (document, avatar) = document(bytes)?;
@@ -39,7 +40,7 @@ pub(crate) fn import_character(store: &Store, _args: &Value, bytes: &[u8]) -> Re
         }
         let id = store.save_character(&character)?;
         if let Some(image) = &avatar {
-            store.set_character_avatar(id, image)?;
+            store.set_avatar(Owner::Character, id, Some(image))?;
         }
         Ok(id)
     })?;
@@ -72,7 +73,7 @@ pub(crate) fn export_character(store: &Store, args: &Value) -> Result<Vec<u8>> {
     encode_document(
         format,
         &card,
-        store.character_avatar(id)?.as_deref(),
+        store.avatar(Owner::Character, id, false)?.as_deref(),
         "chara",
     )
 }
@@ -100,7 +101,7 @@ pub(crate) fn import_persona(store: &Store, _args: &Value, bytes: &[u8]) -> Resu
     let id = store.atomic(|| {
         let id = store.save_persona(&persona)?;
         if let Some(image) = &avatar {
-            store.set_persona_avatar(id, image)?;
+            store.set_avatar(Owner::Persona, id, Some(image))?;
         }
         Ok(id)
     })?;
@@ -119,13 +120,13 @@ pub(crate) fn export_persona(store: &Store, args: &Value) -> Result<Vec<u8>> {
     encode_document(
         format,
         &document,
-        store.persona_avatar(id)?.as_deref(),
+        store.avatar(Owner::Persona, id, false)?.as_deref(),
         "chara",
     )
 }
 
-/// The document, and for a PNG the image alone: its text and other metadata chunks aren't kept.
-fn document(bytes: &[u8]) -> Result<(Value, Option<Vec<u8>>)> {
+/// The document, and for a PNG its image, re-encoded without the metadata.
+fn document(bytes: &[u8]) -> Result<(Value, Option<picture::Clean>)> {
     if bytes.len() > MAX_DOCUMENT {
         return Err(Error::Invalid("document is larger than 16 MiB".into()));
     }
@@ -138,7 +139,7 @@ fn document(bytes: &[u8]) -> Result<(Value, Option<Vec<u8>>)> {
             .map_err(|_| Error::Invalid("PNG character metadata is not valid base64".into()))?;
         let value = serde_json::from_slice(&decoded)
             .map_err(|error| Error::Invalid(format!("invalid PNG metadata: {error}")))?;
-        Ok((value, Some(png_clean(bytes, None)?)))
+        Ok((value, Some(picture::sanitize(bytes)?)))
     } else {
         let value = serde_json::from_slice(bytes)
             .map_err(|error| Error::Invalid(format!("invalid JSON document: {error}")))?;
@@ -171,7 +172,7 @@ fn encode_document(
     let png = image
         .filter(|data| data.starts_with(PNG_SIGNATURE))
         .unwrap_or(BLANK_PNG);
-    png_clean(png, Some((keyword, &BASE64.encode(json))))
+    png_clean(png, keyword, &BASE64.encode(json))
 }
 
 fn png_text<'a>(png: &'a [u8], keywords: &[&str]) -> Result<Option<&'a [u8]>> {
@@ -196,16 +197,14 @@ fn png_text<'a>(png: &'a [u8], keywords: &[&str]) -> Result<Option<&'a [u8]>> {
     Err(Error::Invalid("PNG has no complete IEND chunk".into()))
 }
 
-/// The PNG's critical chunks and transparency only, with a `keyword` text chunk when given.
-fn png_clean(png: &[u8], text: Option<(&str, &str)>) -> Result<Vec<u8>> {
-    let extra = text.map_or(0, |(k, t)| k.len().saturating_add(t.len()));
+/// The PNG's critical chunks and transparency only, with a `keyword` text chunk.
+fn png_clean(png: &[u8], keyword: &str, text: &str) -> Result<Vec<u8>> {
+    let extra = keyword.len().saturating_add(text.len());
     let mut output = Vec::with_capacity(png.len().saturating_add(extra).saturating_add(32));
     output.extend_from_slice(PNG_SIGNATURE);
     let mut at = PNG_SIGNATURE.len();
     while let Some(chunk) = png_chunk(png, at)? {
-        if chunk.kind == b"IEND"
-            && let Some((keyword, text)) = text
-        {
+        if chunk.kind == b"IEND" {
             let mut payload =
                 Vec::with_capacity(keyword.len().saturating_add(text.len()).saturating_add(1));
             payload.extend_from_slice(keyword.as_bytes());
@@ -228,13 +227,13 @@ fn png_clean(png: &[u8], text: Option<(&str, &str)>) -> Result<Vec<u8>> {
     Err(Error::Invalid("PNG has no complete IEND chunk".into()))
 }
 
-struct PngChunk<'a> {
-    kind: &'a [u8],
-    data: &'a [u8],
-    end: usize,
+pub(crate) struct PngChunk<'a> {
+    pub(crate) kind: &'a [u8],
+    pub(crate) data: &'a [u8],
+    pub(crate) end: usize,
 }
 
-fn png_chunk(png: &[u8], at: usize) -> Result<Option<PngChunk<'_>>> {
+pub(crate) fn png_chunk(png: &[u8], at: usize) -> Result<Option<PngChunk<'_>>> {
     let header_end = at
         .checked_add(8)
         .ok_or_else(|| Error::Invalid("bad PNG chunk".into()))?;
@@ -264,7 +263,7 @@ fn png_chunk(png: &[u8], at: usize) -> Result<Option<PngChunk<'_>>> {
     Ok(Some(PngChunk { kind, data, end }))
 }
 
-fn write_chunk(output: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) -> Result<()> {
+pub(crate) fn write_chunk(output: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) -> Result<()> {
     let length = u32::try_from(data.len())
         .map_err(|_| Error::Invalid("PNG metadata is too large".into()))?;
     output.extend_from_slice(&length.to_be_bytes());
@@ -398,7 +397,7 @@ fn export_character_book(store: &Store, id: i64, name: &str) -> Result<Value> {
 const BLANK_PNG: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
     0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 240, 31, 0, 5,
-    0, 1, 255, 137, 153, 61, 29, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    0, 1, 255, 114, 156, 82, 103, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
 
 const PRESET_KEYS: [&str; 24] = [
@@ -1037,7 +1036,8 @@ mod tests {
         assert!(png.starts_with(PNG_SIGNATURE));
         let (exported, avatar) = document(&png).unwrap();
         // What's kept as the avatar is the image alone, without the card's text.
-        assert_eq!(avatar.as_deref(), Some(BLANK_PNG));
+        let pixels = |png: &[u8]| image::load_from_memory(png).unwrap().into_rgba8();
+        assert_eq!(pixels(&avatar.unwrap().png), pixels(BLANK_PNG));
         assert_eq!(exported.pointer("/data/name"), Some(&json!("Ada")));
         assert_eq!(exported.pointer("/data/creator"), Some(&json!("")));
         assert_eq!(

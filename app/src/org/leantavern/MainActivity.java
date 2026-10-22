@@ -242,6 +242,10 @@ public final class MainActivity extends Activity {
         if (shell != null) shell.info("Export saved.");
     }
 
+    void imageSaved() {
+        if (shell != null) shell.info("Saved to Pictures/LeanTavern.");
+    }
+
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {

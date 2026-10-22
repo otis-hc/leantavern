@@ -491,7 +491,16 @@ final class CharactersPanel implements Shell.Panel {
 
         LinearLayout head = Ui.row(c);
         head.setGravity(Gravity.TOP);
-        head.addView(new Avatar(c, avatar, 64), Ui.margins(c, Ui.wrap(), 4, 4, 10, 0));
+        Avatar picture = new Avatar(c, avatar, 64);
+        // As in SillyTavern, the avatar is the button that changes it, once the character exists.
+        if (!creating) {
+            String[] showing = {avatar};
+            Ui.clickable(picture, () -> Cropper.avatarMenu(shell, picture, "character", id, showing[0], key -> {
+                showing[0] = key;
+                picture.setImage(key);
+            }));
+        }
+        head.addView(picture, Ui.margins(c, Ui.wrap(), 4, 4, 10, 0));
         LinearLayout side = Ui.column(c);
         // Right-aligned and wrapping, as SillyTavern's .form_create_bottom_buttons_block.
         Flow buttons = new Flow(c, true);
@@ -732,7 +741,7 @@ final class CharactersPanel implements Shell.Panel {
                 LinearLayout r = Ui.row(c);
                 r.setPadding(Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 6));
                 r.setBackground(Ui.box(c, on ? St.WHITE30 : St.BLACK30, 10));
-                r.addView(new Avatar(c, shell.app.userAvatar, 32), Ui.margins(c, Ui.wrap(), 0, 0, 8, 0));
+                r.addView(new Avatar(c, shell.app.userAvatar(), 32), Ui.margins(c, Ui.wrap(), 0, 0, 8, 0));
                 r.addView(Ui.oneLine(Ui.body(c, p.name())), Ui.weight(1));
                 r.addView(Ui.icon(c, on ? Icon.LOCK : Icon.UNLOCK, 14, on ? St.GOLDEN : St.BODY));
                 Ui.clickable(r, () -> {

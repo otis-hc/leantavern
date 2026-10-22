@@ -301,6 +301,32 @@ pub(crate) fn prompt_breakdown(
     next_prompt(store, chat_id, |input| prompt::breakdown(input, ids))
 }
 
+/// The prompt for the next message in `chat_id`, with `instruction` (macros filled) after it, for
+/// a one-off request on the chat's connection. Reads only, like [`prompt_breakdown`].
+pub(crate) fn side_request(
+    store: &Store,
+    chat_id: i64,
+    instruction: &str,
+) -> Result<(api::Backend, Vec<ChatMessage>, Sampling)> {
+    if chat_id == 0 {
+        return Err(Error::Invalid("open a chat first".into()));
+    }
+    let backend = config::backend(store)?;
+    let s = Config::load(store)?;
+    let (mut messages, reply_tokens, instruction) = next_prompt(store, chat_id, |input| {
+        Ok((
+            prompt::build(input)?,
+            input.reply_tokens,
+            prompt::macros(instruction, &input.character.name, &input.persona.name),
+        ))
+    })?;
+    messages.push(ChatMessage {
+        role: api::Role::System,
+        content: instruction,
+    });
+    Ok((backend, messages, sampling(&s, reply_tokens)))
+}
+
 /// Hands `f` the input of the next message's prompt in `chat_id`, without changing anything: the
 /// chat's timed lore effects stay as they are.
 fn next_prompt<T>(

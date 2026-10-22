@@ -158,6 +158,15 @@ final class Ui {
         return d;
     }
 
+    /** Marked sensitive, so Android 13+ keeps it out of the clipboard preview. */
+    static void copy(Context c, String text) {
+        android.content.ClipData clip = android.content.ClipData.newPlainText("text", text);
+        android.os.PersistableBundle extras = new android.os.PersistableBundle();
+        extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+        clip.getDescription().setExtras(extras);
+        c.getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
+    }
+
     static void showKeyboard(View field) {
         field.getContext().getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(field, 0);
     }

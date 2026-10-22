@@ -139,7 +139,7 @@ final class PersonaPanel implements Shell.Panel {
         LinearLayout r = Ui.row(c);
         r.setPadding(Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 12), Ui.dp(c, 6));
         r.setBackground(Ui.box(c, selected ? St.WHITE30 : St.BLACK30, 10));
-        r.addView(new Avatar(c, shell.app.userAvatar, 46), Ui.margins(c, Ui.wrap(), 0, 0, 10, 0));
+        r.addView(new Avatar(c, p.avatar(), 46), Ui.margins(c, Ui.wrap(), 0, 0, 10, 0));
         LinearLayout text = Ui.column(c);
         LinearLayout head = Ui.row(c);
         SpannableStringBuilder line = new SpannableStringBuilder(p.name());
@@ -170,7 +170,7 @@ final class PersonaPanel implements Shell.Panel {
         LinearLayout col = Ui.column(c);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         col.setPadding(Ui.dp(c, 6), Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 8));
-        col.addView(new Avatar(c, shell.app.userAvatar, 56), Ui.wrap());
+        col.addView(new Avatar(c, p.avatar(), 56), Ui.wrap());
         TextView label = Ui.oneLine(Ui.small(c, p.name()));
         label.setGravity(Gravity.CENTER);
         col.addView(label, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
@@ -236,6 +236,8 @@ final class PersonaPanel implements Shell.Panel {
             Popups.confirm(shell, "Name all your messages in this chat " + p.name() + "?", "Re-assign",
                     app::syncUserNames);
         });
+        TextView picture = button(r, Icon.IMAGE, null);
+        Ui.clickable(picture, () -> Cropper.avatarMenu(shell, picture, "persona", p.id(), p.avatar(), key -> {}));
         button(r, Icon.GLOBE, () -> lorebook(p)).setTextColor(p.lorebook() != 0 ? St.GOLDEN : St.BODY);
         button(r, Icon.CLONE, () -> app.savePersona(latest(p).with("id", 0), true));
         button(r, Icon.FILE_EXPORT, () -> exportPersona(p, "json"));

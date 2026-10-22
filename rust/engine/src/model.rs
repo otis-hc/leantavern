@@ -67,6 +67,29 @@ pub(crate) struct CharacterSummary {
     pub(crate) size: i64,
 }
 
+/// What's kept with a generated image. No date: images are ordered by id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ImageInfo {
+    pub(crate) prompt: String,
+    /// The prompt as the server rewrote it, when it did.
+    pub(crate) revised_prompt: String,
+    pub(crate) model: String,
+    /// The size asked for (`1024x1024`, `auto`, ...); `width` and `height` are what came.
+    pub(crate) size: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// A gallery row: the image's details without its bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ImageEntry {
+    pub(crate) id: i64,
+    pub(crate) fav: bool,
+    #[serde(flatten)]
+    pub(crate) info: ImageInfo,
+}
+
 /// A chat as the chat list shows it. No dates are kept: chats are ordered by when they were last
 /// used relative to each other, and numbered in the order they were started.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

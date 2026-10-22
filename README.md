@@ -5,7 +5,8 @@ characters, personas, lorebooks and prompt manager, without a Node server or a b
 handles storage, prompt building and the network. The interface is drawn with plain Android views
 and looks like SillyTavern's.
 
-> **Status:** early (0.1.0). Chat, characters, personas, lorebooks and Chat Completion work. Some
+> **Status:** early (0.1.0). Chat, characters, personas, lorebooks, Chat Completion and image
+> generation work. Some
 > SillyTavern features aren't built yet; see [Not yet available](#not-yet-available).
 
 - **Android 11+ (API 30), arm64**
@@ -53,8 +54,8 @@ the data ever leaves the device, and they cost storage on every message.
 <summary><b>Privacy &amp; security</b>: encrypted at rest, nothing leaks out</summary>
 
 **Data at rest**
-- Everything (characters, chats, personas, lorebooks, settings, API keys) lives in one SQLCipher
-  database. Pages and the write-ahead log are encrypted. Temporary data stays in memory.
+- Everything (characters, chats, personas, lorebooks, images, avatars, settings, API keys) lives in
+  one SQLCipher database. Images are never written anywhere else. Pages and the write-ahead log are encrypted. Temporary data stays in memory.
 - The database key is 32 random bytes, sealed with AES-256-GCM by a non-exportable Android Keystore
   key that only works while the phone is unlocked. On phones that have StrongBox, the key is kept
   there.
@@ -75,7 +76,7 @@ the data ever leaves the device, and they cost storage on every message.
   to the system's text classifier.
 - Copied messages are marked sensitive, so Android 13+ hides them in the clipboard preview.
 - Out of sight, a foreground service (with a notification that stays off the lock screen and shows
-  no chat content) runs only while a reply is still streaming or a lock is due, so the reply
+  no chat content) runs only while a reply or an image is on its way or a lock is due, so it
   finishes and the lock comes on time. It has a *Lock now* button.
 - Crashes end the app silently. No crash reports are made, and nothing goes to logcat, because stack
   traces can contain chat text.
@@ -122,6 +123,46 @@ the data ever leaves the device, and they cost storage on every message.
   without the other.
 - Samplers beyond Temperature and Top P are under *API Connections → Additional Parameters*, per
   connection.
+- **Image generation**: OpenAI-style `POST /images/generations` on any connection. See
+  [Images](#images).
+
+</details>
+
+<details>
+<summary><b>Images</b>: generated, browsed and kept inside the encrypted database</summary>
+
+The top bar's panorama button (SillyTavern's Backgrounds) opens **Image Generation**:
+
+- **Generate** with any connection profile and model: prompt, size, quality, 1 to 4 images, and
+  extra request parameters. **From chat** has the chat's model write the prompt about the
+  character, you, the last message or the whole scene (instructions editable), without touching
+  the chat.
+- **Gallery**: newest first, search by prompt, favorites, multi-select delete, and a full-screen
+  viewer (pinch or double-tap to zoom, swipe for the next) to reuse or copy a prompt, set an image
+  as an avatar, download or delete it.
+- **Avatars** for characters and personas: upload one or take it from the gallery, then crop it in
+  a 2:3 box to SillyTavern's 512×768.
+
+How images are kept safe:
+
+- **Only images in the reply.** Requests ask for `b64_json`. A server that answers with a link is
+  refused, so no second host is ever contacted.
+- **Never shown from the original file.** Every image from outside (a server's reply, an upload, a
+  card's avatar) is decoded by memory-safe Rust decoders (`image`: `png`, `zune-jpeg`, `image-webp`)
+  and re-encoded as a plain PNG holding only its pixels. That's all that's stored. The app is handed
+  raw pixels, so Android's own image decoders, the usual target of image exploits, never read stored
+  images. JPEG decoding uses SIMD code marked `unsafe` inside `zune-jpeg`. PNG and WebP decoding has
+  none.
+- **No metadata survives**: no EXIF or GPS, no text chunks (prompts, generation settings), no color
+  profiles, no C2PA content credentials. A downloaded image is that same clean PNG. Watermarks hidden
+  in the pixels themselves can't be removed this way, and wide-gamut images show as sRGB.
+- **Limits** against hostile files: 16 MiB per image, 8192 pixels a side and 24 megapixels (checked
+  from the header before decoding), a bounded decoder allocation, a 48 MiB reply, 1 to 4 images per
+  request, a 5-minute timeout, and one generation at a time. Images over 4096 pixels are scaled down
+  before they're stored.
+- **Download** saves to *Pictures/LeanTavern* under a random name. Android notes when a file was
+  added there. That's outside the app's control.
+- Shown images are blanked in memory when the viewer closes and when the app locks.
 
 </details>
 
@@ -134,9 +175,9 @@ the data ever leaves the device, and they cost storage on every message.
   stream or a crash keeps what came. Reasoning shows under "Thinking..." while it streams, then
   how long it took
 - **Characters**: create and edit V2 card fields, Advanced Definitions (prompt overrides, Character's
-  Note at depth), tags, favorites, Tags as Folders, sorting and search
+  Note at depth), tags, favorites, Tags as Folders, sorting and search, avatars (tap the avatar)
 - **Personas**: multiple personas, description positions, connections (default, per character,
-  per chat), locking a persona to a chat
+  per chat), locking a persona to a chat, avatars
 - **World Info / Lorebooks**: keyword activation, recursion, the token budget, inclusion groups and
   scoring, timed effects (sticky, cooldown, delay), character and tag filters, generation-trigger
   filters, additional matching sources, all insertion positions, and entry editing like
@@ -157,7 +198,7 @@ These are planned. In the app they're either missing or say so when you try them
 - Group chats
 - Chat backgrounds (the chat uses the theme's color)
 - Author's Note, CFG Scale, token probabilities and checkpoints
-- Extensions' features (image generation, TTS, summarize, …), as built-in features
+- Extensions' features (TTS, summarize, …), as built-in features
 
 </details>
 

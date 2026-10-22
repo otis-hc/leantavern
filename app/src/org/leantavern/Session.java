@@ -73,12 +73,13 @@ final class Session {
         if (app != null) app.detach();
         if (replaced) return;
         screen = false;
-        if (app != null && app.generating == null) lockNow();
+        if (app != null && !writing()) lockNow();
         update();
     }
 
+    /** A reply or an image is on its way. */
     static boolean writing() {
-        return app != null && app.generating != null;
+        return app != null && (app.generating != null || app.images.running);
     }
 
     static long lockAt() {
@@ -87,7 +88,7 @@ final class Session {
 
     /** Whether the process has work to do with no screen: a reply to finish, or a lock to come on time. */
     static boolean needsBackground() {
-        return app != null && !visible && (app.generating != null || lockAt != Long.MAX_VALUE);
+        return app != null && !visible && (writing() || lockAt != Long.MAX_VALUE);
     }
 
     /**

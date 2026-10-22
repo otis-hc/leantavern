@@ -18,7 +18,7 @@ public final class PreviewScreens {
             + "the counter and nods at the empty stool.*";
 
     public static List<String> names() {
-        return List.of("chat", "ai-config", "api", "formatting", "world-info", "user-settings", "backgrounds",
+        return List.of("chat", "ai-config", "api", "formatting", "world-info", "user-settings", "images",
                 "extensions", "persona", "persona-grid", "characters", "characters-grid", "character-edit", "options", "advanced-definitions",
                 "welcome", "world-info-entry", "welcome-empty", "chat-edit", "chat-greeting", "locked", "locked-error",
                 "erase");
@@ -130,7 +130,7 @@ public final class PreviewScreens {
                 if (screen.equals("world-info-entry")) wi.openAll(true);
             }
             case "user-settings" -> shell.show(Shell.Drawer.USER_SETTINGS);
-            case "backgrounds" -> shell.show(Shell.Drawer.BACKGROUNDS);
+            case "images" -> shell.show(Shell.Drawer.IMAGES);
             case "extensions" -> shell.show(Shell.Drawer.EXTENSIONS);
             case "persona" -> shell.show(Shell.Drawer.PERSONA);
             case "persona-grid" -> {

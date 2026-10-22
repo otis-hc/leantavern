@@ -96,4 +96,12 @@ final class Icon {
     static final char CIRCLE_CHECK = '\uf058';
     static final char TRIANGLE_EXCLAMATION = '\uf071';
     static final char ARROW_LEFT = '\uf060';
+    static final char IMAGE = '\uf03e';
+    static final char IMAGES = '\uf302';
+    static final char DOWNLOAD = '\uf019';
+    static final char UPLOAD = '\uf093';
+    static final char CROP = '\uf125';
+    static final char USER = '\uf007';
+    static final char HOURGLASS = '\uf252';
+    static final char SQUARE_CHECK = '\uf14a';
 }

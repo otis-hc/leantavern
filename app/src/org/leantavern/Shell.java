@@ -24,8 +24,7 @@ final class Shell {
                 "Not supported yet.")),
         WORLD_INFO(Icon.BOOK_ATLAS, WorldInfoPanel::new),
         USER_SETTINGS(Icon.USER_GEAR, UserSettingsPanel::new),
-        BACKGROUNDS(Icon.PANORAMA, s -> new PlannedPanel(s, "Backgrounds",
-                "Not supported yet.")),
+        IMAGES(Icon.PANORAMA, ImagesPanel::new),
         EXTENSIONS(Icon.CUBES, s -> new PlannedPanel(s, "Extensions",
                 "Not supported yet. They'll be built in: no third-party code.")),
         PERSONA(Icon.FACE_SMILE, PersonaPanel::new),
@@ -36,7 +35,7 @@ final class Shell {
 
         /** Unbuilt features keep their place in the bar, dimmer than the rest. */
         float idleAlpha() {
-            return this == FORMATTING || this == BACKGROUNDS || this == EXTENSIONS ? 0.12f : 0.3f;
+            return this == FORMATTING || this == EXTENSIONS ? 0.12f : 0.3f;
         }
 
         Drawer(char icon, Function<Shell, Panel> make) {

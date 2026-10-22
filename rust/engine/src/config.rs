@@ -19,16 +19,8 @@ pub(crate) const REASONING_FIELD: &str = "api.reasoning_field";
 const PROFILES: &str = "api.profiles";
 /// The selected profile's id.
 const PROFILE: &str = "api.profile";
-/// What a profile copies from the single connection of older versions.
-const LEGACY: [(&str, &str); 5] = [
-    ("api.url", "url"),
-    ("api.model", "model"),
-    ("api.include_body", "include_body"),
-    ("api.exclude_body", "exclude_body"),
-    ("api.include_headers", "include_headers"),
-];
-const LEGACY_KEY: &str = "api.key";
-const MIGRATED_ID: &str = "main";
+/// What every profile key's secret name starts with ([`key_secret`]).
+const KEY_PREFIX: &str = "api.key";
 
 pub(crate) struct Config(Value);
 
@@ -115,13 +107,17 @@ pub(crate) fn persona(store: &Store) -> Result<Persona> {
 /// The secret holding a profile's key: ids are short and alphanumeric, so names can't collide.
 pub(crate) fn key_secret(id: &str) -> Option<String> {
     let valid = (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric());
-    valid.then(|| format!("{LEGACY_KEY}.{id}"))
+    valid.then(|| format!("{KEY_PREFIX}.{id}"))
 }
 
-/// The selected connection profile, else the first.
-fn profile(s: &Config) -> Option<Config> {
+/// The profile `id`, or the selected one when `id` is empty.
+fn profile(s: &Config, id: &str) -> Option<Config> {
     let list = s.value(PROFILES)?.as_array()?;
-    let selected = s.value(PROFILE).and_then(Value::as_str);
+    let selected = if id.is_empty() {
+        s.value(PROFILE).and_then(Value::as_str)
+    } else {
+        Some(id)
+    };
     list.iter()
         .find(|p| p.get("id").and_then(Value::as_str) == selected)
         .or_else(|| list.first())
@@ -129,53 +125,15 @@ fn profile(s: &Config) -> Option<Config> {
         .map(Config)
 }
 
-/// Turns the single connection of older versions into the first profile, its key included.
-pub(crate) fn migrate(store: &Store) -> Result<()> {
-    let Some(Value::Object(mut settings)) = store.setting(SETTINGS)? else {
-        return Ok(());
-    };
-    if settings.contains_key(PROFILES) || !settings.contains_key("api.url") {
-        return Ok(());
-    }
-    let mut profile = serde_json::Map::new();
-    for (old, new) in LEGACY {
-        if let Some(v) = settings.remove(old) {
-            profile.insert(new.into(), v);
-        }
-    }
-    let url = profile
-        .get("url")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let name = url::Url::parse(url.trim())
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned))
-        .unwrap_or_else(|| "Main".into());
-    profile.insert("id".into(), MIGRATED_ID.into());
-    profile.insert("name".into(), name.into());
-    let key = store.secret(LEGACY_KEY)?;
-    let keys = if key.is_some() {
-        serde_json::json!([{ "id": MIGRATED_ID, "label": "Key" }])
-    } else {
-        serde_json::json!([])
-    };
-    profile.insert("keys".into(), keys);
-    profile.insert("key".into(), MIGRATED_ID.into());
-    settings.insert(PROFILES.into(), Value::Array(vec![Value::Object(profile)]));
-    settings.insert(PROFILE.into(), MIGRATED_ID.into());
-    store.atomic(|| {
-        if let (Some(key), Some(name)) = (key, key_secret(MIGRATED_ID)) {
-            store.set_secret(&name, &key)?;
-        }
-        store.set_setting(SETTINGS, &Value::Object(settings))?;
-        store.set_secret(LEGACY_KEY, "")
-    })
-}
-
 /// The selected connection profile's server, with its key, and the proxy.
 pub(crate) fn backend(store: &Store) -> Result<Backend> {
+    backend_for(store, "")
+}
+
+/// [`backend`] for the profile `id` (empty: the selected one).
+pub(crate) fn backend_for(store: &Store, id: &str) -> Result<Backend> {
     let s = Config::load(store)?;
-    let p = profile(&s).ok_or_else(|| Error::Invalid("add an API connection first".into()))?;
+    let p = profile(&s, id).ok_or_else(|| Error::Invalid("add an API connection first".into()))?;
     let url = p.text("url", "");
     if url.trim().is_empty() {
         return Err(Error::Invalid("set the API URL first".into()));
@@ -231,7 +189,8 @@ pub(crate) fn backend(store: &Store) -> Result<Backend> {
 }
 
 /// `key: value` lines (`SillyTavern` takes YAML here; this is its flat form). `#` starts a comment.
-fn lines(text: &str) -> impl Iterator<Item = (&str, &str)> {
+/// `key: value` lines, skipping `#` comments.
+pub(crate) fn lines(text: &str) -> impl Iterator<Item = (&str, &str)> {
     text.lines()
         .filter(|l| !l.trim_start().starts_with('#'))
         .filter_map(|l| l.split_once(':'))
@@ -243,7 +202,6 @@ fn lines(text: &str) -> impl Iterator<Item = (&str, &str)> {
 mod tests {
     use super::*;
     use rand::RngExt;
-    use serde_json::json;
 
     fn word(rng: &mut impl rand::Rng) -> String {
         (0..rng.random_range(4..20))
@@ -252,35 +210,11 @@ mod tests {
     }
 
     #[test]
-    fn the_old_connection_becomes_the_first_profile_with_its_key() {
-        let mut rng = rand::rng();
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("t.db"), &rng.random()).unwrap();
-        let (host, model, key) = (word(&mut rng), word(&mut rng), word(&mut rng));
-        let url = format!("https://{host}.com/v1");
-        let max_tokens: u32 = rng.random();
-        store
-            .set_setting(
-                SETTINGS,
-                &json!({"api.url": url, "api.model": model, "openai.max_tokens": max_tokens}),
-            )
-            .unwrap();
-        store.set_secret(LEGACY_KEY, &key).unwrap();
-
-        migrate(&store).unwrap();
-        migrate(&store).unwrap();
-
-        let settings = store.setting(SETTINGS).unwrap().unwrap();
-        assert_eq!(settings.get("api.url"), None);
-        assert_eq!(settings.get("openai.max_tokens"), Some(&json!(max_tokens)));
-        assert_eq!(
-            settings.pointer("/api.profiles/0/name"),
-            Some(&json!(format!("{host}.com")))
-        );
-        assert_eq!(store.secret(LEGACY_KEY).unwrap(), None);
-        let backend = backend(&store).unwrap();
-        assert_eq!((backend.url, backend.model), (url, model));
-        assert_eq!(backend.key.as_str(), key);
-        assert_eq!(key_secret("../x"), None);
+    fn key_secrets_stay_under_their_prefix() {
+        let id = word(&mut rand::rng());
+        assert_eq!(key_secret(&id), Some(format!("{KEY_PREFIX}.{id}")));
+        for bad in ["", "../x", "a.b", &"k".repeat(33)] {
+            assert_eq!(key_secret(bad), None);
+        }
     }
 }

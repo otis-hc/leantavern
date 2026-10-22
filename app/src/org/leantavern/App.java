@@ -41,6 +41,7 @@ final class App {
 
     final Core core;
     final Settings settings;
+    final Images images = new Images(this);
     final Presets presets;
     /** Follows the activity, which can be recreated while the data stays open. */
     Security security;
@@ -56,7 +57,6 @@ final class App {
     boolean olderMessages;
     List<Model.Persona> personas = new ArrayList<>();
     List<Model.Lorebook> lorebooks = new ArrayList<>();
-    String userAvatar = Avatar.USER;
     /** The persona locked to the open chat, 0 for none. */
     long chatPersona;
     /** The chat the open one was branched from, 0 for none. */
@@ -115,22 +115,7 @@ final class App {
         presets = new Presets(this.settings);
         // Starts without a chat: a pinned preset left in use when the app last stopped steps back.
         presets.follow(0);
-        migrateProxy();
         if (profiles().length() == 0) addProfile("Main");
-    }
-
-    /**
-     * The proxy used to be a type ("None", "HTTP", "SOCKS5") beside a bare address; now the address
-     * carries its scheme. Runs before any request, so a proxy set up before never goes unused.
-     */
-    private void migrateProxy() {
-        String type = settings.string("proxy.type", "");
-        if (type.isEmpty()) return;
-        String address = settings.string("proxy.address", "").trim();
-        String scheme = type.equals("HTTP") ? "http://" : "socks5://";
-        if (!address.isEmpty() && !address.contains("://")) settings.put("proxy.address", scheme + address);
-        settings.put("proxy.enabled", !type.equals("None"));
-        settings.remove("proxy.type");
     }
 
     /** Lets go of the screen: nothing calls back into it anymore. */
@@ -138,6 +123,7 @@ final class App {
         onChat = onCharacters = onPersonas = onLorebooks = onStream = onConnection = onPreset = () -> {};
         onError = onInfo = onWarning = m -> {};
         onChoosePersona = (list, pick) -> {};
+        images.onChange = () -> {};
         security = null;
     }
 
@@ -146,7 +132,29 @@ final class App {
         closed = true;
         connection++;
         main.removeCallbacksAndMessages(null);
+        Pixels.clear();
         core.close();
+    }
+
+    /** An avatar was set or taken away: the lists and the open chat show the new one. */
+    void avatarChanged(String owner, long id, boolean has) {
+        String key = "db:" + owner + ":" + id;
+        Pixels.forget(key);
+        if (owner.equals("character")) {
+            if (character != null && character.id() == id) {
+                character = new Model.Character(id, has ? key : Model.DEFAULT_AVATAR, character.data());
+            }
+            loadCharacters();
+        } else {
+            loadPersonas();
+        }
+        onChat.run();
+    }
+
+    /** The current persona's avatar, for the user's messages. */
+    String userAvatar() {
+        Model.Persona p = persona();
+        return p == null ? Avatar.USER : p.avatar();
     }
 
     // --- Plumbing ---
@@ -156,7 +164,7 @@ final class App {
     }
 
     /** {@code failed} runs before the error is shown. */
-    private <T> void run(Callable<T> work, Consumer<T> done, Runnable failed) {
+    <T> void run(Callable<T> work, Consumer<T> done, Runnable failed) {
         if (core == null) return;
         Async.run(work, done, e -> {
             if (failed != null) failed.run();

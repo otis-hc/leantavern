@@ -13,8 +13,10 @@ mod calls;
 mod config;
 mod error;
 mod generation;
+mod images;
 mod log;
 mod model;
+mod picture;
 mod prompt;
 mod proxy;
 mod store;
@@ -24,12 +26,15 @@ mod world;
 pub use error::{Error, Result};
 pub use store::KEY_BYTES;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fmt;
+use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use store::Store;
+use store::{Owner, Store};
 use tokio::sync::watch;
+use zeroize::Zeroizing;
 
 /// The open data and everything that works on it: made by [`Engine::open`], driven by
 /// [`Engine::call`].
@@ -37,6 +42,9 @@ pub struct Engine {
     store: Arc<Mutex<Store>>,
     runtime: tokio::runtime::Runtime,
     job: Arc<Mutex<Option<generation::Job>>>,
+    images: Arc<Mutex<Option<images::Job>>>,
+    /// An uploaded image, sanitized, waiting to be cropped into an avatar.
+    upload: Mutex<Option<Zeroizing<Vec<u8>>>>,
     log: Arc<log::Log>,
     closing: watch::Sender<bool>,
 }
@@ -58,7 +66,6 @@ impl Engine {
     pub fn open(dir: &Path, key: &[u8; KEY_BYTES]) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         let store = Store::open(&dir.join("tavern.db"), key)?;
-        config::migrate(&store)?;
         let debug = config::Config::load(&store)?.flag(DEBUG_LOG, false);
         let (closing, _) = watch::channel(false);
         let engine = Self {
@@ -68,6 +75,8 @@ impl Engine {
                 .enable_all()
                 .build()?,
             job: Arc::new(Mutex::new(None)),
+            images: Arc::new(Mutex::new(None)),
+            upload: Mutex::new(None),
             log: Arc::new(log::Log::new(debug)),
             closing,
         };
@@ -91,7 +100,7 @@ impl Engine {
         result
     }
 
-    /// Imports a portable JSON or PNG document and returns the new record id.
+    /// Takes in a document (a portable JSON or PNG card, or an image to crop into an avatar).
     ///
     /// # Errors
     ///
@@ -101,11 +110,17 @@ impl Engine {
         match method {
             "characters.import" => transfer::import_character(&self.store(), &args, data),
             "personas.import" => transfer::import_persona(&self.store(), &args, data),
+            "upload.open" => {
+                let clean = picture::sanitize(data)?;
+                *lock(&self.upload) = Some(Zeroizing::new(clean.png));
+                Ok(json!({ "width": clean.width, "height": clean.height }))
+            }
             _ => Err(Error::Invalid(format!("unknown import method {method}"))),
         }
     }
 
-    /// Exports a portable JSON or PNG document.
+    /// Hands out bytes: a portable JSON or PNG document, a stored image, or an image's pixels for
+    /// the app to show ([`picture::pixels`]). Images are decoded after the database is let go.
     ///
     /// # Errors
     ///
@@ -115,6 +130,25 @@ impl Engine {
         match method {
             "characters.export" => transfer::export_character(&self.store(), &args),
             "personas.export" => transfer::export_persona(&self.store(), &args),
+            "images.png" => self.store().image(calls::arg::<Shown>(&args)?.id, false),
+            "images.pixels" => {
+                let a: Shown = calls::arg(&args)?;
+                let png = self.store().image(a.id, a.thumb)?;
+                picture::pixels(&png, a.side)
+            }
+            "avatar.pixels" => {
+                let a: calls::Whose = calls::arg(&args)?;
+                let thumb = self.store().avatar(a.owner, a.id, true)?;
+                thumb.map_or(Ok(Vec::new()), |png| {
+                    picture::pixels(&png, picture::VIEW_SIDE)
+                })
+            }
+            "upload.pixels" => {
+                let side = calls::arg::<Shown>(&args)?.side;
+                let png = lock(&self.upload).clone();
+                let png = png.ok_or_else(|| Error::Invalid("upload an image first".into()))?;
+                picture::pixels(&png, side)
+            }
             _ => Err(Error::Invalid(format!("unknown export method {method}"))),
         }
     }
@@ -123,6 +157,38 @@ impl Engine {
     pub fn close(self) {
         self.cancel();
         self.stop();
+        self.stop_images();
+    }
+
+    /// Crops the upload or a stored image into an avatar.
+    fn set_avatar(&self, a: &SetAvatar) -> Result<()> {
+        let source = if a.image == 0 {
+            lock(&self.upload)
+                .clone()
+                .ok_or_else(|| Error::Invalid("upload an image first".into()))?
+        } else {
+            Zeroizing::new(self.store().image(a.image, false)?)
+        };
+        let avatar = picture::avatar(&source, a.crop)?;
+        self.store().set_avatar(a.owner, a.id, Some(&avatar))?;
+        if a.image == 0 {
+            *lock(&self.upload) = None;
+        }
+        Ok(())
+    }
+
+    /// Runs `work` on the runtime, unless the engine closes first.
+    pub(crate) fn until_closing<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        let mut closing = self.closing.subscribe();
+        if *closing.borrow() {
+            return Err(Error::Invalid("engine is closing".into()));
+        }
+        self.runtime.block_on(async {
+            tokio::select! {
+                result = work => result,
+                _ = closing.changed() => Err(Error::Invalid("engine is closing".into())),
+            }
+        })
     }
 
     fn dispatch(&self, method: &str, args: &str) -> Result<Value> {
@@ -133,18 +199,27 @@ impl Engine {
         };
         match method {
             "api.models" => {
-                let backend = config::backend(&self.store())?;
-                let mut closing = self.closing.subscribe();
-                if *closing.borrow() {
-                    return Err(Error::Invalid("engine is closing".into()));
-                }
-                let models = self.runtime.block_on(async {
-                    tokio::select! {
-                        result = api::models(&backend, &self.log) => result,
-                        _ = closing.changed() => Err(Error::Invalid("engine is closing".into())),
-                    }
-                })?;
-                Ok(json!(models))
+                let profile: Profile = if args.is_null() {
+                    Profile::default()
+                } else {
+                    calls::arg(&args)?
+                };
+                let backend = config::backend_for(&self.store(), &profile.profile)?;
+                let models = api::models(&backend, &self.log, profile.images);
+                Ok(json!(self.until_closing(models)?))
+            }
+            "images.start" => self.start_images(&calls::arg(&args)?).map(|()| Value::Null),
+            "images.poll" => Ok(self.poll_images()),
+            "images.stop" => {
+                self.stop_images();
+                Ok(Value::Null)
+            }
+            "images.describe" => Ok(json!(self.describe(&calls::arg(&args)?)?)),
+            "images.instructions" => Ok(images::Subject::defaults()),
+            "avatar.set" => self.set_avatar(&calls::arg(&args)?).map(|()| Value::Null),
+            "upload.clear" => {
+                *lock(&self.upload) = None;
+                Ok(Value::Null)
             }
             "proxy.describe" => Ok(proxy::describe(
                 args.get("address")
@@ -208,6 +283,39 @@ impl Engine {
     pub fn cancel(&self) {
         self.closing.send_replace(true);
     }
+}
+
+/// An image to hand out: its thumbnail or the image, and for pixels, the longest side wanted.
+#[derive(Deserialize)]
+struct Shown {
+    #[serde(default)]
+    id: i64,
+    #[serde(default)]
+    thumb: bool,
+    #[serde(default = "view_side")]
+    side: u32,
+}
+
+const fn view_side() -> u32 {
+    picture::VIEW_SIDE
+}
+
+#[derive(Deserialize)]
+struct SetAvatar {
+    owner: Owner,
+    id: i64,
+    /// The stored image to cut it from; 0: the upload.
+    #[serde(default)]
+    image: i64,
+    crop: picture::Crop,
+}
+
+/// A connection profile (empty: the selected one), and whether to list only its image models.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Profile {
+    profile: String,
+    images: bool,
 }
 
 /// The setting that turns the in-memory debug log on.

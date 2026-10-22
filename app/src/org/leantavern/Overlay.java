@@ -39,6 +39,11 @@ final class Overlay extends FrameLayout {
         Anim.popIn(content);
     }
 
+    /** The whole screen over a near-black scrim (the image viewer, the cropper); Back closes it. */
+    void showFull(View content) {
+        Anim.fadeIn(push(content, Ui.frame(-1, -1, Gravity.CENTER), 0xF2000000, false, true).frame(), Anim.POPUP);
+    }
+
     /** A menu placed by {@code gravity} and margins in px, fading in without dimming. */
     void showAt(View content, int gravity, int x, int y) {
         FrameLayout.LayoutParams lp = Ui.frame(-2, -2, gravity);

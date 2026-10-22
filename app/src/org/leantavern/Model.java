@@ -76,6 +76,18 @@ final class Model {
         }
     }
 
+    /** A generated image in the gallery, without its pixels; {@code width} and {@code height} are the stored image's. */
+    record Image(long id, boolean fav, String prompt, String revisedPrompt, String model, int width, int height) {
+        static Image of(JSONObject o) {
+            return new Image(o.optLong("id"), o.optBoolean("fav"), o.optString("prompt"), o.optString("revised_prompt"),
+                    o.optString("model"), o.optInt("width"), o.optInt("height"));
+        }
+
+        Image withFav(boolean on) {
+            return new Image(id, on, prompt, revisedPrompt, model, width, height);
+        }
+    }
+
     /** A chat in the history list: most recently used first, numbered in the order they were started. */
     record Chat(long id, long characterId, String name, long number, long messages, long size, String last) {
         static Chat of(JSONObject o) {
@@ -96,6 +108,10 @@ final class Model {
     record Persona(long id, JSONObject data) {
         static Persona of(JSONObject o) {
             return new Persona(o.optLong("id"), o);
+        }
+
+        String avatar() {
+            return data.optString("avatar", Avatar.USER);
         }
 
         static Persona of(long id, String name, String description) {

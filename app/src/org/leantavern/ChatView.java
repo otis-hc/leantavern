@@ -356,7 +356,7 @@ final class ChatView extends ScrollView {
         text.setTextIsSelectable(false);
         CodeBlock.onCopy(text, this::copy);
 
-        String avatar = m.isUser() ? app.userAvatar : app.character.avatar();
+        String avatar = m.isUser() ? app.userAvatar() : app.character.avatar();
         Rect place = avatarBounds(name, text);
         LinearLayout.LayoutParams square = new LinearLayout.LayoutParams(place.height(), place.height());
         square.setMargins(0, place.top, Ui.dp(c, 10), 0);
@@ -807,13 +807,8 @@ final class ChatView extends ScrollView {
         return enabled ? Ui.clickable(t, action) : t;
     }
 
-    /** Marked sensitive, so Android 13+ keeps it out of the clipboard preview. */
     private void copy(String text) {
-        android.content.ClipData clip = android.content.ClipData.newPlainText("message", text);
-        android.os.PersistableBundle extras = new android.os.PersistableBundle();
-        extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
-        clip.getDescription().setExtras(extras);
-        getContext().getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
+        Ui.copy(getContext(), text);
         shell.info("Copied.");
     }
 

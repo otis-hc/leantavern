@@ -8,6 +8,8 @@ final class Documents {
 
     void save(String name, String type, byte[] data) {}
 
+    void saveImage(byte[] png) {}
+
     void result(int request, int result, android.content.Intent intent) {}
 
     static String stem(String name) {

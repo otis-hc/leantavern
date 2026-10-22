@@ -3,7 +3,10 @@
 //! to the columns they're listed, sorted or joined by. No clock time is stored anywhere: recency is a counter (`chats.used`).
 
 use crate::error::{Error, Result};
-use crate::model::{Character, CharacterSummary, Chat, LoreEntry, Lorebook, Message, Persona};
+use crate::model::{
+    Character, CharacterSummary, Chat, ImageEntry, ImageInfo, LoreEntry, Lorebook, Message, Persona,
+};
+use crate::picture::Clean;
 use crate::world::Timed;
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use serde::Serialize;
@@ -16,7 +19,7 @@ use zeroize::Zeroizing;
 pub const KEY_BYTES: usize = 32;
 
 const EXCERPT_CHARS: usize = 120;
-const SCHEMA_VERSION: u16 = 5;
+const SCHEMA_VERSION: u16 = 6;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -28,7 +31,8 @@ CREATE TABLE IF NOT EXISTS characters (
     version TEXT NOT NULL,
     excerpt TEXT NOT NULL,
     data TEXT NOT NULL,
-    avatar BLOB
+    avatar BLOB,
+    avatar_thumb BLOB
 );
 CREATE TABLE IF NOT EXISTS chats (
     id INTEGER PRIMARY KEY,
@@ -45,27 +49,56 @@ CREATE TABLE IF NOT EXISTS messages (
     chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
     data TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS personas (id INTEGER PRIMARY KEY, name TEXT NOT NULL, data TEXT NOT NULL, avatar BLOB);
+CREATE TABLE IF NOT EXISTS personas (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    data TEXT NOT NULL,
+    avatar BLOB,
+    avatar_thumb BLOB
+);
 CREATE TABLE IF NOT EXISTS lorebooks (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS lore_entries (
     id INTEGER PRIMARY KEY,
     book_id INTEGER NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE,
     data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS images (
+    id INTEGER PRIMARY KEY,
+    fav INTEGER NOT NULL DEFAULT 0,
+    data TEXT NOT NULL,
+    image BLOB NOT NULL,
+    thumb BLOB NOT NULL
+);
 CREATE INDEX IF NOT EXISTS chats_by_character ON chats(character_id, used);
 CREATE INDEX IF NOT EXISTS messages_by_chat ON messages(chat_id, id);
 CREATE INDEX IF NOT EXISTS entries_by_book ON lore_entries(book_id);
-PRAGMA user_version = 5;
+PRAGMA user_version = 6;
 ";
 
-/// Changes from each older `user_version` to the next.
-const MIGRATIONS: [&str; 4] = [
-    "ALTER TABLE chats ADD COLUMN persona INTEGER NOT NULL DEFAULT 0;",
-    "ALTER TABLE chats ADD COLUMN timed TEXT NOT NULL DEFAULT '{}';",
-    // Chats from before it stay unmarked: nothing proves they're untouched.
-    "ALTER TABLE chats ADD COLUMN pristine INTEGER NOT NULL DEFAULT 0;",
-    "ALTER TABLE chats ADD COLUMN parent INTEGER NOT NULL DEFAULT 0;",
-];
+/// Whose avatar: the table it's kept in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Owner {
+    Character,
+    Persona,
+}
+
+impl Owner {
+    const fn table(self) -> &'static str {
+        match self {
+            Self::Character => "characters",
+            Self::Persona => "personas",
+        }
+    }
+
+    /// The app's key for the avatar, which its image view loads by.
+    pub(crate) fn key(self, id: i64) -> String {
+        match self {
+            Self::Character => format!("db:character:{id}"),
+            Self::Persona => format!("db:persona:{id}"),
+        }
+    }
+}
 
 pub(crate) struct Store {
     db: Connection,
@@ -74,8 +107,8 @@ pub(crate) struct Store {
 impl Store {
     /// Opens (or creates) the database at `path`, encrypted with the raw 256-bit `key`.
     pub(crate) fn open(path: &Path, key: &[u8; KEY_BYTES]) -> Result<Self> {
-        // Exclusive locking keeps WAL's index in memory: no unencrypted `-shm` file. One from an
-        // older version or a killed run is stale and goes.
+        // Exclusive locking keeps WAL's index in memory: no unencrypted `-shm` file. One from a
+        // killed run is stale and goes.
         let shm = path.with_extension("db-shm");
         if shm.exists() {
             std::fs::remove_file(shm)?;
@@ -102,17 +135,13 @@ impl Store {
                 "database version {version} is newer than supported version {SCHEMA_VERSION}"
             )));
         }
-        // One transaction with the version bump at the end of SCHEMA: a crash midway can't leave a
-        // column added under the old version, which the next start would fail to add again.
-        let tx = db.unchecked_transaction()?;
-        if version > 0 {
-            for step in MIGRATIONS
-                .iter()
-                .skip(usize::from(version).saturating_sub(1))
-            {
-                tx.execute_batch(step)?;
-            }
+        if version != 0 && version < SCHEMA_VERSION {
+            return Err(Error::Invalid(format!(
+                "database version {version} is older than supported version {SCHEMA_VERSION}"
+            )));
         }
+        // All or nothing, with the version set at the end of SCHEMA.
+        let tx = db.unchecked_transaction()?;
         tx.execute_batch(SCHEMA)?;
         tx.commit()?;
         Ok(Self { db })
@@ -219,24 +248,6 @@ impl Store {
 
     pub(crate) fn character(&self, id: i64) -> Result<Character> {
         self.one("SELECT id, data FROM characters WHERE id = ?1", id)
-    }
-
-    pub(crate) fn character_avatar(&self, id: i64) -> Result<Option<Vec<u8>>> {
-        Ok(self
-            .db
-            .query_row("SELECT avatar FROM characters WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()?
-            .flatten())
-    }
-
-    pub(crate) fn set_character_avatar(&self, id: i64, avatar: &[u8]) -> Result<()> {
-        self.db.execute(
-            "UPDATE characters SET avatar = ?2 WHERE id = ?1",
-            params![id, avatar],
-        )?;
-        Ok(())
     }
 
     /// Inserts when `id` is 0, otherwise replaces; returns the id.
@@ -687,24 +698,6 @@ impl Store {
         self.upsert("personas", p.id, p, &[("name", &p.name)])
     }
 
-    pub(crate) fn persona_avatar(&self, id: i64) -> Result<Option<Vec<u8>>> {
-        Ok(self
-            .db
-            .query_row("SELECT avatar FROM personas WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()?
-            .flatten())
-    }
-
-    pub(crate) fn set_persona_avatar(&self, id: i64, avatar: &[u8]) -> Result<()> {
-        self.db.execute(
-            "UPDATE personas SET avatar = ?2 WHERE id = ?1",
-            params![id, avatar],
-        )?;
-        Ok(())
-    }
-
     /// Refuses to delete the last persona: there's always one to speak as.
     pub(crate) fn delete_persona(&self, id: i64) -> Result<()> {
         let count: i64 = self
@@ -714,6 +707,124 @@ impl Store {
             return Err(Error::Invalid("you need at least one persona".into()));
         }
         self.delete("personas", id)
+    }
+
+    // --- Avatars ---
+
+    /// The avatar, or its thumbnail. `owner.table()` is a compile-time name.
+    pub(crate) fn avatar(&self, owner: Owner, id: i64, thumb: bool) -> Result<Option<Vec<u8>>> {
+        let column = if thumb { "avatar_thumb" } else { "avatar" };
+        let sql = format!("SELECT {column} FROM {} WHERE id = ?1", owner.table());
+        Ok(self
+            .db
+            .query_row(&sql, [id], |row| row.get(0))
+            .optional()?
+            .flatten())
+    }
+
+    /// `None` takes the avatar away.
+    pub(crate) fn set_avatar(&self, owner: Owner, id: i64, avatar: Option<&Clean>) -> Result<()> {
+        let sql = format!(
+            "UPDATE {} SET avatar = ?2, avatar_thumb = ?3 WHERE id = ?1",
+            owner.table()
+        );
+        let changed = self.db.execute(
+            &sql,
+            params![id, avatar.map(|a| &a.png), avatar.map(|a| &a.thumb)],
+        )?;
+        if changed == 0 {
+            return Err(Error::Invalid(format!("no such {}", owner.table())));
+        }
+        Ok(())
+    }
+
+    /// The ids that have an avatar.
+    pub(crate) fn with_avatars(&self, owner: Owner) -> Result<Vec<i64>> {
+        let sql = format!(
+            "SELECT id FROM {} WHERE avatar_thumb IS NOT NULL",
+            owner.table()
+        );
+        let mut stmt = self.db.prepare(&sql)?;
+        let ids = stmt.query_map([], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // --- Images ---
+
+    pub(crate) fn add_image(&self, info: &ImageInfo, image: &Clean) -> Result<i64> {
+        let data = serde_json::to_string(info)?;
+        self.db.execute(
+            "INSERT INTO images (data, image, thumb) VALUES (?1, ?2, ?3)",
+            params![data, image.png, image.thumb],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// Newest first, `limit` at a time from below `before` (0: from the newest), whose prompt
+    /// contains `query` (ASCII letters ignoring case).
+    pub(crate) fn images(
+        &self,
+        before: i64,
+        query: &str,
+        fav_only: bool,
+        limit: usize,
+    ) -> Result<Vec<ImageEntry>> {
+        let mut stmt = self.db.prepare(
+            "SELECT id, fav, data FROM images
+             WHERE (?1 = 0 OR id < ?1)
+               AND (?2 = '' OR instr(lower(json_extract(data, '$.prompt')), lower(?2)) > 0)
+               AND (?3 = 0 OR fav = 1)
+             ORDER BY id DESC LIMIT ?4",
+        )?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(params![before, query, fav_only, limit], |r| {
+            Ok((r.get(0)?, r.get(1)?, Zeroizing::new(r.get::<_, String>(2)?)))
+        })?;
+        rows.map(|row| {
+            let (id, fav, data) = row?;
+            Ok(ImageEntry {
+                id,
+                fav,
+                info: serde_json::from_str(&data)?,
+            })
+        })
+        .collect()
+    }
+
+    pub(crate) fn image(&self, id: i64, thumb: bool) -> Result<Vec<u8>> {
+        let column = if thumb { "thumb" } else { "image" };
+        self.db
+            .query_row(
+                &format!("SELECT {column} FROM images WHERE id = ?1"),
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| Error::Invalid("no such image".into()))
+    }
+
+    pub(crate) fn set_image_fav(&self, id: i64, fav: bool) -> Result<()> {
+        self.db
+            .execute("UPDATE images SET fav = ?2 WHERE id = ?1", params![id, fav])?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_images(&self, ids: &[i64]) -> Result<()> {
+        self.atomic(|| {
+            for id in ids {
+                self.delete("images", *id)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// How many images there are, and the bytes they take.
+    pub(crate) fn images_usage(&self) -> Result<(i64, i64)> {
+        Ok(self.db.query_row(
+            "SELECT count(*), coalesce(sum(length(image) + length(thumb)), 0) FROM images",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
     }
 
     // --- Lorebooks ---

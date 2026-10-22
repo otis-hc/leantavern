@@ -10,6 +10,7 @@ use crate::proxy::Proxy;
 use rustls::crypto::CryptoProvider;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::cmp::Ordering;
 use std::fmt::Write;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -19,6 +20,8 @@ use zeroize::Zeroizing;
 
 /// Bodies above this are refused: a misbehaving server can't fill the phone's memory.
 const MAX_BODY: usize = 8 << 20;
+/// An image reply carries its images as base64: up to four large ones fit.
+const MAX_IMAGE_BODY: usize = 48 << 20;
 
 /// The OpenAI-compatible server the user set up in the API panel.
 pub(crate) struct Backend {
@@ -131,14 +134,14 @@ pub(crate) enum Delta<'a> {
     Reasoning(&'a str, &'static str),
 }
 
-/// Lists the server's models.
-pub(crate) async fn models(backend: &Backend, log: &Log) -> Result<Vec<String>> {
+/// Lists the server's models; with `images`, only those that make images ([`makes_images`]).
+pub(crate) async fn models(backend: &Backend, log: &Log, images: bool) -> Result<Vec<String>> {
     let url = join(&endpoint(&backend.url, backend.proxy.is_some())?, "models");
     // The app waits on this call: a server that never answers mustn't hold it up for good.
     let request = client(backend.proxy.as_ref())?
         .get(url)
         .timeout(Duration::from_secs(60));
-    let body = read(send(backend, request, log).await?).await?;
+    let body = read(send(backend, request, log).await?, MAX_BODY).await?;
     log.write("response body", || log::body(&body));
     let parsed: Value = serde_json::from_slice(&body)?;
     let mut ids: Vec<String> = parsed
@@ -146,12 +149,120 @@ pub(crate) async fn models(backend: &Backend, log: &Log) -> Result<Vec<String>> 
         .and_then(Value::as_array)
         .map(|list| {
             list.iter()
+                .filter(|m| !images || makes_images(m))
                 .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
                 .collect()
         })
         .unwrap_or_default();
-    ids.sort();
+    ids.sort_by(|a, b| by_version(a, b));
     Ok(ids)
+}
+
+/// Image model families, for servers whose model list says nothing of what each model makes.
+const IMAGE_FAMILIES: [&str; 18] = [
+    "gpt-image",
+    "dall-e",
+    "imagen",
+    "flux",
+    "stable-diffusion",
+    "sdxl",
+    "sd3",
+    "sd-",
+    "midjourney",
+    "ideogram",
+    "recraft",
+    "seedream",
+    "hidream",
+    "qwen-image",
+    "kandinsky",
+    "playground-v",
+    "cogview",
+    "kolors",
+];
+
+/// Whether a `/models` entry makes images: by what the server says (`OpenRouter`'s output
+/// modalities, a `type` of `image`), else by a known family in its id.
+fn makes_images(model: &Value) -> bool {
+    let outputs = model
+        .pointer("/architecture/output_modalities")
+        .and_then(Value::as_array);
+    if let Some(outputs) = outputs {
+        return outputs.iter().any(|m| m == "image");
+    }
+    if let Some(kind) = model.get("type").and_then(Value::as_str) {
+        return kind == "image";
+    }
+    let id = model
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    IMAGE_FAMILIES.iter().any(|family| id.contains(family))
+}
+
+/// Model ids by name, newer versions first: `glm-5.3` before `glm-5.2`, `gpt-10` before `gpt-9`.
+/// Runs of digits compare as numbers, larger first; text compares alphabetically, ignoring case,
+/// and an id comes before its longer variants (`gpt-4o` before `gpt-4o-mini`).
+fn by_version(a: &str, b: &str) -> Ordering {
+    let (mut left, mut right) = (runs(a), runs(b));
+    loop {
+        let order = match (left.next(), right.next()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(mine), Some(theirs)) if is_number(mine) && is_number(theirs) => {
+                let mine = mine.trim_start_matches('0');
+                let theirs = theirs.trim_start_matches('0');
+                theirs.len().cmp(&mine.len()).then_with(|| theirs.cmp(mine))
+            }
+            (Some(mine), Some(theirs)) => mine
+                .bytes()
+                .map(|byte| byte.to_ascii_lowercase())
+                .cmp(theirs.bytes().map(|byte| byte.to_ascii_lowercase())),
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+}
+
+/// `s` cut where it changes between digits and anything else.
+fn runs(s: &str) -> impl Iterator<Item = &str> {
+    let mut rest = s;
+    std::iter::from_fn(move || {
+        let digits = rest.chars().next()?.is_ascii_digit();
+        let end = rest
+            .find(|c: char| c.is_ascii_digit() != digits)
+            .unwrap_or(rest.len());
+        let (run, tail) = rest.split_at(end);
+        rest = tail;
+        Some(run)
+    })
+}
+
+fn is_number(run: &str) -> bool {
+    run.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// `POST {base}/images/generations` with `body`; the whole reply, which holds the images. Not
+/// logged: it's mostly base64.
+pub(crate) async fn images(
+    backend: &Backend,
+    body: &Value,
+    log: &Log,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let url = join(
+        &endpoint(&backend.url, backend.proxy.is_some())?,
+        "images/generations",
+    );
+    let body = Zeroizing::new(serde_json::to_vec(body)?);
+    let request = client(backend.proxy.as_ref())?
+        .post(url)
+        .header("content-type", "application/json")
+        // Image models can take minutes, but not forever.
+        .timeout(Duration::from_secs(300))
+        .body(body.to_vec());
+    read(send(backend, request, log).await?, MAX_IMAGE_BODY).await
 }
 
 /// Runs one chat completion, streamed, handing the reply to `on_delta` piece by piece.
@@ -389,7 +500,7 @@ async fn send(
     if status.is_success() {
         return Ok(response);
     }
-    let body = read(response).await.unwrap_or_default();
+    let body = read(response, MAX_BODY).await.unwrap_or_default();
     log.write("response body", || log::body(&body));
     let detail = serde_json::from_slice::<Value>(&body)
         .ok()
@@ -438,10 +549,10 @@ fn error_text(e: &Value) -> String {
         .map_or_else(|| e.to_string(), str::to_owned)
 }
 
-async fn read(mut response: reqwest::Response) -> Result<Zeroizing<Vec<u8>>> {
+async fn read(mut response: reqwest::Response, max: usize) -> Result<Zeroizing<Vec<u8>>> {
     let mut body = Zeroizing::new(Vec::new());
     while let Some(chunk) = response.chunk().await? {
-        if body.len().saturating_add(chunk.len()) > MAX_BODY {
+        if body.len().saturating_add(chunk.len()) > max {
             return Err(Error::Invalid("reply too large".into()));
         }
         body.extend_from_slice(&chunk);
@@ -570,6 +681,74 @@ const fn is_local(ip: IpAddr) -> bool {
 mod tests {
     use super::*;
     use rand::RngExt;
+    use rand::seq::SliceRandom;
+
+    #[test]
+    fn only_image_models_are_offered_for_images() {
+        let mut rng = rand::rng();
+        let suffix: String = (0..rng.random_range(1..8))
+            .map(|_| rng.random_range('a'..='z'))
+            .collect();
+        let models = [
+            (json!({"id": format!("GPT-Image-{suffix}")}), true),
+            (
+                json!({"id": format!("black-forest-labs/flux-{suffix}")}),
+                true,
+            ),
+            (json!({"id": format!("glm-{suffix}")}), false),
+            (
+                json!({"id": format!("vision-{suffix}"), "type": "image"}),
+                true,
+            ),
+            (
+                json!({"id": format!("flux-{suffix}"), "type": "chat"}),
+                false,
+            ),
+            (
+                json!({"id": suffix, "architecture": {"output_modalities": ["image", "text"]}}),
+                true,
+            ),
+            (
+                json!({"id": format!("dall-e-{suffix}"), "architecture": {"output_modalities": ["text"]}}),
+                false,
+            ),
+        ];
+        for (model, expected) in models {
+            assert_eq!(makes_images(&model), expected, "{model}");
+        }
+    }
+
+    #[test]
+    fn newer_model_versions_come_first() {
+        let mut rng = rand::rng();
+        let family: String = (0..rng.random_range(1..8))
+            .map(|_| rng.random_range('a'..='z'))
+            .collect();
+        let mut versions: Vec<(u32, u32)> = (0..rng.random_range(2..20))
+            .map(|_| (rng.random_range(0..200), rng.random_range(0..200)))
+            .collect();
+        versions.sort_unstable();
+        versions.dedup();
+        let mut ids: Vec<String> = versions
+            .iter()
+            .map(|(major, minor)| format!("{family}-{major}.{minor}"))
+            .collect();
+        ids.shuffle(&mut rng);
+        ids.sort_by(|a, b| by_version(a, b));
+        let expected: Vec<String> = versions
+            .iter()
+            .rev()
+            .map(|(major, minor)| format!("{family}-{major}.{minor}"))
+            .collect();
+        assert_eq!(ids, expected);
+
+        let mut named = ["gpt-4o-mini", "GLM-5.2", "glm-5.10", "gpt-4o", "glm-5.3"];
+        named.sort_by(|a, b| by_version(a, b));
+        assert_eq!(
+            named,
+            ["glm-5.10", "glm-5.3", "GLM-5.2", "gpt-4o", "gpt-4o-mini"]
+        );
+    }
 
     #[test]
     fn plain_http_only_reaches_local_and_overlay_hosts() {

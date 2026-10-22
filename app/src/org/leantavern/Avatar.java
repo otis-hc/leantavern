@@ -17,7 +17,8 @@ import java.util.Map;
 
 /**
  * A round, center-cropped avatar with SillyTavern's thin dark border. Without an image, a drawn
- * silhouette on the user's or the character's color.
+ * silhouette on the user's or the character's color. {@code db:} keys are avatars in the core,
+ * shown from their pixels ({@link Images#avatar}); the others are bundled assets.
  */
 final class Avatar extends View {
     static final String USER = "default:user";
@@ -34,6 +35,7 @@ final class Avatar extends View {
     private final int size;
     private Bitmap bitmap;
     private int fill;
+    private String shown = "";
 
     Avatar(Context c, String asset, int sizeDp) {
         super(c);
@@ -42,12 +44,25 @@ final class Avatar extends View {
     }
 
     void setImage(String asset) {
-        bitmap = load(getContext(), asset);
-        fill = USER.equals(asset) ? USER_FILL : CHARACTER_FILL;
+        shown = asset;
+        fill = USER.equals(asset) || asset.startsWith("db:persona:") ? USER_FILL : CHARACTER_FILL;
+        if (asset.startsWith("db:")) {
+            bitmap = Pixels.cached(asset);
+            App app = Session.app();
+            if (bitmap == null && app != null) {
+                app.images.avatar(asset, b -> {
+                    if (!asset.equals(shown)) return;
+                    bitmap = b;
+                    invalidate();
+                });
+            }
+        } else {
+            bitmap = load(getContext(), asset);
+        }
         invalidate();
     }
 
-    static Bitmap load(Context c, String asset) {
+    private static Bitmap load(Context c, String asset) {
         if (asset.equals(USER) || asset.equals(CHARACTER)) return null;
         return CACHE.computeIfAbsent(asset, a -> {
             try (InputStream in = c.getAssets().open(a)) {

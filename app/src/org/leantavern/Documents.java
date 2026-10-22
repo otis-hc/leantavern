@@ -1,9 +1,13 @@
 package org.leantavern;
 
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 
 import java.io.ByteArrayOutputStream;
@@ -46,6 +50,34 @@ final class Documents {
         intent.setType(type);
         intent.putExtra(Intent.EXTRA_TITLE, safeName(name));
         activity.startActivityForResult(intent, CREATE);
+    }
+
+    /**
+     * Saves a PNG to Pictures/LeanTavern, where the gallery app finds it. The name is random, so it
+     * tells nothing of the image or when it was made; Android records when it was added.
+     */
+    void saveImage(byte[] png) {
+        Async.run(() -> {
+            ContentResolver resolver = activity.getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, "LeanTavern-" + App.newId().substring(0, 8) + ".png");
+            values.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/LeanTavern");
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri uri = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+            if (uri == null) throw new IllegalStateException("The image couldn't be saved.");
+            try (OutputStream out = resolver.openOutputStream(uri, "w")) {
+                if (out == null) throw new IllegalStateException("The image couldn't be saved.");
+                out.write(png);
+            } catch (Exception e) {
+                resolver.delete(uri, null, null);
+                throw e;
+            }
+            values.clear();
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            resolver.update(uri, values, null, null);
+            return true;
+        }, ignored -> activity.imageSaved(), activity::documentError);
     }
 
     void result(int request, int result, Intent intent) {
