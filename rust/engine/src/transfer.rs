@@ -6,8 +6,7 @@ use crate::error::{Error, Result};
 use crate::model::{Character, Logic, LoreEntry, Persona, Position, Source};
 use crate::picture;
 use crate::store::{Owner, Store};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
+use base64ct::{Base64, Encoding};
 use serde_json::{Map, Value, json};
 
 const MAX_NAME: usize = 200;
@@ -16,8 +15,7 @@ const MAX_DOCUMENT: usize = 16 << 20;
 const PRESETS: &str = "openai.presets";
 pub(crate) const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
-pub(crate) fn import_character(store: &Store, _args: &Value, bytes: &[u8]) -> Result<Value> {
-    let (document, avatar) = document(bytes)?;
+pub(crate) fn import_character(store: &Store, (document, avatar): Document) -> Result<Value> {
     let source = document.get("data").unwrap_or(&document);
     let mut character: Character = serde_json::from_value(source.clone())
         .map_err(|error| Error::Invalid(format!("invalid character card: {error}")))?;
@@ -78,8 +76,7 @@ pub(crate) fn export_character(store: &Store, args: &Value) -> Result<Vec<u8>> {
     )
 }
 
-pub(crate) fn import_persona(store: &Store, _args: &Value, bytes: &[u8]) -> Result<Value> {
-    let (document, avatar) = document(bytes)?;
+pub(crate) fn import_persona(store: &Store, (document, avatar): Document) -> Result<Value> {
     let source = document.get("data").unwrap_or(&document);
     let mut persona = if document.get("spec").and_then(Value::as_str) == Some("chara_card_v2") {
         Persona {
@@ -125,8 +122,11 @@ pub(crate) fn export_persona(store: &Store, args: &Value) -> Result<Vec<u8>> {
     )
 }
 
-/// The document, and for a PNG its image, re-encoded without the metadata.
-fn document(bytes: &[u8]) -> Result<(Value, Option<picture::Clean>)> {
+/// A card, and for a PNG its image, re-encoded without the metadata.
+pub(crate) type Document = (Value, Option<picture::Clean>);
+
+/// Parses a card. Decoding its image is slow: done before the database is locked.
+pub(crate) fn document(bytes: &[u8]) -> Result<Document> {
     if bytes.len() > MAX_DOCUMENT {
         return Err(Error::Invalid("document is larger than 16 MiB".into()));
     }
@@ -134,9 +134,11 @@ fn document(bytes: &[u8]) -> Result<(Value, Option<picture::Clean>)> {
         let encoded = png_text(bytes, &["ccv3"])?
             .or(png_text(bytes, &["chara"])?)
             .ok_or_else(|| Error::Invalid("PNG has no character metadata".into()))?;
-        let decoded = BASE64
-            .decode(encoded)
-            .map_err(|_| Error::Invalid("PNG character metadata is not valid base64".into()))?;
+        let mut decoded = vec![0_u8; (encoded.len() / 4).saturating_mul(3)];
+        let length = Base64::decode(encoded, &mut decoded)
+            .map_err(|_| Error::Invalid("PNG character metadata is not valid base64".into()))?
+            .len();
+        decoded.truncate(length);
         let value = serde_json::from_slice(&decoded)
             .map_err(|error| Error::Invalid(format!("invalid PNG metadata: {error}")))?;
         Ok((value, Some(picture::sanitize(bytes)?)))
@@ -172,7 +174,7 @@ fn encode_document(
     let png = image
         .filter(|data| data.starts_with(PNG_SIGNATURE))
         .unwrap_or(BLANK_PNG);
-    png_clean(png, keyword, &BASE64.encode(json))
+    png_clean(png, keyword, &Base64::encode_string(&json))
 }
 
 fn png_text<'a>(png: &'a [u8], keywords: &[&str]) -> Result<Option<&'a [u8]>> {
@@ -1024,7 +1026,7 @@ mod tests {
             }
         });
         let source = serde_json::to_vec(&card).unwrap();
-        let id = import_character(&store, &Value::Null, &source)
+        let id = import_character(&store, document(&source).unwrap())
             .unwrap()
             .as_i64()
             .unwrap();

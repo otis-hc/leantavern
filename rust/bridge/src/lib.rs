@@ -4,7 +4,7 @@
 use engine::{Engine, KEY_BYTES};
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::jlong;
+use jni::sys::{jint, jlong};
 use jni::{Env, EnvUnowned};
 use std::fmt;
 use std::path::PathBuf;
@@ -14,6 +14,15 @@ use zeroizing_alloc::ZeroAlloc;
 
 #[global_allocator]
 static ALLOC: ZeroAlloc<std::alloc::System> = ZeroAlloc(std::alloc::System);
+
+// Concurrent calls share the engine through a raw handle, where the compiler can't check this.
+const _: () = {
+    const fn shared_across_threads<T: Sync>() {}
+    shared_across_threads::<Engine>();
+};
+
+/// The most bytes one `nativeRandom` call hands out.
+const MAX_RANDOM: usize = 1024;
 
 #[derive(Debug)]
 struct Failure(String);
@@ -67,6 +76,23 @@ extern "system" fn Java_org_leantavern_Core_nativeOpen<'local>(
         );
         let engine = Engine::open(&dir, &key)?;
         Ok(Box::into_raw(Box::new(engine)) as jlong)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_leantavern_Core_nativeRandom<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JClass<'local>,
+    length: jint,
+) -> JByteArray<'local> {
+    native(&mut env, |env| {
+        let length = usize::try_from(length)
+            .ok()
+            .filter(|n| (1..=MAX_RANDOM).contains(n))
+            .ok_or_else(|| Failure(format!("ask for 1 to {MAX_RANDOM} random bytes")))?;
+        let mut bytes = Zeroizing::new(vec![0_u8; length]);
+        engine::random(&mut bytes)?;
+        Ok(env.byte_array_from_slice(&bytes)?)
     })
 }
 

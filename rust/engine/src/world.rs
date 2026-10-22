@@ -695,12 +695,14 @@ fn weighted(members: &[usize], weight: impl Fn(&usize) -> u32) -> Option<usize> 
     members.last().copied()
 }
 
-/// A number in `[0, 1)`, like `Math.random()`: fresh `RandomState` keys are random per process
-/// and change on every call.
+/// A number in `[0, 1)`, like `Math.random()`. AWS-LC aborts the process rather than return a
+/// failed draw, so the fallback is never taken.
 fn roll() -> f64 {
-    use std::hash::BuildHasher;
-    let bits = std::collections::hash_map::RandomState::new().hash_one(0u8) >> 32;
-    f64::from(u32::try_from(bits).unwrap_or(0)) / 4_294_967_296.0
+    let mut bits = [0_u8; 4];
+    if crate::random(&mut bits).is_err() {
+        return 0.0;
+    }
+    f64::from(u32::from_ne_bytes(bits)) / 4_294_967_296.0
 }
 
 /// The timed effects for this generation, after expiring the ended ones.

@@ -8,6 +8,7 @@ use crate::model::{
 };
 use crate::picture::Clean;
 use crate::world::Timed;
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -116,19 +117,26 @@ impl Store {
         let db = Connection::open(path)?;
         // No SQLCipher log (it would reach logcat), and its memory wiped on free.
         db.execute_batch("PRAGMA cipher_log_level = NONE; PRAGMA cipher_memory_security = ON;")?;
-        let mut hex = Zeroizing::new(String::new());
-        for b in key {
-            let _ = write!(hex, "{b:02x}");
-        }
+        let mut buffer = Zeroizing::new([0_u8; 2 * KEY_BYTES]);
+        let hex = base16ct::lower::encode_str(key, buffer.as_mut_slice())
+            .map_err(|_| Error::Invalid("bad database key".into()))?;
         // The raw-key form skips SQLCipher's passphrase KDF: the key is already random.
-        db.execute_batch(&Zeroizing::new(format!(
-            "PRAGMA key = \"x'{}'\";",
-            hex.as_str()
-        )))?;
+        db.execute_batch(&Zeroizing::new(format!("PRAGMA key = \"x'{hex}'\";")))?;
         db.execute_batch(
             "PRAGMA locking_mode = EXCLUSIVE; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;
-             PRAGMA temp_store = MEMORY; PRAGMA journal_mode = WAL;",
+             PRAGMA temp_store = MEMORY; PRAGMA journal_mode = WAL; PRAGMA cell_size_check = ON;",
         )?;
+        // The schema needs none of these, and each lets a crafted schema or query act.
+        for (setting, on) in [
+            (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
+            (DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),
+            (DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false),
+            (DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false),
+            (DbConfig::SQLITE_DBCONFIG_DQS_DML, false),
+            (DbConfig::SQLITE_DBCONFIG_DQS_DDL, false),
+        ] {
+            db.set_db_config(setting, on)?;
+        }
         let version: u16 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(Error::Invalid(format!(
@@ -1180,5 +1188,72 @@ mod tests {
 
         let error = Store::open(&path, &key).err().unwrap().to_string();
         assert!(error.contains("newer than supported"), "{error}");
+    }
+
+    /// A database written by the `OpenSSL` provider this app used before (fixture made once, with
+    /// the key below) opens through AWS-LC: the same pages, MACs and keys, bit for bit.
+    #[test]
+    fn openssl_databases_open_through_aws_lc_fips_on_a_hardened_build() {
+        const FIXTURE_KEY: &str =
+            "cb39d4e1cc9d517c5a348a5768292304d2f751106762c42808a06b5637b922a6";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        std::fs::write(&path, include_bytes!("../fixtures/sqlcipher-openssl.db")).unwrap();
+        let mut key = [0_u8; KEY_BYTES];
+        base16ct::lower::decode(FIXTURE_KEY, &mut key).unwrap();
+
+        let store = Store::open(&path, &key).unwrap();
+        let character = store.characters().unwrap().remove(0);
+        assert_eq!(character.name, "Fixture");
+        let chat = store.chats(character.id).unwrap().remove(0);
+        assert_eq!(chat.last, "hello from openssl");
+        assert_eq!(
+            store
+                .secret("proxy.password")
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("fixture-secret")
+        );
+
+        let pragma = |name: &str| -> String { store.db.query_row(name, [], |r| r.get(0)).unwrap() };
+        assert_eq!(pragma("PRAGMA cipher_provider"), "aws-lc-fips");
+        assert_eq!(pragma("PRAGMA cipher_fips_status"), "1");
+        let options: Vec<String> = store
+            .db
+            .prepare("PRAGMA compile_options")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            options.iter().any(|o| o == "OMIT_LOAD_EXTENSION"),
+            "{options:?}"
+        );
+        assert!(options.iter().any(|o| o == "DQS=0"), "{options:?}");
+        for unused in ["FTS", "RTREE", "DBSTAT", "SOUNDEX", "LOAD_EXTENSION"] {
+            assert!(
+                !options
+                    .iter()
+                    .any(|o| o.starts_with("ENABLE_") && o.contains(unused)),
+                "{options:?}"
+            );
+        }
+        assert!(
+            store
+                .db
+                .db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .db
+                .db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA)
+                .unwrap()
+        );
+        // With triggers off, foreign keys still cascade.
+        store.delete_character(character.id).unwrap();
+        assert_eq!(store.message_count(chat.id).unwrap(), 0);
     }
 }

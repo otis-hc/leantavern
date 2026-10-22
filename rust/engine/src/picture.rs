@@ -14,8 +14,10 @@ use std::io::Cursor;
 pub(crate) const MAX_ENCODED: usize = 16 << 20;
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 24_000_000;
-/// What a decoder may allocate: a 24 MP image with 16-bit RGBA needs most of it.
-const MAX_ALLOC: u64 = 192 << 20;
+/// What a decoder may allocate: 8-bit RGBA at [`MAX_PIXELS`], so deeper images must be smaller.
+/// Scaling and re-encoding copy the pixels too, and the process mustn't grow past what a phone
+/// lets it keep.
+const MAX_ALLOC: u64 = 4 * MAX_PIXELS;
 /// Larger images are scaled down to this before they're stored.
 const STORED_SIDE: u32 = 4096;
 /// Thumbnails are squares, center-cropped, as the gallery and avatars show them.

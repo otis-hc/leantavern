@@ -1,0 +1,45 @@
+[package]
+name = "sqlcipher-fips"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aws-lc-fips-sys = "0.14"
+aws-lc-rs = { version = "1", default-features = false, features = ["fips"] }
+# Pinned exactly: the provider table in src/lib.rs mirrors this build's SQLCipher, and the
+# table isn't a stable interface.
+libsqlite3-sys = { version = "=0.38.2", features = ["bundled-sqlcipher"] }
+
+[lints.rust]
+warnings = "deny"
+future_incompatible = "deny"
+unused = "deny"
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+unreachable_pub = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+exit = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+as_conversions = "deny"
+# Duplicates inside dependencies, not fixable here.
+multiple_crate_versions = "allow"
+
+[lints.rustdoc]
+all = "deny"
+broken_intra_doc_links = "deny"

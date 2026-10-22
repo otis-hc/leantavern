@@ -8,8 +8,7 @@ use crate::error::{Error, Result};
 use crate::model::ImageInfo;
 use crate::picture::{self, Clean};
 use crate::{Engine, generation, lock};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
+use base64ct::{Base64, Encoding};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
@@ -215,10 +214,12 @@ async fn generate(
         if (b64.len() / 4).saturating_mul(3) > picture::MAX_ENCODED {
             return Err(Error::Invalid("images are limited to 16 MiB".into()));
         }
-        let bytes =
-            Zeroizing::new(BASE64.decode(b64.trim()).map_err(|_| {
-                Error::Invalid("the server sent an image that isn't base64".into())
-            })?);
+        let b64 = b64.trim();
+        let mut bytes = Zeroizing::new(vec![0_u8; (b64.len() / 4).saturating_mul(3)]);
+        let length = Base64::decode(b64, bytes.as_mut_slice())
+            .map_err(|_| Error::Invalid("the server sent an image that isn't base64".into()))?
+            .len();
+        bytes.truncate(length);
         encoded.push((bytes, item.revised_prompt));
     }
     tokio::task::spawn_blocking(move || {
@@ -409,7 +410,7 @@ mod tests {
                         ExtendedColorType::Rgba8,
                     )
                     .unwrap();
-                json!({"b64_json": BASE64.encode(png), "revised_prompt": "a fox"})
+                json!({"b64_json": Base64::encode_string(&png), "revised_prompt": "a fox"})
             })
             .collect();
         let (port, server) = serve_once(json!({ "data": data }).to_string());

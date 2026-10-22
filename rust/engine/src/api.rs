@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
 use std::fmt::Write;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use url::{Host, Url};
@@ -20,6 +20,9 @@ use zeroize::Zeroizing;
 
 /// Bodies above this are refused: a misbehaving server can't fill the phone's memory.
 const MAX_BODY: usize = 8 << 20;
+/// How long a server may go silent mid-reply: a stalled one mustn't keep a reply, and with it the
+/// unlocked data, alive for good.
+const READ_IDLE: Duration = Duration::from_secs(300);
 /// An image reply carries its images as base64: up to four large ones fit.
 const MAX_IMAGE_BODY: usize = 48 << 20;
 
@@ -136,10 +139,10 @@ pub(crate) enum Delta<'a> {
 
 /// Lists the server's models; with `images`, only those that make images ([`makes_images`]).
 pub(crate) async fn models(backend: &Backend, log: &Log, images: bool) -> Result<Vec<String>> {
-    let url = join(&endpoint(&backend.url, backend.proxy.is_some())?, "models");
+    let (client, base) = connect(backend).await?;
     // The app waits on this call: a server that never answers mustn't hold it up for good.
-    let request = client(backend.proxy.as_ref())?
-        .get(url)
+    let request = client
+        .get(join(&base, "models"))
         .timeout(Duration::from_secs(60));
     let body = read(send(backend, request, log).await?, MAX_BODY).await?;
     log.write("response body", || log::body(&body));
@@ -251,13 +254,10 @@ pub(crate) async fn images(
     body: &Value,
     log: &Log,
 ) -> Result<Zeroizing<Vec<u8>>> {
-    let url = join(
-        &endpoint(&backend.url, backend.proxy.is_some())?,
-        "images/generations",
-    );
+    let (client, base) = connect(backend).await?;
     let body = Zeroizing::new(serde_json::to_vec(body)?);
-    let request = client(backend.proxy.as_ref())?
-        .post(url)
+    let request = client
+        .post(join(&base, "images/generations"))
         .header("content-type", "application/json")
         // Image models can take minutes, but not forever.
         .timeout(Duration::from_secs(300))
@@ -273,8 +273,7 @@ pub(crate) async fn chat(
     log: &Log,
     mut on_delta: impl FnMut(Delta<'_>),
 ) -> Result<()> {
-    let base = endpoint(&backend.url, backend.proxy.is_some())?;
-    let url = join(&base, "chat/completions");
+    let (client, base) = connect(backend).await?;
     let body = Zeroizing::new(serde_json::to_vec(&request_body(
         &backend.model,
         messages,
@@ -283,8 +282,8 @@ pub(crate) async fn chat(
         backend.reasoning_field,
         is_openrouter(&base),
     ))?);
-    let request = client(backend.proxy.as_ref())?
-        .post(url)
+    let request = client
+        .post(join(&base, "chat/completions"))
         .header("content-type", "application/json")
         .body(body.to_vec());
     let response = send(backend, request, log).await?;
@@ -597,18 +596,54 @@ fn tls_config() -> Result<rustls::ClientConfig> {
     Ok(tls)
 }
 
-fn client(proxy: Option<&Proxy>) -> Result<reqwest::Client> {
+/// The backend's checked base URL, and a client that reaches it the way [`endpoint`] allows.
+async fn connect(backend: &Backend) -> Result<(reqwest::Client, Url)> {
+    let proxy = backend.proxy.as_ref();
+    let base = endpoint(&backend.url, proxy)?;
+    let mut builder = client(proxy)?;
+    if base.scheme() == "http"
+        && proxy.is_none()
+        && let Some(Host::Domain(name)) = base.host()
+    {
+        let port = base.port_or_known_default().unwrap_or(80);
+        builder = builder.resolve_to_addrs(name, &local_addrs(name, port).await?);
+    }
+    Ok((builder.build()?, base))
+}
+
+/// The addresses of a name trusted as local for plain http, which carries the API key: all must
+/// be local, or a hostile network's DNS could send the key anywhere. They're pinned for the
+/// request, so it can't go to a later, different answer.
+async fn local_addrs(name: &str, port: u16) -> Result<Vec<SocketAddr>> {
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((name, port)).await?.collect();
+    if addrs.is_empty() || !addrs.iter().all(|a| is_local(a.ip())) {
+        return Err(Error::Invalid(format!(
+            "{name} doesn't resolve to this device or the local network, so plain http to it is refused"
+        )));
+    }
+    Ok(addrs)
+}
+
+fn client(proxy: Option<&Proxy>) -> Result<reqwest::ClientBuilder> {
     let tls = tls_config()?;
     let builder = reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
         .connect_timeout(Duration::from_secs(15))
+        .read_timeout(READ_IDLE)
         .redirect(reqwest::redirect::Policy::none())
         .referer(false);
-    let builder = match proxy {
-        Some(p) => builder.proxy(reqwest::Proxy::all(p.url()?.as_str())?),
+    Ok(match proxy {
+        // SOCKS5 and HTTP proxy logins travel unencrypted (RFC 1929, RFC 9110 §11.7.1).
+        Some(p) if !p.user.is_empty() && !is_local_proxy(p) => {
+            return Err(Error::Invalid(
+                "the proxy's login would cross the network unencrypted: only a proxy on this \
+                 device or the local network may have one"
+                    .into(),
+            ));
+        }
+        Some(p) => builder.proxy(p.reqwest()?),
         None => builder.no_proxy(),
-    };
-    Ok(builder.build()?)
+    })
 }
 
 /// `base` + `/path`, keeping the base's own path (`/v1`).
@@ -619,23 +654,23 @@ fn join(base: &Url, path: &str) -> Url {
     url
 }
 
-/// Accepts `https` anywhere, and plain `http` only to this device or the local network, where
-/// self-hosted backends usually run without TLS, or to Tor (`.onion`) and I2P (`.i2p`) addresses,
-/// whose own transport is end-to-end encrypted. Those need `proxied`: only a proxy reaches them.
-pub(crate) fn endpoint(raw: &str, proxied: bool) -> Result<Url> {
+/// Accepts `https` anywhere. Plain `http` never crosses a network unencrypted: it may go straight
+/// to this device or the local network, where self-hosted backends usually run without TLS, or
+/// through a local proxy to Tor (`.onion`) and I2P (`.i2p`) addresses, whose own transport is
+/// end-to-end encrypted.
+pub(crate) fn endpoint(raw: &str, proxy: Option<&Proxy>) -> Result<Url> {
     let url = Url::parse(raw.trim()).map_err(|e| Error::Invalid(format!("bad URL: {e}")))?;
     let tld = match url.host() {
         Some(Host::Domain(d)) => tld(d),
         _ => "",
     };
     let overlay = tld == "onion" || tld == "i2p";
-    if overlay && !proxied {
+    if overlay && proxy.is_none() {
         return Err(Error::Invalid(format!(
             ".{tld} addresses are only reachable through a proxy (Tor: socks5://127.0.0.1:9050, \
              I2P: http://127.0.0.1:4444)"
         )));
     }
-    let local = is_local_host(&url);
     if !url.username().is_empty() || url.password().is_some() {
         return Err(Error::Invalid(
             "put the API key in its own field, not in the URL".into(),
@@ -643,11 +678,39 @@ pub(crate) fn endpoint(raw: &str, proxied: bool) -> Result<Url> {
     }
     match url.scheme() {
         "https" => Ok(url),
-        "http" if local || overlay => Ok(url),
+        "http" if overlay && proxy.is_some_and(is_local_proxy) => Ok(url),
+        "http" if overlay => Err(Error::Invalid(
+            "plain http to .onion and .i2p needs a proxy on this device or the local network: \
+             on the way to one farther off, the request would be readable"
+                .into(),
+        )),
+        "http" if is_local_host(&url) && proxy.is_none() => Ok(url),
+        "http" if is_local_host(&url) => Err(Error::Invalid(
+            "plain http to the local network would leave through the proxy unencrypted: skip the \
+             proxy for local addresses, or use https"
+                .into(),
+        )),
         "http" => Err(Error::Invalid(
             "plain http is only allowed to this device, the local network, .onion and .i2p".into(),
         )),
         other => Err(Error::Invalid(format!("unsupported scheme {other}"))),
+    }
+}
+
+/// A proxy on this device or the local network, by its address. Of names, only `localhost` is
+/// trusted: reqwest resolves a proxy's name where [`local_addrs`] can't check it.
+fn is_local_proxy(proxy: &Proxy) -> bool {
+    let Ok(url) = Url::parse(proxy.address.as_str()) else {
+        return false;
+    };
+    match url.host() {
+        Some(Host::Ipv4(ip)) => is_local(IpAddr::V4(ip)),
+        Some(Host::Ipv6(ip)) => is_local(IpAddr::V6(ip)),
+        // `socks5h` isn't a special scheme, so the url crate leaves its IPv4 addresses as names.
+        Some(Host::Domain(d)) => {
+            d.parse().is_ok_and(is_local) || d.strip_suffix('.').unwrap_or(d) == "localhost"
+        }
+        None => false,
     }
 }
 
@@ -750,38 +813,46 @@ mod tests {
         );
     }
 
+    fn proxy(address: &str, user: &str) -> Proxy {
+        Proxy {
+            address: crate::proxy::Address::parse(address).unwrap(),
+            user: user.into(),
+            password: Zeroizing::default(),
+        }
+    }
+
     #[test]
-    fn plain_http_only_reaches_local_and_overlay_hosts() {
+    fn plain_http_never_crosses_a_network_unencrypted() {
         let mut rng = rand::rng();
         for _ in 0..100 {
             let port: u16 = rng.random_range(1..=u16::MAX);
-            let lan = format!(
-                "http://192.168.{}.{}:{port}/v1",
-                rng.random::<u8>(),
-                rng.random::<u8>()
-            );
-            let public = format!(
-                "http://{}.{}.8.8:{port}",
-                rng.random_range(1..=9),
-                rng.random::<u8>()
-            );
-            assert!(endpoint(&lan, false).is_ok(), "{lan}");
-            assert!(endpoint(&public, true).is_err(), "{public}");
-            assert!(endpoint(&public.replacen("http", "https", 1), false).is_ok());
+            let (a, b, c): (u8, u8, u8) = rng.random();
+            let first = rng.random_range(1..=9);
+            let local = proxy(&format!("socks5://10.{a}.{b}.1:9050"), "");
+            let remote = proxy(&format!("socks5://{first}.{c}.8.8:1080"), "");
+            let lan = format!("http://192.168.{a}.{b}:{port}/v1");
+            let public = format!("http://{first}.{c}.8.8:{port}");
+            assert!(endpoint(&lan, None).is_ok(), "{lan}");
+            assert!(endpoint(&lan, Some(&local)).is_err(), "{lan}");
+            assert!(endpoint(&public, Some(&local)).is_err(), "{public}");
+            assert!(endpoint(&public.replacen("http", "https", 1), Some(&remote)).is_ok());
             let hidden: String = (0..56).map(|_| rng.random_range('a'..='z')).collect();
             for tld in ["onion", "i2p"] {
                 let url = format!("http://{hidden}.{tld}:{port}/v1");
-                assert!(endpoint(&url, true).is_ok(), "{url}");
-                assert!(endpoint(&url, false).is_err(), "{url}");
+                assert!(endpoint(&url, Some(&local)).is_ok(), "{url}");
+                assert!(endpoint(&url, Some(&remote)).is_err(), "{url}");
+                assert!(endpoint(&url, None).is_err(), "{url}");
                 let rooted = format!("https://{hidden}.{tld}.:{port}/v1");
-                assert!(endpoint(&rooted, false).is_err(), "{rooted}");
+                assert!(endpoint(&rooted, None).is_err(), "{rooted}");
             }
+            let login = |p: &Proxy| client(Some(&proxy(p.address.as_str(), "user"))).is_ok();
+            assert!(login(&local) && !login(&remote));
         }
-        assert!(endpoint("http://localhost:5001", false).is_ok());
-        assert!(endpoint("http://localhost.:5001", false).is_ok());
-        assert!(endpoint("http://x.localhost:5001", false).is_err());
-        assert!(endpoint("http://[::1]:8080", false).is_ok());
-        assert!(endpoint("ftp://127.0.0.1", false).is_err());
+        assert!(endpoint("http://localhost:5001", None).is_ok());
+        assert!(endpoint("http://localhost.:5001", None).is_ok());
+        assert!(endpoint("http://x.localhost:5001", None).is_err());
+        assert!(endpoint("http://[::1]:8080", None).is_ok());
+        assert!(endpoint("ftp://127.0.0.1", None).is_err());
     }
 
     #[test]
@@ -918,6 +989,8 @@ mod tests {
         assert!(!sensitive_header("content-type"));
 
         let request = client(None)
+            .unwrap()
+            .build()
             .unwrap()
             .get("https://example.com/v1?api_key=secret")
             .build()

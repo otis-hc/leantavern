@@ -10,10 +10,18 @@ final class Core {
     /** Calls may run concurrently, but close waits until every native user has returned. */
     private final ReentrantReadWriteLock lifetime = new ReentrantReadWriteLock();
 
+    static {
+        System.loadLibrary("bridge");
+    }
+
+    /** {@code length} bytes from AWS-LC's FIPS DRBG: the app's one source of randomness. */
+    static byte[] random(int length) {
+        return nativeRandom(length);
+    }
+
     /** Zeroes {@code key} before returning. */
     Core(File dataDir, byte[] key) {
         try {
-            System.loadLibrary("bridge");
             handle = nativeOpen(dataDir.getPath(), key);
         } finally {
             Arrays.fill(key, (byte) 0);
@@ -66,6 +74,8 @@ final class Core {
             lifetime.writeLock().unlock();
         }
     }
+
+    private static native byte[] nativeRandom(int length);
 
     private static native long nativeOpen(String dataDir, byte[] key);
 

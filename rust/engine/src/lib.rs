@@ -28,6 +28,8 @@ pub use store::KEY_BYTES;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+// Linked for SQLCipher, which calls into it from C: Rust never names it.
+use sqlcipher_fips as _;
 use std::fmt;
 use std::future::Future;
 use std::path::Path;
@@ -104,12 +106,17 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// When the method, arguments, document format or embedded data is invalid.
-    pub fn import(&self, method: &str, args: &str, data: &[u8]) -> Result<Value> {
-        let args: Value = serde_json::from_str(args)?;
+    /// When the method, document format or embedded data is invalid.
+    pub fn import(&self, method: &str, _args: &str, data: &[u8]) -> Result<Value> {
         match method {
-            "characters.import" => transfer::import_character(&self.store(), &args, data),
-            "personas.import" => transfer::import_persona(&self.store(), &args, data),
+            "characters.import" => {
+                let document = transfer::document(data)?;
+                transfer::import_character(&self.store(), document)
+            }
+            "personas.import" => {
+                let document = transfer::document(data)?;
+                transfer::import_persona(&self.store(), document)
+            }
             "upload.open" => {
                 let clean = picture::sanitize(data)?;
                 *lock(&self.upload) = Some(Zeroizing::new(clean.png));
@@ -318,6 +325,16 @@ struct Profile {
     images: bool,
 }
 
+/// Fills `dest` from AWS-LC's FIPS DRBG: the app's one source of randomness, the database key's
+/// included.
+///
+/// # Errors
+///
+/// When the module refuses to draw.
+pub fn random(dest: &mut [u8]) -> Result<()> {
+    aws_lc_rs::rand::fill(dest).map_err(|_| Error::Invalid("the random generator failed".into()))
+}
+
 /// The setting that turns the in-memory debug log on.
 const DEBUG_LOG: &str = "debug.log";
 
@@ -330,6 +347,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use rand::RngExt;
+    use rand::seq::IndexedRandom;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
@@ -382,7 +400,7 @@ mod tests {
         // Multi-byte characters too: the app is sent each poll's new bytes from where it left off.
         let alphabet: Vec<char> = ('a'..='z').chain(['é', '猫', '🦀']).collect();
         let reply: String = (0..rng.random_range(20..200))
-            .map(|_| alphabet[rng.random_range(0..alphabet.len())])
+            .map(|_| *alphabet.choose(&mut rng).unwrap())
             .collect();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

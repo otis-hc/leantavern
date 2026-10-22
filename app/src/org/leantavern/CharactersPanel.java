@@ -108,8 +108,8 @@ final class CharactersPanel implements Shell.Panel {
     private static final String FAV = "\u0001fav";
     private static final String FOLDERS = "\u0001folders";
 
-    /** Fixed per panel, so "Random" keeps its order while you scroll and filter. */
-    private final long randomSeed = System.nanoTime();
+    /** Drawn on first use, then fixed per panel, so "Random" keeps its order while you scroll and filter. */
+    private long randomSeed;
     private final java.util.Set<Long> selected = new java.util.HashSet<>();
     private boolean bulk;
 
@@ -350,9 +350,14 @@ final class CharactersPanel implements Shell.Panel {
             case "Least chats" -> list.sort((a, b) -> Long.compare(a.chats(), b.chats()));
             case "Most tokens" -> list.sort((a, b) -> Long.compare(b.size(), a.size()));
             case "Least tokens" -> list.sort((a, b) -> Long.compare(a.size(), b.size()));
-            case "Random" -> java.util.Collections.shuffle(list, new java.util.Random(randomSeed));
+            case "Random" -> java.util.Collections.shuffle(list, new java.util.Random(randomSeed()));
             default -> list.sort(byName);
         }
+    }
+
+    private long randomSeed() {
+        if (randomSeed == 0) randomSeed = java.nio.ByteBuffer.wrap(Core.random(Long.BYTES)).getLong();
+        return randomSeed;
     }
 
     /** A character in list view: avatar, then one line of name, version and star over the excerpt and tags. */

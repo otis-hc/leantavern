@@ -4,6 +4,7 @@
 //! gets the host name in its `CONNECT` request (RFC 9110 §9.3.6) and resolves it too.
 
 use crate::error::{Error, Result};
+use base64ct::{Base64, Encoding};
 use serde_json::{Value, json};
 use url::Url;
 use zeroize::Zeroizing;
@@ -118,16 +119,28 @@ pub(crate) struct Proxy {
 }
 
 impl Proxy {
-    /// The address with its credentials, as reqwest takes it.
-    pub(crate) fn url(&self) -> Result<Zeroizing<String>> {
-        let mut url = Url::parse(self.address.as_str())
-            .map_err(|e| Error::Invalid(format!("bad proxy address: {e}")))?;
-        if !self.user.is_empty() {
-            let bad = |()| Error::Invalid("bad proxy credentials".into());
-            url.set_username(&self.user).map_err(bad)?;
-            url.set_password(Some(&self.password)).map_err(bad)?;
+    /// The proxy with its login, as reqwest takes it. SOCKS5 sends the login as it is (RFC 1929);
+    /// an HTTP proxy's goes in a `Proxy-Authorization: Basic` header (RFC 7617), encoded here in
+    /// constant time rather than by the HTTP stack.
+    pub(crate) fn reqwest(&self) -> Result<reqwest::Proxy> {
+        if self.user.is_empty() {
+            return Ok(reqwest::Proxy::all(self.address.as_str())?);
         }
-        Ok(Zeroizing::new(url.into()))
+        let bad = || Error::Invalid("bad proxy credentials".into());
+        if self.address.kind == Kind::Socks5 {
+            let mut url = Url::parse(self.address.as_str()).map_err(|_| bad())?;
+            url.set_username(&self.user).map_err(|()| bad())?;
+            url.set_password(Some(&self.password)).map_err(|()| bad())?;
+            return Ok(reqwest::Proxy::all(
+                Zeroizing::new(String::from(url)).as_str(),
+            )?);
+        }
+        let login = Zeroizing::new(format!("{}:{}", self.user, self.password.as_str()));
+        let encoded = Zeroizing::new(Base64::encode_string(login.as_bytes()));
+        let value = Zeroizing::new(format!("Basic {}", encoded.as_str()));
+        let mut header = reqwest::header::HeaderValue::from_str(&value).map_err(|_| bad())?;
+        header.set_sensitive(true);
+        Ok(reqwest::Proxy::all(self.address.as_str())?.custom_http_auth(header))
     }
 }
 

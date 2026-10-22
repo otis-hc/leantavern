@@ -12,7 +12,6 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 import java.util.function.Consumer;
 
 /**
@@ -395,7 +394,7 @@ final class PromptManager {
 
     private void saveCustom(String id, String name, String role, String content) {
         List<JSONObject> list = custom();
-        String identifier = id != null ? id : "custom-" + UUID.randomUUID();
+        String identifier = id != null ? id : "custom-" + App.newId();
         try {
             JSONObject p = new JSONObject().put("identifier", identifier)
                     .put("name", name.isEmpty() ? "Unnamed prompt" : name).put("role", role).put("content", content);

@@ -941,12 +941,14 @@ final class App {
         return "api.key." + keyId;
     }
 
-    /** A short random id for a profile or a key (the core accepts 1 to 32 letters and digits). */
+    /**
+     * A short random id for a profile or a key (the core accepts 1 to 32 letters and digits). 32
+     * symbols, so each byte's low 5 bits pick one without bias.
+     */
     static String newId() {
-        String digits = "0123456789abcdefghijklmnopqrstuvwxyz";
-        java.security.SecureRandom random = new java.security.SecureRandom();
+        String digits = "0123456789abcdefghijklmnopqrstuv";
         StringBuilder id = new StringBuilder();
-        for (int i = 0; i < 12; i++) id.append(digits.charAt(random.nextInt(digits.length())));
+        for (byte b : Core.random(12)) id.append(digits.charAt(b & 31));
         return id.toString();
     }
 
