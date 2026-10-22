@@ -83,8 +83,16 @@ public final class MainActivity extends Activity {
         show(LockScreen.opening(this));
         vault.unlock(key -> Async.run(() -> {
             Core core = new Core(data, key);
-            String saved = core.call("settings.get", "{\"key\":\"settings\"}");
-            return new App(core, saved.equals("null") ? new JSONObject() : new JSONObject(saved), null);
+            try {
+                String saved = core.call("settings.get", "{\"key\":\"settings\"}");
+                App app = new App(core, saved.equals("null") ? new JSONObject() : new JSONObject(saved), null);
+                // The lock screen stays until the first screen has all it shows: no half-drawn flash.
+                app.preload();
+                return app;
+            } catch (Exception e) {
+                core.close();
+                throw e;
+            }
         }, this::opened, e -> unlockFailed("Couldn't open your data: " + e.getMessage())), this::unlockFailed);
     }
 
@@ -98,8 +106,8 @@ public final class MainActivity extends Activity {
             return;
         }
         Session.opened(this, app);
+        app.ensurePersona();
         attach(app);
-        app.bootstrap();
         if (app.settings.flag("api.auto_connect", false)) app.connect();
         // Left while it opened: the lock timer starts now.
         if (!visible) Session.hidden();

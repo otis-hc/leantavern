@@ -814,17 +814,12 @@ final class ChatView extends ScrollView {
 
     // --- Welcome panel: recent chats ---
 
-    private static final String RECENT = "recent_chats.";
-    private static final int DEFAULT_MAX = 15;
+    private static final String RECENT = App.RECENT;
+    private static final int DEFAULT_MAX = App.RECENT_MAX;
     private static final int DEFAULT_COLLAPSED = 3;
     /** Whether the hidden recent chats are shown (until the next start). */
     private boolean expanded;
     private LinearLayout recentList;
-    /**
-     * The recent chats last loaded, kept fresh while a chat is open: the welcome page shows them at
-     * once and redraws only when they change.
-     */
-    private List<Model.Chat> recent;
 
     /**
      * {@code .welcomePanel}, then the welcome prompt: the app and its version, the latest chats of
@@ -860,7 +855,8 @@ final class ChatView extends ScrollView {
         if (!hidden) {
             recentList = Ui.column(c);
             panel.addView(recentList, Ui.fill());
-            if (recent != null) showRecent(recent);
+            // Kept fresh while a chat is open: shown at once, redrawn only when they change.
+            if (app.recent != null) showRecent(app.recent);
             loadRecent();
         }
         page.addView(panel, Ui.margins(c, Ui.fill(), 10, 10, 10, 5));
@@ -943,14 +939,14 @@ final class ChatView extends ScrollView {
             showRecent(List.of());
             return;
         }
-        app.recentChats(setting("max", DEFAULT_MAX), pinned(), chats -> {
-            if (chats.equals(recent)) return;
+        app.recentChats(chats -> {
+            if (chats.equals(app.recent)) return;
             showRecent(chats);
         });
     }
 
     void showRecent(List<Model.Chat> chats) {
-        recent = chats;
+        app.recent = chats;
         if (recentList == null || app.character != null) return;
         LinearLayout list = recentList;
         Context c = getContext();
@@ -1058,14 +1054,11 @@ final class ChatView extends ScrollView {
     }
 
     private List<Long> pinned() {
-        List<Long> out = new java.util.ArrayList<>();
-        org.json.JSONArray a = app.settings.array(RECENT + "pinned");
-        for (int i = 0; i < a.length(); i++) out.add(a.optLong(i));
-        return out;
+        return app.pinnedChats();
     }
 
     private int setting(String name, int def) {
-        return Math.max(1, (int) app.settings.number(RECENT + name, def));
+        return app.recentSetting(name, def);
     }
 
     private void setRecentHidden(boolean hidden) {

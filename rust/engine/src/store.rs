@@ -1,6 +1,8 @@
 //! Everything the app keeps, in one `SQLCipher` database: pages and WAL are encrypted, temp data and
-//! the WAL index stay in memory, nothing else is written. Records are JSON in a `data` column next
-//! to the columns they're listed, sorted or joined by. No clock time is stored anywhere: recency is a counter (`chats.used`).
+//! the WAL index stay in memory, nothing else is written. Records are JSON, each stored as one zstd
+//! frame ([`pack`]) in a `data` column next to the plain columns they're listed, sorted or joined
+//! by. Secrets stay as they are: compressed next to text an attacker chose, their size would tell
+//! about them. No clock time is stored anywhere: recency is a counter (`chats.used`).
 
 use crate::error::{Error, Result};
 use crate::model::{
@@ -9,10 +11,14 @@ use crate::model::{
 use crate::picture::Clean;
 use crate::world::Timed;
 use rusqlite::config::DbConfig;
+use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
+use ruzstd::decoding::StreamingDecoder;
+use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::fmt::Write;
+use std::io::Read;
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -20,10 +26,12 @@ use zeroize::Zeroizing;
 pub const KEY_BYTES: usize = 32;
 
 const EXCERPT_CHARS: usize = 120;
-const SCHEMA_VERSION: u16 = 6;
+const SCHEMA_VERSION: u16 = 7;
+/// The most a record may hold, packed or not: past any reply or card, short of exhausting memory.
+const MAX_RECORD: u64 = 256 << 20;
 
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS characters (
     id INTEGER PRIMARY KEY,
@@ -31,7 +39,8 @@ CREATE TABLE IF NOT EXISTS characters (
     fav INTEGER NOT NULL,
     version TEXT NOT NULL,
     excerpt TEXT NOT NULL,
-    data TEXT NOT NULL,
+    tags TEXT NOT NULL,
+    data BLOB NOT NULL,
     avatar BLOB,
     avatar_thumb BLOB
 );
@@ -48,12 +57,12 @@ CREATE TABLE IF NOT EXISTS chats (
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
     chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-    data TEXT NOT NULL
+    data BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS personas (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
-    data TEXT NOT NULL,
+    data BLOB NOT NULL,
     avatar BLOB,
     avatar_thumb BLOB
 );
@@ -61,19 +70,19 @@ CREATE TABLE IF NOT EXISTS lorebooks (id INTEGER PRIMARY KEY, name TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS lore_entries (
     id INTEGER PRIMARY KEY,
     book_id INTEGER NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE,
-    data TEXT NOT NULL
+    data BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS images (
     id INTEGER PRIMARY KEY,
     fav INTEGER NOT NULL DEFAULT 0,
-    data TEXT NOT NULL,
+    data BLOB NOT NULL,
     image BLOB NOT NULL,
     thumb BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chats_by_character ON chats(character_id, used);
 CREATE INDEX IF NOT EXISTS messages_by_chat ON messages(chat_id, id);
 CREATE INDEX IF NOT EXISTS entries_by_book ON lore_entries(book_id);
-PRAGMA user_version = 6;
+PRAGMA user_version = 7;
 ";
 
 /// Whose avatar: the table it's kept in.
@@ -108,35 +117,7 @@ pub(crate) struct Store {
 impl Store {
     /// Opens (or creates) the database at `path`, encrypted with the raw 256-bit `key`.
     pub(crate) fn open(path: &Path, key: &[u8; KEY_BYTES]) -> Result<Self> {
-        // Exclusive locking keeps WAL's index in memory: no unencrypted `-shm` file. One from a
-        // killed run is stale and goes.
-        let shm = path.with_extension("db-shm");
-        if shm.exists() {
-            std::fs::remove_file(shm)?;
-        }
-        let db = Connection::open(path)?;
-        // No SQLCipher log (it would reach logcat), and its memory wiped on free.
-        db.execute_batch("PRAGMA cipher_log_level = NONE; PRAGMA cipher_memory_security = ON;")?;
-        let mut buffer = Zeroizing::new([0_u8; 2 * KEY_BYTES]);
-        let hex = base16ct::lower::encode_str(key, buffer.as_mut_slice())
-            .map_err(|_| Error::Invalid("bad database key".into()))?;
-        // The raw-key form skips SQLCipher's passphrase KDF: the key is already random.
-        db.execute_batch(&Zeroizing::new(format!("PRAGMA key = \"x'{hex}'\";")))?;
-        db.execute_batch(
-            "PRAGMA locking_mode = EXCLUSIVE; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;
-             PRAGMA temp_store = MEMORY; PRAGMA journal_mode = WAL; PRAGMA cell_size_check = ON;",
-        )?;
-        // The schema needs none of these, and each lets a crafted schema or query act.
-        for (setting, on) in [
-            (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
-            (DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),
-            (DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false),
-            (DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false),
-            (DbConfig::SQLITE_DBCONFIG_DQS_DML, false),
-            (DbConfig::SQLITE_DBCONFIG_DQS_DDL, false),
-        ] {
-            db.set_db_config(setting, on)?;
-        }
+        let db = connect(path, key)?;
         let version: u16 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(Error::Invalid(format!(
@@ -170,10 +151,10 @@ impl Store {
     // --- Settings and secrets ---
 
     pub(crate) fn setting(&self, key: &str) -> Result<Option<serde_json::Value>> {
-        let raw: Option<Zeroizing<String>> = self
+        let raw = self
             .db
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
-                r.get(0).map(Zeroizing::new)
+                record(r, 0)
             })
             .optional()?;
         Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
@@ -183,7 +164,7 @@ impl Store {
         self.db.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![key, Zeroizing::new(value.to_string()).as_str()],
+            params![key, pack(&Zeroizing::new(value.to_string()))?.as_slice()],
         )?;
         Ok(())
     }
@@ -217,8 +198,7 @@ impl Store {
     pub(crate) fn characters(&self) -> Result<Vec<CharacterSummary>> {
         let mut stmt = self.db.prepare(
             "SELECT c.id, c.name, c.fav, c.version,
-                    c.excerpt,
-                    json_extract(c.data, '$.tags'),
+                    c.excerpt, c.tags,
                     coalesce(s.chats, 0), coalesce(s.recent, 0),
                     length(c.data)
              FROM characters c
@@ -241,14 +221,12 @@ impl Store {
                     recent: r.get(7)?,
                     size: r.get(8)?,
                 },
-                r.get::<_, Option<String>>(5)?,
+                r.get::<_, String>(5)?,
             ))
         })?;
         rows.map(|row| {
             let (mut summary, tags) = row?;
-            if let Some(tags) = tags {
-                summary.tags = serde_json::from_str(&tags)?;
-            }
+            summary.tags = serde_json::from_str(&tags)?;
             Ok(summary)
         })
         .collect()
@@ -261,6 +239,7 @@ impl Store {
     /// Inserts when `id` is 0, otherwise replaces; returns the id.
     pub(crate) fn save_character(&self, c: &Character) -> Result<i64> {
         let excerpt: String = c.creator_notes.chars().take(EXCERPT_CHARS).collect();
+        let tags = serde_json::to_string(&c.tags)?;
         self.upsert(
             "characters",
             c.id,
@@ -270,6 +249,7 @@ impl Store {
                 ("fav", &c.fav),
                 ("version", &c.version),
                 ("excerpt", &excerpt),
+                ("tags", &tags),
             ],
         )
     }
@@ -278,7 +258,7 @@ impl Store {
     pub(crate) fn tags(&self) -> Result<Vec<String>> {
         let mut stmt = self.db.prepare(
             "SELECT DISTINCT tag.value
-             FROM characters, json_each(characters.data, '$.tags') tag
+             FROM characters, json_each(characters.tags) tag
              WHERE tag.type = 'text'
              ORDER BY tag.value",
         )?;
@@ -350,7 +330,10 @@ impl Store {
                     size: r.get(5)?,
                     last: String::new(),
                 },
-                r.get::<_, Option<String>>(6)?.map(Zeroizing::new),
+                match r.get_ref(6)? {
+                    ValueRef::Null => None,
+                    _ => Some(record(r, 6)?),
+                },
             ))
         })?;
         rows.map(|row| {
@@ -530,14 +513,10 @@ impl Store {
             .query_row(
                 "SELECT chat_id, data FROM messages WHERE id = ?1",
                 [id],
-                |row| {
-                    let chat_id = row.get(0)?;
-                    let data: String = row.get(1)?;
-                    Ok((chat_id, Zeroizing::new(data)))
-                },
+                |row| Ok((row.get(0)?, record(row, 1)?)),
             )
             .optional()?
-            .map(|(chat_id, data)| {
+            .map(|(chat_id, data): (i64, _)| {
                 let mut message: Message = serde_json::from_str(&data)?;
                 message.id = id;
                 message.chat_id = chat_id;
@@ -662,8 +641,8 @@ impl Store {
             .query_row(sql, [id], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
+                    Zeroizing::new(r.get::<_, Vec<u8>>(1)?),
+                    Zeroizing::new(r.get::<_, Vec<u8>>(2)?),
                 ))
             })
             .optional()?
@@ -674,11 +653,11 @@ impl Store {
             self.unmark(id)?;
             self.db.execute(
                 "UPDATE messages SET data = ?1 WHERE id = ?2",
-                params![theirs, id],
+                params![theirs.as_slice(), id],
             )?;
             self.db.execute(
                 "UPDATE messages SET data = ?1 WHERE id = ?2",
-                params![ours, other],
+                params![ours.as_slice(), other],
             )?;
             Ok(Some(other))
         })
@@ -760,16 +739,16 @@ impl Store {
     // --- Images ---
 
     pub(crate) fn add_image(&self, info: &ImageInfo, image: &Clean) -> Result<i64> {
-        let data = serde_json::to_string(info)?;
+        let data = pack(&serde_json::to_string(info)?)?;
         self.db.execute(
             "INSERT INTO images (data, image, thumb) VALUES (?1, ?2, ?3)",
-            params![data, image.png, image.thumb],
+            params![data.as_slice(), image.png, image.thumb],
         )?;
         Ok(self.db.last_insert_rowid())
     }
 
     /// Newest first, `limit` at a time from below `before` (0: from the newest), whose prompt
-    /// contains `query` (ASCII letters ignoring case).
+    /// contains `query` (ASCII letters ignoring case). Prompts are packed: they're matched here.
     pub(crate) fn images(
         &self,
         before: i64,
@@ -779,24 +758,25 @@ impl Store {
     ) -> Result<Vec<ImageEntry>> {
         let mut stmt = self.db.prepare(
             "SELECT id, fav, data FROM images
-             WHERE (?1 = 0 OR id < ?1)
-               AND (?2 = '' OR instr(lower(json_extract(data, '$.prompt')), lower(?2)) > 0)
-               AND (?3 = 0 OR fav = 1)
-             ORDER BY id DESC LIMIT ?4",
+             WHERE (?1 = 0 OR id < ?1) AND (?2 = 0 OR fav = 1)
+             ORDER BY id DESC",
         )?;
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let rows = stmt.query_map(params![before, query, fav_only, limit], |r| {
-            Ok((r.get(0)?, r.get(1)?, Zeroizing::new(r.get::<_, String>(2)?)))
-        })?;
-        rows.map(|row| {
-            let (id, fav, data) = row?;
-            Ok(ImageEntry {
-                id,
-                fav,
-                info: serde_json::from_str(&data)?,
-            })
-        })
-        .collect()
+        let query = query.to_ascii_lowercase();
+        let mut rows = stmt.query(params![before, fav_only])?;
+        let mut list = Vec::new();
+        while list.len() < limit
+            && let Some(row) = rows.next()?
+        {
+            let info: ImageInfo = serde_json::from_str(&record(row, 2)?)?;
+            if info.prompt.to_ascii_lowercase().contains(&query) {
+                list.push(ImageEntry {
+                    id: row.get(0)?,
+                    fav: row.get(1)?,
+                    info,
+                });
+            }
+        }
+        Ok(list)
     }
 
     pub(crate) fn image(&self, id: i64, thumb: bool) -> Result<Vec<u8>> {
@@ -907,8 +887,8 @@ impl Store {
                 .db
                 .prepare("INSERT INTO lore_entries (book_id, data) VALUES (?1, ?2)")?;
             for entry in entries {
-                let data = Zeroizing::new(serde_json::to_string(entry)?);
-                statement.execute(params![book_id, data.as_str()])?;
+                let data = pack(&Zeroizing::new(serde_json::to_string(entry)?))?;
+                statement.execute(params![book_id, data.as_slice()])?;
             }
             Ok(book_id)
         })
@@ -955,7 +935,7 @@ impl Store {
         if id < 0 {
             return Err(Error::Invalid(format!("bad id {id}")));
         }
-        let data = Zeroizing::new(serde_json::to_string(item)?);
+        let data = pack(&Zeroizing::new(serde_json::to_string(item)?))?;
         let (mut names, mut marks, mut sets) = (String::new(), String::new(), String::new());
         // ?1 and ?2 are the id and the JSON.
         for ((name, _), mark) in columns.iter().zip(3_usize..) {
@@ -968,7 +948,7 @@ impl Store {
             "INSERT INTO {table} (id, data{names}) VALUES (NULLIF(?1, 0), ?2{marks})
              ON CONFLICT(id) DO UPDATE SET data = excluded.data{sets}"
         );
-        let data = data.as_str();
+        let data = data.as_slice();
         let mut args: Vec<&dyn ToSql> = vec![&id, &data];
         args.extend(columns.iter().map(|(_, v)| *v));
         self.db.execute(&sql, args.as_slice())?;
@@ -986,8 +966,76 @@ impl Store {
     }
 }
 
+/// The database at `path`, keyed with the raw 256-bit `key` and locked down, before its schema is
+/// looked at.
+fn connect(path: &Path, key: &[u8; KEY_BYTES]) -> Result<Connection> {
+    // Exclusive locking keeps WAL's index in memory: no unencrypted `-shm` file. One from a
+    // killed run is stale and goes.
+    let shm = path.with_extension("db-shm");
+    if shm.exists() {
+        std::fs::remove_file(shm)?;
+    }
+    let db = Connection::open(path)?;
+    // No SQLCipher log (it would reach logcat), and its memory wiped on free.
+    db.execute_batch("PRAGMA cipher_log_level = NONE; PRAGMA cipher_memory_security = ON;")?;
+    let mut buffer = Zeroizing::new([0_u8; 2 * KEY_BYTES]);
+    let hex = base16ct::lower::encode_str(key, buffer.as_mut_slice())
+        .map_err(|_| Error::Invalid("bad database key".into()))?;
+    // The raw-key form skips SQLCipher's passphrase KDF: the key is already random.
+    db.execute_batch(&Zeroizing::new(format!("PRAGMA key = \"x'{hex}'\";")))?;
+    db.execute_batch(
+        "PRAGMA locking_mode = EXCLUSIVE; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;
+         PRAGMA temp_store = MEMORY; PRAGMA journal_mode = WAL; PRAGMA cell_size_check = ON;",
+    )?;
+    // The schema needs none of these, and each lets a crafted schema or query act.
+    for (setting, on) in [
+        (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
+        (DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),
+        (DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false),
+        (DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false),
+        (DbConfig::SQLITE_DBCONFIG_DQS_DML, false),
+        (DbConfig::SQLITE_DBCONFIG_DQS_DDL, false),
+    ] {
+        db.set_db_config(setting, on)?;
+    }
+    Ok(db)
+}
+
 fn id_and_data(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Zeroizing<String>)> {
-    Ok((r.get(0)?, Zeroizing::new(r.get(1)?)))
+    Ok((r.get(0)?, record(r, 1)?))
+}
+
+/// A record's JSON as stored: one zstd frame, about half the size for chat text.
+pub(crate) fn pack(json: &str) -> Result<Zeroizing<Vec<u8>>> {
+    if u64::try_from(json.len()).unwrap_or(u64::MAX) >= MAX_RECORD {
+        return Err(Error::Invalid("the record is too large to store".into()));
+    }
+    Ok(Zeroizing::new(compress_to_vec(
+        json.as_bytes(),
+        CompressionLevel::Fastest,
+    )))
+}
+
+fn unpack(frame: &[u8]) -> Result<Zeroizing<String>> {
+    let bad = |e: &dyn std::fmt::Display| Error::Invalid(format!("bad record: {e}"));
+    let decoder = StreamingDecoder::new(frame).map_err(|e| bad(&e))?;
+    let mut json = Zeroizing::new(Vec::new());
+    decoder.take(MAX_RECORD).read_to_end(&mut json)?;
+    if u64::try_from(json.len()).unwrap_or(u64::MAX) >= MAX_RECORD {
+        return Err(Error::Invalid("the record is too large to read".into()));
+    }
+    String::from_utf8(std::mem::take(&mut *json))
+        .map(Zeroizing::new)
+        .map_err(|e| bad(&e))
+}
+
+/// Column `i` of `row`, unpacked.
+fn record(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Zeroizing<String>> {
+    let failed = |e: Box<dyn std::error::Error + Send + Sync>| {
+        rusqlite::Error::FromSqlConversionFailure(i, Type::Blob, e)
+    };
+    let frame = row.get_ref(i)?.as_blob().map_err(|e| failed(Box::new(e)))?;
+    unpack(frame).map_err(|e| failed(Box::new(e)))
 }
 
 /// Records keep their row id in the JSON-free `id` column.
@@ -1009,6 +1057,7 @@ has_id!(Character, Message, Persona, LoreEntry);
 mod tests {
     use super::*;
     use rand::RngExt;
+    use rand::seq::IndexedRandom;
 
     fn random_text(rng: &mut impl rand::Rng, len: usize) -> String {
         (0..len)
@@ -1190,8 +1239,46 @@ mod tests {
         assert!(error.contains("newer than supported"), "{error}");
     }
 
+    #[test]
+    fn records_are_stored_packed() {
+        let mut rng = rand::rng();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db"), &rng.random()).unwrap();
+        let words: Vec<String> = (0..20).map(|_| random_text(&mut rng, 6)).collect();
+        let text = (0..rng.random_range(200..400))
+            .map(|_| words.choose(&mut rng).unwrap().as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let character_id = store.save_character(&Character::default()).unwrap();
+        let chat_id = store.create_chat(character_id, "").unwrap();
+        let id = store
+            .save_message(&Message {
+                chat_id,
+                swipes: vec![text.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+
+        assert_eq!(store.message(id).unwrap().text(), text);
+        let (kind, stored): (String, i64) = store
+            .db
+            .query_row(
+                "SELECT typeof(data), length(data) FROM messages WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "blob");
+        assert!(
+            usize::try_from(stored).unwrap() < text.len() / 2,
+            "{stored} of {}",
+            text.len()
+        );
+    }
+
     /// A database written by the `OpenSSL` provider this app used before (fixture made once, with
-    /// the key below) opens through AWS-LC: the same pages, MACs and keys, bit for bit.
+    /// the key below) opens through AWS-LC: the same pages, MACs and keys, bit for bit. Its rows
+    /// are read as they are: the fixture keeps the schema it was made with.
     #[test]
     fn openssl_databases_open_through_aws_lc_fips_on_a_hardened_build() {
         const FIXTURE_KEY: &str =
@@ -1202,25 +1289,17 @@ mod tests {
         let mut key = [0_u8; KEY_BYTES];
         base16ct::lower::decode(FIXTURE_KEY, &mut key).unwrap();
 
-        let store = Store::open(&path, &key).unwrap();
-        let character = store.characters().unwrap().remove(0);
-        assert_eq!(character.name, "Fixture");
-        let chat = store.chats(character.id).unwrap().remove(0);
-        assert_eq!(chat.last, "hello from openssl");
+        let db = connect(&path, &key).unwrap();
+        let text = |sql: &str| -> String { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(text("SELECT name FROM characters"), "Fixture");
+        assert!(text("SELECT data FROM messages ORDER BY id DESC").contains("hello from openssl"));
         assert_eq!(
-            store
-                .secret("proxy.password")
-                .unwrap()
-                .as_deref()
-                .map(String::as_str),
-            Some("fixture-secret")
+            text("SELECT value FROM secrets WHERE key = 'proxy.password'"),
+            "fixture-secret"
         );
-
-        let pragma = |name: &str| -> String { store.db.query_row(name, [], |r| r.get(0)).unwrap() };
-        assert_eq!(pragma("PRAGMA cipher_provider"), "aws-lc-fips");
-        assert_eq!(pragma("PRAGMA cipher_fips_status"), "1");
-        let options: Vec<String> = store
-            .db
+        assert_eq!(text("PRAGMA cipher_provider"), "aws-lc-fips");
+        assert_eq!(text("PRAGMA cipher_fips_status"), "1");
+        let options: Vec<String> = db
             .prepare("PRAGMA compile_options")
             .unwrap()
             .query_map([], |r| r.get(0))
@@ -1240,20 +1319,16 @@ mod tests {
                 "{options:?}"
             );
         }
+        assert!(db.db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE).unwrap());
         assert!(
-            store
-                .db
-                .db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE)
-                .unwrap()
-        );
-        assert!(
-            !store
-                .db
-                .db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA)
+            !db.db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA)
                 .unwrap()
         );
         // With triggers off, foreign keys still cascade.
-        store.delete_character(character.id).unwrap();
-        assert_eq!(store.message_count(chat.id).unwrap(), 0);
+        db.execute("DELETE FROM characters", []).unwrap();
+        let left: i64 = db
+            .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
     }
 }

@@ -57,6 +57,8 @@ final class App {
     boolean olderMessages;
     List<Model.Persona> personas = new ArrayList<>();
     List<Model.Lorebook> lorebooks = new ArrayList<>();
+    /** The welcome page's recent chats as last loaded; null until then. */
+    List<Model.Chat> recent;
     /** The persona locked to the open chat, 0 for none. */
     long chatPersona;
     /** The chat the open one was branched from, 0 for none. */
@@ -223,25 +225,32 @@ final class App {
 
     // --- Characters ---
 
-    /** Loads the small lists needed throughout the UI in one database and JNI round trip. */
-    void bootstrap() {
-        run(() -> new JSONObject(core.call("app.bootstrap", "")), found -> {
-            try {
-                characters = Model.list(found.getJSONArray("characters"), Model.Summary::of);
-                personas = Model.list(found.getJSONArray("personas"), Model.Persona::of);
-                lorebooks = Model.list(found.getJSONArray("lorebooks"), Model.Lorebook::of);
-            } catch (JSONException e) {
-                throw new IllegalStateException(e);
+    /**
+     * Reads everything the first screen shows (the small lists used throughout the UI, the recent
+     * chats and their avatars), so it draws once, complete. Blocks: call it off the UI thread,
+     * before a screen is attached.
+     */
+    void preload() throws JSONException {
+        JSONObject found = new JSONObject(core.call("app.bootstrap", ""));
+        characters = Model.list(found.getJSONArray("characters"), Model.Summary::of);
+        personas = Model.list(found.getJSONArray("personas"), Model.Persona::of);
+        lorebooks = Model.list(found.getJSONArray("lorebooks"), Model.Lorebook::of);
+        if (characters.isEmpty()) return;
+        recent = Model.list(core.call("chats.recent", recentArgs().toString()), Model.Chat::of);
+        for (Model.Chat chat : recent) {
+            for (Model.Summary s : characters) {
+                if (s.id() == chat.characterId() && s.avatar().startsWith("db:")) images.cacheAvatar(s.avatar());
             }
-            onCharacters.run();
-            onLorebooks.run();
-            if (personas.isEmpty()) {
-                savePersona(Model.Persona.of(0, "User", ""), true);
-            } else {
-                if (persona() == null) settings.put("persona.current", personas.get(0).id());
-                onPersonas.run();
-            }
-        });
+        }
+    }
+
+    /** There's always a persona to speak as, and a current one. */
+    void ensurePersona() {
+        if (personas.isEmpty()) {
+            savePersona(Model.Persona.of(0, "User", ""), true);
+        } else if (persona() == null) {
+            settings.put("persona.current", personas.get(0).id());
+        }
     }
 
     void loadCharacters() {
@@ -326,11 +335,30 @@ final class App {
     }
 
     /** The latest chats of any character, plus the pinned ones, most recently used first. */
-    void recentChats(int max, List<Long> pinned, Consumer<List<Model.Chat>> done) {
+    void recentChats(Consumer<List<Model.Chat>> done) {
+        String request = recentArgs().toString();
+        run(() -> Model.list(core.call("chats.recent", request), Model.Chat::of), done);
+    }
+
+    static final String RECENT = "recent_chats.";
+    static final int RECENT_MAX = 15;
+
+    /** A positive whole recent-chats setting. */
+    int recentSetting(String name, int def) {
+        return Math.max(1, (int) settings.number(RECENT + name, def));
+    }
+
+    List<Long> pinnedChats() {
+        List<Long> out = new ArrayList<>();
+        JSONArray a = settings.array(RECENT + "pinned");
+        for (int i = 0; i < a.length(); i++) out.add(a.optLong(i));
+        return out;
+    }
+
+    private JSONObject recentArgs() {
         JSONArray ids = new JSONArray();
-        for (long id : pinned) ids.put(id);
-        run(() -> Model.list(core.call("chats.recent", args("max", max, "pinned", ids).toString()),
-                Model.Chat::of), done);
+        for (long id : pinnedChats()) ids.put(id);
+        return args("max", recentSetting("max", RECENT_MAX), "pinned", ids);
     }
 
     void renameChat(long id, String name, Runnable done) {

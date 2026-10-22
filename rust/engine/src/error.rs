@@ -44,9 +44,10 @@ impl From<serde_json::Error> for Error {
     }
 }
 
+/// Without its URL, whose query may carry a key (`?key=`): the text is shown and logged.
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
-        Self::Http(e)
+        Self::Http(e.without_url())
     }
 }
 

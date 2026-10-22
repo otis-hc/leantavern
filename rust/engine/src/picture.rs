@@ -8,7 +8,9 @@ use image::codecs::png::PngEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, ImageReader, Limits};
 use serde::Deserialize;
+use std::cell::Cell;
 use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// The largest encoded image taken in.
 pub(crate) const MAX_ENCODED: usize = 16 << 20;
@@ -26,6 +28,16 @@ const THUMB_SIDE: u32 = 256;
 pub(crate) const VIEW_SIDE: u32 = 2048;
 /// `SillyTavern`'s avatar size.
 const AVATAR: (u32, u32) = (512, 768);
+
+thread_local! {
+    /// Set while an untrusted image is decoded on this thread ([`contained`]).
+    static DECODING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the panic in progress is an image decoder's, which [`contained`] turns into an error.
+pub(crate) fn decoding() -> bool {
+    DECODING.get()
+}
 
 /// An image made safe to keep and show.
 pub(crate) struct Clean {
@@ -115,23 +127,34 @@ fn decode(bytes: &[u8]) -> Result<DynamicImage> {
         ));
     }
     let reader = || ImageReader::with_format(Cursor::new(bytes), format);
-    let (width, height) = reader().into_dimensions().map_err(|e| bad(&e))?;
-    if width == 0
-        || height == 0
-        || width.max(height) > MAX_SIDE
-        || u64::from(width).saturating_mul(u64::from(height)) > MAX_PIXELS
-    {
-        return Err(Error::Invalid(format!(
-            "the image is too large ({width}×{height}): at most {MAX_SIDE} pixels a side and 24 megapixels"
-        )));
-    }
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_ALLOC);
-    let mut decoder = reader();
-    decoder.limits(limits);
-    decoder.decode().map_err(|e| bad(&e))
+    contained(|| {
+        let (width, height) = reader().into_dimensions().map_err(|e| bad(&e))?;
+        if width == 0
+            || height == 0
+            || width.max(height) > MAX_SIDE
+            || u64::from(width).saturating_mul(u64::from(height)) > MAX_PIXELS
+        {
+            return Err(Error::Invalid(format!(
+                "the image is too large ({width}×{height}): at most {MAX_SIDE} pixels a side and 24 megapixels"
+            )));
+        }
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(MAX_SIDE);
+        limits.max_image_height = Some(MAX_SIDE);
+        limits.max_alloc = Some(MAX_ALLOC);
+        let mut decoder = reader();
+        decoder.limits(limits);
+        decoder.decode().map_err(|e| bad(&e))
+    })
+}
+
+/// Runs a decoder over untrusted bytes: a bug it hits there (a panic) refuses the file rather than
+/// ending the process. What it built is dropped, so nothing half-made is used.
+fn contained<T>(decode: impl FnOnce() -> Result<T>) -> Result<T> {
+    DECODING.set(true);
+    let result = catch_unwind(AssertUnwindSafe(decode));
+    DECODING.set(false);
+    result.unwrap_or_else(|_| Err(Error::Invalid("bad image: its decoder failed".into())))
 }
 
 fn bad(e: &image::ImageError) -> Error {
@@ -303,6 +326,8 @@ mod tests {
         for hostile in [noise(&mut rng), truncated, gif, bomb] {
             assert!(sanitize(&hostile).is_err());
         }
+        let crashed = contained(|| -> Result<()> { panic!("decoder bug") });
+        assert!(crashed.is_err() && !decoding());
     }
 
     #[test]

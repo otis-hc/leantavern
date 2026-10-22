@@ -61,10 +61,15 @@ extern "system" fn Java_org_leantavern_Core_nativeOpen<'local>(
     data_dir: JString<'local>,
     db_key: JByteArray<'local>,
 ) -> jlong {
-    // A panic aborts, and Android's crash report of an abort (logcat, tombstone) carries the
-    // message, registers and nearby memory. End the process without one instead.
-    // SAFETY: `_exit` takes no pointers and never returns.
-    std::panic::set_hook(Box::new(|_| unsafe { libc::_exit(70) }));
+    // Android's crash report of an abort (logcat, tombstone) carries the message, registers and
+    // nearby memory: a panic ends the process without one instead. An image decoder's is the
+    // exception, which the engine contains and turns into an error.
+    std::panic::set_hook(Box::new(|_| {
+        if !engine::panic_is_contained() {
+            // SAFETY: `_exit` takes no pointers and never returns.
+            unsafe { libc::_exit(70) }
+        }
+    }));
     native(&mut env, |env| {
         let dir = PathBuf::from(data_dir.try_to_string(env)?);
         let bytes = Zeroizing::new(env.convert_byte_array(&db_key)?);

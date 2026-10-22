@@ -10,5 +10,7 @@ license = "0BSD"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# Unwinding only so image decoders can be contained (picture.rs); any other panic still ends the
+# process at once (the bridge's panic hook).
+panic = "unwind"
 strip = true

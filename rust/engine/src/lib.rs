@@ -278,7 +278,10 @@ impl Engine {
                 }
                 Ok(result)
             }
-            _ => calls::handle(&self.store(), method, &args),
+            _ => {
+                self.stop_if_touched(method, &args);
+                calls::handle(&self.store(), method, &args)
+            }
         }
     }
 
@@ -333,6 +336,13 @@ struct Profile {
 /// When the module refuses to draw.
 pub fn random(dest: &mut [u8]) -> Result<()> {
     aws_lc_rs::rand::fill(dest).map_err(|_| Error::Invalid("the random generator failed".into()))
+}
+
+/// Whether the panic in progress is an image decoder's, which the engine turns into an error
+/// rather than letting it reach the caller. A panic hook should let these unwind.
+#[must_use]
+pub fn panic_is_contained() -> bool {
+    picture::decoding()
 }
 
 /// The setting that turns the in-memory debug log on.
@@ -394,21 +404,11 @@ mod tests {
         })
     }
 
-    #[test]
-    fn a_reply_is_saved_while_it_streams_without_identifying_headers() {
-        let mut rng = rand::rng();
-        // Multi-byte characters too: the app is sent each poll's new bytes from where it left off.
-        let alphabet: Vec<char> = ('a'..='z').chain(['é', '猫', '🦀']).collect();
-        let reply: String = (0..rng.random_range(20..200))
-            .map(|_| *alphabet.choose(&mut rng).unwrap())
-            .collect();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (open, gate) = std::sync::mpsc::channel();
-        let server = serve_once(listener, reply.clone(), gate);
-
+    /// An engine using the server on `port`, a chat holding the greeting and "hello", and a new
+    /// reply to it started.
+    fn replying(port: u16) -> (tempfile::TempDir, Engine, Value) {
         let dir = tempfile::tempdir().unwrap();
-        let engine = Engine::open(dir.path(), &rng.random()).unwrap();
+        let engine = Engine::open(dir.path(), &rand::rng().random()).unwrap();
         let call = |method: &str, args: Value| engine.call(method, &args.to_string()).unwrap();
         call(
             "settings.set",
@@ -425,20 +425,44 @@ mod tests {
         let chat = call("chats.open", json!({"id": character}));
         call("messages.send", json!({"chat_id": chat, "text": "hello"}));
         call("generate.start", json!({"chat_id": chat, "mode": "new"}));
-        let texts = || -> Vec<String> {
-            let messages = call("messages.list", json!({"chat_id": chat}));
-            messages
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|m| {
-                    m.pointer("/swipes/0")
-                        .and_then(Value::as_str)
-                        .unwrap()
-                        .to_owned()
-                })
-                .collect()
-        };
+        (dir, engine, chat)
+    }
+
+    /// Each message's shown text, and the last one's id.
+    fn texts(engine: &Engine, chat: &Value) -> (Vec<String>, Value) {
+        let messages = engine
+            .call("messages.list", &json!({"chat_id": chat}).to_string())
+            .unwrap();
+        let messages = messages.as_array().unwrap();
+        let last = messages.last().and_then(|m| m.get("id")).cloned();
+        let shown = messages
+            .iter()
+            .map(|m| {
+                m.pointer("/swipes/0")
+                    .and_then(Value::as_str)
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        (shown, last.unwrap_or(Value::Null))
+    }
+
+    #[test]
+    fn a_reply_is_saved_while_it_streams_without_identifying_headers() {
+        let mut rng = rand::rng();
+        // Multi-byte characters too: the app is sent each poll's new bytes from where it left off.
+        let alphabet: Vec<char> = ('a'..='z').chain(['é', '猫', '🦀']).collect();
+        let reply: String = (0..rng.random_range(20..200))
+            .map(|_| *alphabet.choose(&mut rng).unwrap())
+            .collect();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (open, gate) = std::sync::mpsc::channel();
+        let server = serve_once(listener, reply.clone(), gate);
+
+        let (_dir, engine, chat) = replying(port);
+        let call = |method: &str, args: Value| engine.call(method, &args.to_string()).unwrap();
+        let texts = || texts(&engine, &chat).0;
         let mut streamed = String::new();
         let mut poll = || {
             let state = call("generate.poll", json!({"text": streamed.len()}));
@@ -473,6 +497,38 @@ mod tests {
                 "sent {header}: {head}"
             );
         }
+    }
+
+    #[test]
+    fn a_reply_deleted_while_it_streams_stays_deleted() {
+        let mut rng = rand::rng();
+        let reply: String = (0..rng.random_range(20..200))
+            .map(|_| rng.random_range('a'..='z'))
+            .collect();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (open, gate) = std::sync::mpsc::channel();
+        let server = serve_once(listener, reply.clone(), gate);
+        let (_dir, engine, chat) = replying(port);
+        let call = |method: &str, args: Value| engine.call(method, &args.to_string()).unwrap();
+
+        let half = &reply[..reply.len() / 2];
+        let saved = loop {
+            let (shown, last) = texts(&engine, &chat);
+            if shown.last().map(String::as_str) == Some(half) {
+                break last;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        call("messages.delete", json!({"id": saved}));
+        open.send(()).unwrap();
+        let _ = server.join();
+
+        assert_eq!(
+            call("generate.poll", Value::Null).get("running"),
+            Some(&json!(false))
+        );
+        assert_eq!(texts(&engine, &chat).0, ["Hi User.", "hello"]);
     }
 
     #[test]

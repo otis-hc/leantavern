@@ -196,6 +196,36 @@ impl Engine {
         out
     }
 
+    /// The reply in flight is saved again and again by its id: a change to it, or its chat going,
+    /// stops it first (keeping what arrived), so a later save can't undo the change or bring the
+    /// reply back.
+    pub(crate) fn stop_if_touched(&self, method: &str, args: &Value) {
+        let Some((chat_id, reply)) = lock(&self.job)
+            .as_ref()
+            .filter(|j| !j.finished)
+            .map(|j| (j.chat_id, j.id))
+        else {
+            return;
+        };
+        let id = args.get("id").and_then(Value::as_i64).unwrap_or(0);
+        let touched = match method {
+            "messages.delete" | "messages.edit" | "messages.hide" | "messages.swipe" => {
+                reply != 0 && id == reply
+            }
+            // Its neighbour can be the reply.
+            "messages.move" => self.store().message(id).is_ok_and(|m| m.chat_id == chat_id),
+            "chats.delete" => id == chat_id,
+            "characters.delete" => self
+                .store()
+                .chat_character(chat_id)
+                .is_ok_and(|character| character == id),
+            _ => false,
+        };
+        if touched {
+            self.stop();
+        }
+    }
+
     /// Stops the generation, keeping what arrived.
     pub(crate) fn stop(&self) {
         let mut slot = lock(&self.job);

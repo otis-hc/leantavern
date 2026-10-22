@@ -148,6 +148,15 @@ final class Images {
         load(key, "avatar.pixels", App.args("owner", parts[1], "id", Long.parseLong(parts[2])), done);
     }
 
+    /** Reads the avatar into the cache now. Blocks: for what the first screen shows. */
+    void cacheAvatar(String key) {
+        String[] parts = key.split(":");
+        if (parts.length != 3 || Pixels.cached(key) != null) return;
+        JSONObject request = App.args("owner", parts[1], "id", Long.parseLong(parts[2]));
+        byte[] data = app.core.exportData("avatar.pixels", request.toString());
+        if (data.length > 0) Pixels.cache(key, Pixels.bitmap(data));
+    }
+
     /** Takes in an image to crop; {@code done} gets its size. {@code data} is zeroed. */
     void upload(byte[] data, Consumer<int[]> done) {
         app.run(() -> {

@@ -63,7 +63,7 @@ pub(crate) struct CharacterSummary {
     pub(crate) chats: i64,
     /// When it was last chatted with, relative to the others (higher: more recent; 0: never).
     pub(crate) recent: i64,
-    /// The card's size in bytes, for sorting by tokens as `SillyTavern` does.
+    /// The card's stored (packed) size in bytes, for sorting by tokens as `SillyTavern` does.
     pub(crate) size: i64,
 }
 
@@ -101,7 +101,7 @@ pub(crate) struct Chat {
     /// 1 for the character's first chat, 2 for the next, ...
     pub(crate) number: i64,
     pub(crate) messages: i64,
-    /// Bytes of its messages.
+    /// Stored (packed) bytes of its messages.
     pub(crate) size: i64,
     pub(crate) last: String,
 }
