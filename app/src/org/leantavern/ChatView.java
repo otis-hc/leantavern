@@ -7,6 +7,7 @@ import android.content.Context;
 import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.Rect;
+import android.text.Editable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -227,7 +228,7 @@ final class ChatView extends ScrollView {
 
     private void bindLive(Model.Message m, TextView text, Thoughts box) {
         liveText = new Reveal(text, m.text());
-        liveThoughts = new Reveal(box.text, Thoughts.tidy(m.thoughts()));
+        liveThoughts = new Reveal(box.text, app.liveReasoning());
         liveBox = box;
         showLive(m);
     }
@@ -241,9 +242,8 @@ final class ChatView extends ScrollView {
         } else if (!thoughts) {
             liveBox.setVisibility(GONE);
         }
-        String reasoning = Thoughts.tidy(m.thoughts());
-        liveBox.setState(app.streamThinking, m.thoughtTime(), reasoning);
-        liveThoughts.set(reasoning);
+        liveBox.setState(app.streamThinking, m.thoughtTime(), app.liveHeading());
+        liveThoughts.set(app.liveReasoning());
         if (m.text().isEmpty()) {
             liveText.placeholder(Markup.format("*" + m.name() + " is writing...*"));
             // While it reasons, the header says so: no placeholder under it.
@@ -257,8 +257,9 @@ final class ChatView extends ScrollView {
     /**
      * Streamed text shown a little at a time: each poll's piece is drawn out over the next few draws
      * instead of landing at once. A marker waiting for its pair already styles what follows it.
-     * Each draw lays the whole text out again, so draws are spaced out (not every vsync) and skipped
-     * while the text is hidden.
+     * Paragraphs that can't change anymore stay as they are: a draw formats only the last one and
+     * replaces it in the editable text, whose layout redoes just the lines that changed. Draws are
+     * spaced out (not every vsync) and skipped while the text is hidden.
      */
     private final class Reveal implements Runnable {
         private static final long DRAW_MS = 33;
@@ -266,6 +267,8 @@ final class ChatView extends ScrollView {
         final TextView view;
         private String target;
         private int shown;
+        /** How much of {@code target} is drawn for good, and its length on screen. */
+        private int settled, settledLength;
         private boolean scheduled;
 
         /** Starts with {@code text} shown in full: a rebuild mid-stream doesn't replay it. */
@@ -273,7 +276,8 @@ final class ChatView extends ScrollView {
             this.view = view;
             target = text;
             shown = text.length();
-            view.setText(Markup.format(text, true));
+            view.setText("", TextView.BufferType.EDITABLE);
+            draw();
         }
 
         void set(String text) {
@@ -281,6 +285,8 @@ final class ChatView extends ScrollView {
             int same = 0;
             int max = Math.min(shown, text.length());
             while (same < max && text.charAt(same) == target.charAt(same)) same++;
+            // Only a tidied summary rewrites what came before, and only near its end.
+            if (same < settled) settled = settledLength = 0;
             shown = Anim.reduced ? text.length() : same;
             target = text;
             if (Anim.reduced) {
@@ -295,7 +301,8 @@ final class ChatView extends ScrollView {
             if (target.isEmpty() && shown == 0 && view.getText().length() > 0) return;
             target = "";
             shown = 0;
-            view.setText(text);
+            settled = settledLength = 0;
+            view.setText(text, TextView.BufferType.EDITABLE);
         }
 
         /** Shows all of it now: hidden text that's about to be shown. */
@@ -320,7 +327,13 @@ final class ChatView extends ScrollView {
         }
 
         private void draw() {
-            view.setText(Markup.format(target.substring(0, shown), true));
+            int cut = Markup.settled(target, settled, shown);
+            CharSequence done = cut > settled ? Markup.format(target.substring(settled, cut)) : "";
+            Editable text = (Editable) view.getText();
+            text.replace(settledLength, text.length(),
+                    TextUtils.concat(done, Markup.format(target.substring(cut, shown), true)));
+            settled = cut;
+            settledLength += done.length();
         }
     }
 
@@ -878,8 +891,7 @@ final class ChatView extends ScrollView {
         privacy.setPadding(Ui.dp(c, 4), 0, Ui.dp(c, 4), 0);
         TextView shield = Ui.icon(c, Icon.SHIELD_HALVED, St.FONT, St.QUOTE);
         privacy.addView(shield, Ui.margins(c, Ui.wrap(), 0, 2, 10, 0));
-        privacy.addView(Ui.text(c, "Chats, characters and keys stay on this device, encrypted. Nothing is sent "
-                + "anywhere but the API you connect to.", St.FONT * 0.85f, St.EM), Ui.weight(1));
+        privacy.addView(Ui.text(c, "Stays on this device, encrypted. Only your API sees chats.", St.FONT * 0.85f, St.EM), Ui.weight(1));
         block.addView(privacy, Ui.margins(c, Ui.fill(), 0, 14, 0, 0));
         return block;
     }

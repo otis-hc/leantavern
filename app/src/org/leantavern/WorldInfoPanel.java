@@ -52,7 +52,7 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         f.standout("Active in Every Chat");
         active = f.add(Ui.column(c), Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
         f.drawer("Activation Settings", true, false, d -> {
-            d.note("How World Info is found in the chat and how much of the prompt it may take.");
+            
             d.sliders(2,
                     new Form.Spec("world_info.depth", "Scan Depth", 0, 1000, 1, 2),
                     new Form.Spec("world_info.budget", "Context %", 1, 100, 1, 25),

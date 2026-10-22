@@ -72,22 +72,24 @@ final class Thoughts extends LinearLayout {
     }
 
     private static boolean summary(String tidy) {
-        Matcher m = HEADING.matcher(tidy);
-        return m.find() && m.start() == 0;
+        return HEADING.matcher(tidy).lookingAt();
     }
 
-    /** {@code ms}: reasoning time so far, 0 when unknown. {@code reasoning}: tidied, so far. */
-    void setState(boolean thinking, long ms, String reasoning) {
-        String now = thinking ? lastHeading(reasoning) : "";
-        if (thinking == this.thinking && ms / 1000 == this.ms / 1000 && now.equals(heading)) return;
+    /**
+     * {@code ms}: reasoning time so far, 0 when unknown. {@code heading}: the section being written,
+     * from {@link #heading}.
+     */
+    void setState(boolean thinking, long ms, String heading) {
+        String now = thinking ? heading : "";
+        if (thinking == this.thinking && ms / 1000 == this.ms / 1000 && now.equals(this.heading)) return;
         this.thinking = thinking;
         this.ms = ms;
-        heading = now;
+        this.heading = now;
         updateTitle();
     }
 
-    /** While a summary streams: the title of the section being written. */
-    private static String lastHeading(String tidy) {
+    /** While a summary streams: the title of the section being written ({@code tidy}: from {@link #tidy}). */
+    static String heading(String tidy) {
         if (!summary(tidy)) return "";
         Matcher m = HEADING.matcher(tidy);
         String last = "";

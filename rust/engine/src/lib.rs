@@ -152,7 +152,11 @@ impl Engine {
                     .unwrap_or_default(),
             )),
             "generate.start" => self.start(calls::arg(&args)?).map(|()| Value::Null),
-            "generate.poll" => Ok(self.poll()),
+            "generate.poll" => Ok(self.poll(if args.is_null() {
+                generation::Seen::default()
+            } else {
+                calls::arg(&args)?
+            })),
             "prompt.breakdown" => {
                 let ids: Vec<String> = args
                     .get("ids")
@@ -177,7 +181,7 @@ impl Engine {
             )?)),
             "generate.stop" => {
                 self.stop();
-                Ok(self.poll())
+                Ok(self.poll(generation::Seen::default()))
             }
             "log.get" => Ok(self.log.entries()),
             "log.clear" => {
@@ -255,7 +259,7 @@ mod tests {
             )
             .unwrap();
             let event = |piece: &str| json!({"choices": [{"delta": {"content": piece}}]});
-            let (first, second) = reply.split_at(reply.len() / 2);
+            let (first, second) = reply.split_at(reply.floor_char_boundary(reply.len() / 2));
             write!(stream, "data: {}\n\n", event(first)).unwrap();
             stream.flush().unwrap();
             gate.recv().unwrap();
@@ -267,8 +271,10 @@ mod tests {
     #[test]
     fn a_reply_is_saved_while_it_streams_without_identifying_headers() {
         let mut rng = rand::rng();
+        // Multi-byte characters too: the app is sent each poll's new bytes from where it left off.
+        let alphabet: Vec<char> = ('a'..='z').chain(['é', '猫', '🦀']).collect();
         let reply: String = (0..rng.random_range(20..200))
-            .map(|_| rng.random_range('a'..='z'))
+            .map(|_| alphabet[rng.random_range(0..alphabet.len())])
             .collect();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -307,23 +313,29 @@ mod tests {
                 })
                 .collect()
         };
-        let half = &reply[..reply.len() / 2];
+        let mut streamed = String::new();
+        let mut poll = || {
+            let state = call("generate.poll", json!({"text": streamed.len()}));
+            let at = state.get("text_at").and_then(Value::as_u64).unwrap();
+            streamed.truncate(usize::try_from(at).unwrap());
+            streamed.push_str(state.get("text").and_then(Value::as_str).unwrap());
+            state
+        };
+        let half = &reply[..reply.floor_char_boundary(reply.len() / 2)];
         while texts().last().map(String::as_str) != Some(half) {
-            assert_eq!(
-                call("generate.poll", Value::Null).get("running"),
-                Some(&json!(true))
-            );
+            assert_eq!(poll().get("running"), Some(&json!(true)));
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         open.send(()).unwrap();
         let done = loop {
-            let state = call("generate.poll", Value::Null);
+            let state = poll();
             if state.get("running") == Some(&json!(false)) {
                 break state;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         assert_eq!(done.get("error"), Some(&Value::Null));
+        assert_eq!(streamed, reply);
 
         assert_eq!(texts(), ["Hi User.", "hello", reply.as_str()]);
         let head = server.join().unwrap().to_ascii_lowercase();

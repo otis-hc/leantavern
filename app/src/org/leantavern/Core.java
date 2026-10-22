@@ -12,8 +12,8 @@ final class Core {
 
     /** Zeroes {@code key} before returning. */
     Core(File dataDir, byte[] key) {
-        System.loadLibrary("bridge");
         try {
+            System.loadLibrary("bridge");
             handle = nativeOpen(dataDir.getPath(), key);
         } finally {
             Arrays.fill(key, (byte) 0);

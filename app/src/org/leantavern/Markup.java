@@ -13,7 +13,8 @@ import java.util.List;
 /**
  * The subset of SillyTavern's message markdown that roleplay text uses: {@code *actions*} in the italics
  * color, {@code "speech"} in the quote color, {@code **bold**}, {@code `code`} and fenced code blocks.
- * Never HTML: text from a model or a card is only ever drawn as text.
+ * As in markdown, markers pair within a paragraph. Never HTML: text from a model or a card is only
+ * ever drawn as text.
  */
 final class Markup {
     private Markup() {}
@@ -26,8 +27,8 @@ final class Markup {
     }
 
     /**
-     * {@code live}: the text is still arriving, so a marker still waiting for its pair styles the rest
-     * instead of showing as a symbol and jumping away when the pair comes. So does an open code fence.
+     * {@code live}: the text is still arriving, so a marker in the last paragraph still waiting for its
+     * pair styles the rest instead of showing as a symbol and jumping away when the pair comes.
      */
     static CharSequence format(String text, boolean live) {
         Out out = new Out();
@@ -35,7 +36,7 @@ final class Markup {
         for (int at = 0; at < text.length(); at = lineEnd(text, at)) {
             String fence = fence(text, at);
             if (fence == null) continue;
-            inline(out, text.substring(prose, at), live);
+            inline(out, text.substring(prose, at), false);
             int body = lineEnd(text, at), close = body;
             while (close < text.length() && !closes(text, close, fence)) close = lineEnd(text, close);
             prose = lineEnd(text, close);
@@ -46,13 +47,60 @@ final class Markup {
         return out.build();
     }
 
+    /**
+     * Where the text after {@code from} (up to {@code to}) can be cut so that what comes before it is
+     * drawn the same however the text goes on: the start of its last paragraph that has begun,
+     * outside a code block. {@code from} when there's none.
+     */
+    static int settled(String text, int from, int to) {
+        String s = text.substring(from, to);
+        int cut = 0, prose = 0;
+        for (int at = 0; at < s.length(); at = lineEnd(s, at)) {
+            String fence = fence(s, at);
+            if (fence != null) {
+                int close = lineEnd(s, at);
+                while (close < s.length() && !closes(s, close, fence)) close = lineEnd(s, close);
+                if (close >= s.length()) break;
+                at = close;
+                prose = lineEnd(s, close);
+            } else if (at >= prose + 2 && s.charAt(at) != '\n' && s.charAt(at - 1) == '\n' && s.charAt(at - 2) == '\n') {
+                cut = at;
+            }
+        }
+        return from + cut;
+    }
+
     private static void inline(Out out, String text, boolean live) {
+        int from = out.length();
+        for (int at = 0; at < text.length(); ) {
+            int end = paragraphEnd(text, at), start = out.length();
+            paragraph(out, text.substring(at, end), live && end == text.length());
+            // A paragraph's gaps don't reach back into the one before.
+            compactParagraphGaps(out, start == from ? from : start + 1);
+            at = end;
+        }
+    }
+
+    /** Past the blank line(s) closing the paragraph at {@code at}, or the end. */
+    private static int paragraphEnd(String text, int at) {
+        int gap = text.indexOf("\n\n", at);
+        if (gap < 0) return text.length();
+        int end = gap + 2;
+        while (end < text.length() && text.charAt(end) == '\n') end++;
+        return end;
+    }
+
+    private static void paragraph(Out out, String text, boolean live) {
         int[] marks = marks(text, live);
-        int from = out.length(), style = 0, runStart = from;
+        int style = 0, runStart = out.length();
         for (int i = 0; i < text.length(); i++) {
             int mark = marks[i];
             if (mark == 0) {
-                out.append(text.charAt(i));
+                if ((style & CODE) != 0) {
+                    code(out, text.charAt(i));
+                } else {
+                    out.append(text.charAt(i));
+                }
                 continue;
             }
             if (mark == HIDDEN) continue;
@@ -66,7 +114,6 @@ final class Markup {
             if (mark == BOLD) i++;
         }
         style(out, runStart, style);
-        compactParagraphGaps(out, from);
     }
 
     /** A label line, then the code as it is; the box starts on a line of its own. */
@@ -79,10 +126,30 @@ final class Markup {
         out.append('\n');
         if (code.endsWith("\n")) code = code.substring(0, code.length() - 1);
         int body = out.length();
-        out.append(code.isEmpty() ? " " : code);
+        if (code.isEmpty()) out.append(' ');
+        for (int i = 0; i < code.length(); i++) code(out, code.charAt(i));
         out.span(new TypefaceSpan("monospace"), body, out.length());
         if (more) out.append('\n');
         out.span(new CodeBlock(code), start, out.length());
+    }
+
+    /**
+     * A character of code, with the ones that are invisible or reorder the text around them shown
+     * as their code point: copied code can't differ from what's on screen (Trojan Source).
+     */
+    private static void code(Out out, char ch) {
+        if (!hidden(ch)) {
+            out.append(ch);
+            return;
+        }
+        int start = out.length();
+        out.append(String.format(java.util.Locale.ROOT, "<U+%04X>", (int) ch));
+        out.span(new ForegroundColorSpan(St.RED_WARNING), start, out.length());
+    }
+
+    private static boolean hidden(char ch) {
+        return ch == '\u061C' || ch == '\u200B' || ch == '\u200E' || ch == '\u200F' || ch == '\u2060' || ch == '\uFEFF'
+                || (ch >= '\u202A' && ch <= '\u202E') || (ch >= '\u2066' && ch <= '\u2069');
     }
 
     private static int lineEnd(String text, int at) {

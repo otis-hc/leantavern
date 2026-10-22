@@ -21,15 +21,13 @@ final class Shell {
         AI_CONFIG(Icon.SLIDERS, AiConfigPanel::new),
         API(Icon.PLUG_EXCLAMATION, ApiPanel::new),
         FORMATTING(Icon.FONT, s -> new PlannedPanel(s, "AI Response Formatting",
-                "Response formatting isn't supported yet. Stop strings, a reply prefix and reasoning tags will "
-                        + "come to AI Response Configuration.")),
+                "Not supported yet.")),
         WORLD_INFO(Icon.BOOK_ATLAS, WorldInfoPanel::new),
         USER_SETTINGS(Icon.USER_GEAR, UserSettingsPanel::new),
         BACKGROUNDS(Icon.PANORAMA, s -> new PlannedPanel(s, "Backgrounds",
-                "Chat backgrounds aren't supported yet: the chat uses the theme's color.")),
+                "Not supported yet.")),
         EXTENSIONS(Icon.CUBES, s -> new PlannedPanel(s, "Extensions",
-                "Extensions aren't supported yet. When they come, they'll be built-in features: "
-                        + "installing third-party code won't be possible.")),
+                "Not supported yet. They'll be built in: no third-party code.")),
         PERSONA(Icon.FACE_SMILE, PersonaPanel::new),
         CHARACTERS(Icon.ADDRESS_CARD, CharactersPanel::new);
 
@@ -119,6 +117,7 @@ final class Shell {
         app.onPersonas = () -> {
             if (panels[Drawer.PERSONA.ordinal()] instanceof PersonaPanel p) p.refresh();
         };
+        app.onPreset = this::refreshAiConfig;
         app.onLorebooks = () -> {
             if (panels[Drawer.WORLD_INFO.ordinal()] instanceof WorldInfoPanel p) p.refresh();
         };
@@ -354,7 +353,13 @@ final class Shell {
             shownCharacter = character;
             Panel characters = panels[Drawer.CHARACTERS.ordinal()];
             if (characters instanceof CharactersPanel p) p.refresh();
+            // Its pin menu names the open character.
+            refreshAiConfig();
         }
+    }
+
+    private void refreshAiConfig() {
+        if (panels[Drawer.AI_CONFIG.ordinal()] instanceof AiConfigPanel p) p.refresh();
     }
 
     private void charactersChanged() {

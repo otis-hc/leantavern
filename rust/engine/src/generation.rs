@@ -38,6 +38,14 @@ pub(crate) struct Generate {
     mode: Mode,
 }
 
+/// How much of the reply the app already has: the byte lengths its last poll reported.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Seen {
+    text: usize,
+    reasoning: usize,
+}
+
 /// The generation in flight, until the app has seen it finish.
 pub(crate) struct Job {
     serial: u64,
@@ -155,18 +163,26 @@ impl Engine {
         Ok(())
     }
 
-    /// The reply so far. Once it reports finishing, the job is gone.
-    pub(crate) fn poll(&self) -> Value {
+    /// What arrived of the reply since `seen`: each piece with the byte offset it starts at (0
+    /// when the app's copy can't be extended) and the new length. Once it reports finishing, the
+    /// job is gone.
+    pub(crate) fn poll(&self, seen: Seen) -> Value {
         let mut slot = lock(&self.job);
         let Some(job) = slot.as_mut() else {
             return json!({ "running": false });
         };
+        let (text_at, text) = since(&job.text, seen.text);
+        let (reasoning_at, reasoning) = since(&job.reasoning, seen.reasoning);
         let out = json!({
             "running": !job.finished,
             "chat_id": job.chat_id,
             "id": job.id,
-            "text": job.text.as_str(),
-            "reasoning": job.reasoning.as_str(),
+            "text": text,
+            "text_at": text_at,
+            "text_end": job.text.len(),
+            "reasoning": reasoning,
+            "reasoning_at": reasoning_at,
+            "reasoning_end": job.reasoning.len(),
             "thinking": job.thinking_since.is_some(),
             "thought_ms": job.thought_ms(),
             "error": job.error,
@@ -194,6 +210,11 @@ impl Engine {
         }
         drop(slot);
     }
+}
+
+/// `s` from byte `from` on, and `from`; all of `s` and 0 when `from` isn't a boundary in it.
+fn since(s: &str, from: usize) -> (usize, &str) {
+    s.get(from..).map_or((0, s), |rest| (from, rest))
 }
 
 impl Job {

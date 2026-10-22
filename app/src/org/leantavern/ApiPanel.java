@@ -65,8 +65,7 @@ final class ApiPanel implements Shell.Panel {
         fields = new Settings(profile, app::saveProfiles);
         Form f = new Form(c, app.settings);
         f.h3("API Connection");
-        f.note("Save each server and its keys as a connection, then switch between them in one tap. "
-                + "AI Response Configuration presets stay as they are.");
+        
 
         f.standout("Connection");
         f.add(profileRow(c), Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
@@ -74,11 +73,11 @@ final class ApiPanel implements Shell.Panel {
         Form s = new Form(c, fields);
         s.h4("Endpoint URL");
         resetting(uri(s.input("url", "https://example.com/v1")));
-        s.note("Any OpenAI-compatible server. Example: http://127.0.0.1:5000/v1");
+        s.note("OpenAI-compatible, e.g. http://127.0.0.1:5000/v1");
         s.h4("API keys");
         s.add(keyRow(c), Ui.poleMargins(c));
         s.add(newKeyRow(c), Ui.poleMargins(c));
-        s.note("Keep several keys and pick the one to use. Optional for local servers.");
+        s.note("Optional for local servers.");
         s.h4("Model");
         model = s.input("model", "Model ID (optional)");
         suggestions = Ui.column(c);
@@ -109,7 +108,7 @@ final class ApiPanel implements Shell.Panel {
                     Ui.margins(c, Ui.wrap(), 4, 2, 0, 2));
         }
         p.add(presets, Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
-        p.note("socks5:// or http://; without one, the port decides (9050: Tor). Used by every connection.");
+        p.note("Without a scheme, the port decides (9050: Tor). For all connections.");
         proxyPassword = passwordField(c);
         app.hasSecret("proxy.password", saved -> showSaved(proxyPassword, saved));
         p.cells(new String[] {"Username (optional)", "Password (optional)"},
@@ -396,15 +395,13 @@ final class ApiPanel implements Shell.Panel {
         Form f = new Form(shell.c, fields);
         f.note("For the connection \"" + name(profile) + "\".");
         f.h4("Include Body Parameters");
-        f.note("One per line, key: value. Values are JSON (numbers, true, [lists]...) or text. "
-                + "Example: top_k: 40");
+        f.note("key: value per line. Values are JSON or text.");
         f.textarea("include_body", "top_k: 40\nmin_p: 0.05", 4);
         f.h4("Exclude Body Parameters");
-        f.note("Keys to leave out of the request, one per line.");
+        f.note("One key per line.");
         f.textarea("exclude_body", "frequency_penalty", 3);
         f.h4("Include Request Headers");
-        f.note("One per line, Name: value. Names with auth, key, token, secret or cookie are hidden in the "
-                + "debug log.");
+        f.note("Name: value per line. Secret-looking ones are hidden in the debug log.");
         f.textarea("include_headers", "X-Example: value", 3);
         LinearLayout done = Ui.row(f.c);
         done.setGravity(Gravity.CENTER);

@@ -15,7 +15,7 @@ CP=$(ls "$L"/*.jar | grep -v -e runtime -e resources | paste -sd:)
 # and the file picker use APIs layoutlib lacks: tools/preview/stubs stands in for them.
 javac -nowarn -encoding UTF-8 -cp "$CP" -d "$CLASSES" \
     $(find app/src -maxdepth 5 -name '*.java' -not -name 'MainActivity.java' -not -name 'Vault.java' \
-        -not -name 'Documents.java') \
+        -not -name 'Documents.java' -not -name 'Background.java' -not -name 'Session.java') \
     $(find tools/preview/src tools/preview/stubs -maxdepth 5 -name '*.java')
 RUN=(java -Xmx2g -cp "$CLASSES:$CP" org.leantavern.preview.Preview)
 SCREENS=("$@")

@@ -20,22 +20,30 @@ import java.util.function.Consumer;
 final class App {
     /** Device-side key protection, implemented by the activity; null in previews. */
     interface Security {
-        boolean requiresAuth();
+        /** What opening the data takes. */
+        enum Protection { NONE, ANY_UNLOCK, BIOMETRIC_ONLY }
+
+        Protection protection();
 
         /** Where the keys live: "StrongBox", "TEE" or "Software". */
         String level();
 
-        void setRequireAuth(boolean on, Runnable done, Consumer<String> failed);
+        /** {@code failed} gets null when the user cancelled. */
+        void protect(Protection protection, Runnable done, Consumer<String> failed);
     }
 
     private static final long SAVE_DELAY_MS = 400;
     private static final long POLL_MS = 80;
+    /** Nobody watches a reply streaming in the background: polls only notice when it's done. */
+    private static final long BACKGROUND_POLL_MS = 1000;
     /** Messages loaded at a time, as SillyTavern's "# Messages to Load". */
     private static final int PAGE = 100;
 
     final Core core;
     final Settings settings;
-    final Security security;
+    final Presets presets;
+    /** Follows the activity, which can be recreated while the data stays open. */
+    Security security;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable flushSettings = this::flushSettings;
 
@@ -66,9 +74,16 @@ final class App {
     String generating;
     private String streamText = "";
     private String streamReasoning = "";
+    /** The core's byte lengths of the text and reasoning above: polls bring only what follows. */
+    private long textEnd, reasoningEnd;
+    /** The reasoning as shown (tidied, after the continued reply's) and its current section. */
+    private String streamTidy = "";
+    private String streamHeading = "";
     /** Whether the model is reasoning right now, and for how long it has so far. */
     boolean streamThinking;
     private long streamThoughtMs;
+    /** No screen shows the chat: polls slow down. */
+    boolean background;
     /** The reply being swiped or continued as it was (null: a new one), and the reply's id once saved. */
     private Model.Message generatingBase;
     private long generatingId;
@@ -80,6 +95,10 @@ final class App {
     Runnable onLorebooks = () -> {};
     Runnable onStream = () -> {};
     Runnable onConnection = () -> {};
+    /** A generation ended. */
+    Runnable onIdle = () -> {};
+    /** A preset pinned to a character switched in or out. */
+    Runnable onPreset = () -> {};
     Consumer<String> onError = m -> {};
     Consumer<String> onInfo = m -> {};
     Consumer<String> onWarning = m -> {};
@@ -93,6 +112,9 @@ final class App {
             main.removeCallbacks(flushSettings);
             main.postDelayed(flushSettings, SAVE_DELAY_MS);
         });
+        presets = new Presets(this.settings);
+        // Starts without a chat: a pinned preset left in use when the app last stopped steps back.
+        presets.follow(0);
         migrateProxy();
         if (profiles().length() == 0) addProfile("Main");
     }
@@ -109,6 +131,14 @@ final class App {
         if (!address.isEmpty() && !address.contains("://")) settings.put("proxy.address", scheme + address);
         settings.put("proxy.enabled", !type.equals("None"));
         settings.remove("proxy.type");
+    }
+
+    /** Lets go of the screen: nothing calls back into it anymore. */
+    void detach() {
+        onChat = onCharacters = onPersonas = onLorebooks = onStream = onConnection = onPreset = () -> {};
+        onError = onInfo = onWarning = m -> {};
+        onChoosePersona = (list, pick) -> {};
+        security = null;
     }
 
     /** Stops UI polling and destroys the core, saving a partial generation first. */
@@ -243,6 +273,7 @@ final class App {
 
     void deleteCharacter(long id) {
         call("characters.delete", args("id", id), r -> {
+            presets.pin(id, null);
             if (character != null && character.id() == id) closeChat();
             loadCharacters();
         });
@@ -319,6 +350,7 @@ final class App {
             } catch (JSONException e) {
                 throw new IllegalStateException(e);
             }
+            followPreset();
             onChat.run();
         });
     }
@@ -337,7 +369,18 @@ final class App {
         chatPersona = 0;
         parentChat = 0;
         chat = new ArrayList<>();
+        followPreset();
         onChat.run();
+    }
+
+    /** The open character's pinned preset while its chats are open; on leaving, what was in use. */
+    private void followPreset() {
+        String now = presets.follow(character == null ? 0 : character.id());
+        if (now == null) return;
+        onPreset.run();
+        onInfo.accept(character != null && now.equals(presets.pinned(character.id()))
+                ? "Preset \"" + now + "\", pinned to " + character.name() + "."
+                : "Back to the preset \"" + now + "\".");
     }
 
     // --- Messages ---
@@ -438,6 +481,7 @@ final class App {
         generatingBase = mode.equals("new") || chat.isEmpty() ? null : chat.get(chat.size() - 1);
         generatingId = 0;
         generatingChat = chatId;
+        streamTidy = Thoughts.tidy(continued());
         onChat.run();
         flushSettings();
         call("generate.start", args("chat_id", chatId, "mode", mode), r -> poll(), this::generationEnded);
@@ -447,13 +491,22 @@ final class App {
         generating = null;
         clearStream();
         onChat.run();
+        onIdle.run();
     }
 
     private void clearStream() {
         streamText = "";
         streamReasoning = "";
+        textEnd = reasoningEnd = 0;
+        streamTidy = "";
+        streamHeading = "";
         streamThinking = false;
         streamThoughtMs = 0;
+    }
+
+    /** The reasoning of the reply being continued, which the new reasoning goes after. */
+    private String continued() {
+        return generatingBase != null && generating.equals("continue") ? generatingBase.thoughts() : "";
     }
 
     void stop() {
@@ -461,17 +514,32 @@ final class App {
         call("generate.stop", null, null);
     }
 
+    /** One poll's answer, joined to what came before, with the reasoning tidied for showing. */
+    private record Polled(JSONObject state, String text, String reasoning, String tidy, String heading) {}
+
     private void poll() {
-        // Parsed off the main thread: the whole reply so far comes back on every poll.
-        run(() -> new JSONObject(core.call("generate.poll", "")), state -> {
+        String text = streamText, reasoning = streamReasoning, before = continued();
+        String seen = args("text", textEnd, "reasoning", reasoningEnd).toString();
+        // Off the main thread, as each poll's reasoning is tidied whole.
+        run(() -> {
+            JSONObject state = new JSONObject(core.call("generate.poll", seen));
+            String r = joined(reasoning, state, "reasoning");
+            String tidy = Thoughts.tidy(before + r);
+            return new Polled(state, joined(text, state, "text"), r, tidy, Thoughts.heading(tidy));
+        }, p -> {
+            JSONObject state = p.state();
             if (state.optBoolean("running")) {
-                streamText = state.optString("text");
-                streamReasoning = state.optString("reasoning");
+                streamText = p.text();
+                streamReasoning = p.reasoning();
+                streamTidy = p.tidy();
+                streamHeading = p.heading();
+                textEnd = state.optLong("text_end");
+                reasoningEnd = state.optLong("reasoning_end");
                 streamThinking = state.optBoolean("thinking");
                 streamThoughtMs = state.optLong("thought_ms");
                 generatingId = state.optLong("id");
                 onStream.run();
-                main.postDelayed(this::poll, POLL_MS);
+                main.postDelayed(this::poll, background ? BACKGROUND_POLL_MS : POLL_MS);
                 return;
             }
             generating = null;
@@ -479,7 +547,14 @@ final class App {
             if (!state.isNull("error")) onError.accept(state.optString("error"));
             if (!state.isNull("warning")) onWarning.accept(state.optString("warning"));
             reloadChat();
+            onIdle.run();
         }, this::generationEnded);
+    }
+
+    /** {@code before} with the poll's new piece of {@code key}, or the piece alone when it starts over. */
+    private static String joined(String before, JSONObject state, String key) {
+        String piece = state.optString(key);
+        return state.optLong(key + "_at") == 0 ? piece : before + piece;
     }
 
     /**
@@ -500,6 +575,15 @@ final class App {
         out.add(new Model.Message(base != null ? base.id() : 0, character.name(), false, false,
                 List.of(text), 0, List.of(thoughts), List.of(thoughtMs)));
         return out;
+    }
+
+    /** The reply being written's reasoning as shown, and the title of its section being written. */
+    String liveReasoning() {
+        return streamTidy;
+    }
+
+    String liveHeading() {
+        return streamHeading;
     }
 
     /** The id the reply being written is saved under (0 until it first is). */

@@ -3,11 +3,7 @@ package org.leantavern;
 import android.app.Activity;
 import android.graphics.Rect;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.SystemClock;
 import android.content.Intent;
-import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -17,8 +13,6 @@ import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import org.json.JSONObject;
 
@@ -26,20 +20,17 @@ import java.io.File;
 import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
-    private static final String LOCK_TIMEOUT = "security.lock_timeout";
     static final String SCREENSHOTS = "security.screenshots";
 
     private FrameLayout host;
     private Vault vault;
     private File data;
-    private App app;
     private Shell shell;
-    private final Handler main = new Handler(Looper.getMainLooper());
-    private long lockAt = Long.MAX_VALUE;
-    private boolean foreground;
+    private boolean visible;
     private boolean unlocking;
     private boolean destroyed;
-    private final Runnable lockWhenDue = this::lockWhenDue;
+    /** Given to the session, which calls it when the data locks. */
+    private final Consumer<String> locked = this::locked;
     final Documents documents = new Documents(this);
     private float downX, downY;
 
@@ -72,82 +63,87 @@ public final class MainActivity extends Activity {
         setContentView(host);
         vault = new Vault(this);
         data = new File(getNoBackupFilesDir(), "data");
-        unlock();
-    }
-
-    private void unlock() {
-        if (unlocking || destroyed) return;
-        unlocking = true;
-        host.removeAllViews();
-        vault.unlock(key -> Async.run(() -> {
-            Core core = new Core(data, key);
-            String saved = core.call("settings.get", "{\"key\":\"settings\"}");
-            return new App(core, saved.equals("null") ? new JSONObject() : new JSONObject(saved), security());
-        }, this::ready, e -> unlockFailed("Couldn't open your data: " + e.getMessage())), this::unlockFailed);
-    }
-
-    private void ready(App opened) {
-        unlocking = false;
-        if (destroyed) {
-            Async.run(() -> {
-                opened.close();
-                return true;
-            }, null, null);
-            return;
-        }
-        app = opened;
-        shell = new Shell(this, app);
-        host.removeAllViews();
-        host.addView(shell.view(), new FrameLayout.LayoutParams(-1, -1));
-        allowScreenshots(app.settings.flag(SCREENSHOTS, false));
-        app.bootstrap();
-        if (app.settings.flag("api.auto_connect", false)) app.connect();
+        // Still open from before this activity was recreated, or while a reply finished without one.
+        App open = Session.app();
+        if (open != null) attach(open);
     }
 
     @Override
     protected void onStart() {
         super.onStart();
-        foreground = true;
-        main.removeCallbacks(lockWhenDue);
-        if (app != null && SystemClock.elapsedRealtime() >= lockAt) lockNow();
-        lockAt = Long.MAX_VALUE;
+        visible = true;
+        Session.shown(locked);
+        unlock();
     }
 
-    /** What shows while the data is locked: why, and the way forward. */
-    private void locked(String why) {
-        allowScreenshots(false);
-        LinearLayout col = Ui.column(this);
-        col.setGravity(Gravity.CENTER);
-        col.setPadding(Ui.dp(this, 24), 0, Ui.dp(this, 24), 0);
-        col.addView(Ui.icon(this, Icon.LOCK, 48, St.BODY), Ui.margins(this, Ui.wrap(), 0, 0, 0, 16));
-        TextView message = Ui.body(this, why);
-        message.setGravity(Gravity.CENTER);
-        col.addView(message, Ui.margins(this, Ui.fill(), 0, 0, 0, 16));
-        col.addView(Ui.menuButton(this, Icon.UNLOCK, "Unlock", this::unlock), Ui.buttonMargins(this));
-        boolean[] armed = {false};
-        TextView[] erase = new TextView[1];
-        erase[0] = Ui.menuButton(this, Icon.TRASH, "Erase all data and start over", () -> {
-            if (!armed[0]) {
-                armed[0] = true;
-                erase[0].setText("Tap again: everything will be gone for good");
-                erase[0].setBackground(Ui.box(this, St.CRIMSON70, 5));
-                return;
-            }
-            try {
-                vault.erase(data);
-                unlock();
-            } catch (Exception e) {
-                locked("Couldn't erase: " + e.getMessage());
-            }
-        });
-        col.addView(erase[0], Ui.margins(this, Ui.wrap(), 0, 24, 0, 0));
+    /** Opens the data, asking for a fingerprint, face or the screen lock first when it's protected. */
+    private void unlock() {
+        if (unlocking || destroyed || Session.app() != null) return;
+        unlocking = true;
+        show(LockScreen.opening(this));
+        vault.unlock(key -> Async.run(() -> {
+            Core core = new Core(data, key);
+            String saved = core.call("settings.get", "{\"key\":\"settings\"}");
+            return new App(core, saved.equals("null") ? new JSONObject() : new JSONObject(saved), null);
+        }, this::opened, e -> unlockFailed("Couldn't open your data: " + e.getMessage())), this::unlockFailed);
+    }
+
+    private void opened(App app) {
+        unlocking = false;
+        if (destroyed) {
+            Async.run(() -> {
+                app.close();
+                return true;
+            }, null, null);
+            return;
+        }
+        Session.opened(this, app);
+        attach(app);
+        app.bootstrap();
+        if (app.settings.flag("api.auto_connect", false)) app.connect();
+        // Left while it opened: the lock timer starts now.
+        if (!visible) Session.hidden();
+    }
+
+    private void attach(App app) {
+        app.security = security();
+        shell = new Shell(this, app);
+        show(shell.view());
+        allowScreenshots(app.settings.flag(SCREENSHOTS, false));
+    }
+
+    private void show(View page) {
         host.removeAllViews();
-        host.addView(col, new FrameLayout.LayoutParams(-1, -1));
+        host.addView(page, new FrameLayout.LayoutParams(-1, -1));
     }
 
+    /** {@code why} null: the data locked, and opens again (asking first if protected) once in sight. */
+    private void locked(String why) {
+        shell = null;
+        allowScreenshots(false);
+        if (why != null) {
+            show(LockScreen.locked(this, why, this::unlock, this::erase));
+            return;
+        }
+        show(LockScreen.opening(this));
+        if (visible) unlock();
+    }
+
+    /** {@code why} null: the user cancelled. */
     private void unlockFailed(String why) {
         unlocking = false;
-        if (!destroyed) locked(why);
+        if (!destroyed) show(LockScreen.locked(this, why, this::unlock, this::erase));
+    }
+
+    /** Forgets the key, which leaves the data unreadable, deletes it and starts over. */
+    private void erase() {
+        if (unlocking || Session.app() != null) return;
+        show(LockScreen.opening(this));
+        // Queued behind the closing of a core that just locked.
+        Async.run(() -> {
+            vault.erase(data);
+            return true;
+        }, ok -> unlock(), e -> unlockFailed("Couldn't erase: " + e.getMessage()));
     }
 
     /** Off by default (FLAG_SECURE), and always off while locked: the setting lives in the locked data. */
@@ -162,8 +158,8 @@ public final class MainActivity extends Activity {
     private App.Security security() {
         return new App.Security() {
             @Override
-            public boolean requiresAuth() {
-                return vault.requiresAuth();
+            public Protection protection() {
+                return vault.protection();
             }
 
             @Override
@@ -172,8 +168,8 @@ public final class MainActivity extends Activity {
             }
 
             @Override
-            public void setRequireAuth(boolean on, Runnable done, Consumer<String> failed) {
-                vault.setRequireAuth(on, done, failed);
+            public void protect(Protection to, Runnable done, Consumer<String> failed) {
+                vault.protect(to, done, failed);
             }
         };
     }
@@ -212,67 +208,23 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        App app = Session.app();
         if (app != null) app.flushSettings();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        visible = false;
+        Session.hidden();
     }
 
     @Override
     protected void onDestroy() {
         destroyed = true;
-        main.removeCallbacksAndMessages(null);
-        App closing = app;
-        app = null;
         shell = null;
-        if (closing != null) {
-            Async.run(() -> {
-                closing.close();
-                return true;
-            }, null, null);
-        }
+        Session.screenGone(locked, isChangingConfigurations());
         super.onDestroy();
-    }
-
-
-    @Override
-    protected void onStop() {
-        super.onStop();
-        foreground = false;
-        if (app == null) return;
-        long delay = lockDelay(app.settings.string(LOCK_TIMEOUT, "5 minutes"));
-        if (delay == Long.MAX_VALUE) return;
-        lockAt = SystemClock.elapsedRealtime() + delay;
-        main.postDelayed(lockWhenDue, delay);
-    }
-
-    private void lockWhenDue() {
-        if (!foreground && app != null && SystemClock.elapsedRealtime() >= lockAt) lockNow();
-    }
-
-    /**
-     * The data leaves the screen at once; the core closes after the calls queued before it, which
-     * can take a while (a slow server). Unlocking again queues behind the close.
-     */
-    private void lockNow() {
-        App closing = app;
-        if (closing == null) return;
-        app = null;
-        shell = null;
-        locked("LeanTavern locked after being left unattended.");
-        Async.run(() -> {
-            closing.close();
-            return true;
-        }, null, e -> locked("Couldn't lock your data: " + e.getMessage()));
-    }
-
-    private static long lockDelay(String value) {
-        return switch (value) {
-            case "Immediately" -> 0;
-            case "1 minute" -> 60_000;
-            case "15 minutes" -> 15 * 60_000;
-            case "30 minutes" -> 30 * 60_000;
-            case "1 hour" -> 60 * 60_000;
-            case "Until restart" -> Long.MAX_VALUE;
-            default -> 5 * 60_000;
-        };
     }
 
     @Override

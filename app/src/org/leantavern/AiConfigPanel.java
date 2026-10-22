@@ -16,22 +16,22 @@ import java.util.Map;
 
 /**
  * "AI Response Configuration" (sliders icon): presets, samplers and prompts for OpenAI-compatible
- * APIs. A preset is a snapshot of every "openai." setting, kept in "openai.presets".
+ * APIs, and their presets (see {@link Presets}).
  */
 final class AiConfigPanel implements Shell.Panel {
-    private static final String PRESET = "openai.preset";
     private static final String PRESETS = "openai.presets";
-    private static final String DEFAULT = "Default";
     private static final String CONTEXT = "openai.max_context";
     private static final String REPLY = "openai.max_tokens";
 
     private final Shell shell;
     private final Settings settings;
+    private final Presets presets;
     private final FrameLayout root;
 
     AiConfigPanel(Shell shell) {
         this.shell = shell;
         settings = shell.app.settings;
+        presets = shell.app.presets;
         root = new FrameLayout(shell.c);
         refresh();
     }
@@ -42,7 +42,7 @@ final class AiConfigPanel implements Shell.Panel {
     }
 
     /** Rebuilt after a preset changes the values under the controls. */
-    private void refresh() {
+    void refresh() {
         Form f = new Form(shell.c, settings);
         presets(f);
         build(f);
@@ -53,119 +53,87 @@ final class AiConfigPanel implements Shell.Panel {
     // --- Presets ---
 
     private String current() {
-        return settings.string(PRESET, DEFAULT);
+        return presets.current();
     }
 
-    private List<String> names() {
-        List<String> names = new ArrayList<>();
-        names.add(DEFAULT);
-        settings.object(PRESETS).keys().forEachRemaining(n -> {
-            if (!n.equals(DEFAULT)) names.add(n);
-        });
-        return names;
-    }
-
-    /** The settings a preset holds: every "openai." one but the preset bookkeeping. */
-    private List<String> presetKeys() {
-        List<String> keys = new ArrayList<>();
-        for (String k : settings.keys()) {
-            if (k.startsWith("openai.") && !k.equals(PRESET) && !k.equals(PRESETS)) keys.add(k);
-        }
-        return keys;
-    }
-
-    private JSONObject snapshot() {
-        JSONObject out = new JSONObject();
-        try {
-            for (String k : presetKeys()) out.put(k, settings.get(k));
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
-        return out;
-    }
-
-    /** Replaces the "openai." settings with the preset's (none for the built-in Default). */
     private void apply(String name) {
-        for (String k : presetKeys()) settings.remove(k);
-        JSONObject values = settings.object(PRESETS).optJSONObject(name);
-        if (values != null) values.keys().forEachRemaining(k -> settings.put(k, values.opt(k)));
-        settings.put(PRESET, name);
+        presets.apply(name);
         refresh();
-    }
-
-    private void store(String name, JSONObject values) {
-        JSONObject all = settings.object(PRESETS);
-        try {
-            if (values == null) {
-                all.remove(name);
-            } else {
-                all.put(name, values);
-            }
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
-        settings.put(PRESETS, all);
     }
 
     private void presets(Form f) {
         f.add(Ui.bold(Ui.body(f.c, "Chat Completion Presets")), Ui.margins(f.c, Ui.fill(), 2, 2, 2, 0));
         LinearLayout r = Ui.row(f.c);
-        List<String> names = names();
+        List<String> names = presets.names();
         Select select = new Select(f.c, names, Math.max(0, names.indexOf(current())));
         select.setListener(i -> apply(names.get(i)));
         r.addView(select, Ui.weight(1));
         button(f, r, Icon.SAVE, () -> {
-            store(current(), snapshot());
+            presets.store(current(), presets.snapshot());
             shell.info("Preset \"" + current() + "\" updated.");
         });
         button(f, r, Icon.FILE_PLUS, () -> Popups.text(shell, "Save preset as", "", 1, n -> {
             String name = n.trim();
             if (name.isEmpty()) return;
-            store(name, snapshot());
-            settings.put(PRESET, name);
-            refresh();
+            presets.store(name, presets.snapshot());
+            apply(name);
         }));
         TextView more = Ui.menuButton(f.c, Icon.ELLIPSIS, null, null);
-        Ui.clickable(more, () -> Popups.menu(shell, more, List.of(
+        Model.Character character = shell.app.character;
+        boolean pinned = character != null && current().equals(presets.pinned(character.id()));
+        List<Popups.Item> items = new ArrayList<>();
+        if (character != null) {
+            items.add(pinned
+                    ? new Popups.Item(Icon.UNLINK, "Unpin from " + character.name(), () -> pin(character, null))
+                    : new Popups.Item(Icon.THUMBTACK, "Pin to " + character.name(), () -> pin(character, current())));
+        }
+        items.addAll(List.of(
                 new Popups.Item(Icon.PENCIL, "Rename", this::rename),
                 new Popups.Item(Icon.FILE_IMPORT, "Import", this::importPreset),
                 new Popups.Item(Icon.FILE_EXPORT, "Export", this::exportPreset),
                 new Popups.Item(Icon.RECYCLE, "Restore saved values", () -> Popups.confirm(shell, "Restore \""
                         + current() + "\" as it was saved, losing unsaved changes?", "Restore", () -> apply(current()))),
-                new Popups.Item(Icon.TRASH, "Delete", this::delete))));
+                new Popups.Item(Icon.TRASH, "Delete", this::delete)));
+        Ui.clickable(more, () -> Popups.menu(shell, more, items));
         r.addView(more, Ui.margins(f.c, Ui.wrap(), 4, 0, 0, 0));
         f.add(r, Ui.margins(f.c, Ui.fill(), 0, 4, 0, 4));
+        if (pinned) {
+            f.note("Pinned to " + character.name() + ": its chats use this preset.");
+        }
+    }
+
+    private void pin(Model.Character character, String name) {
+        presets.pin(character.id(), name);
+        refresh();
     }
 
     private void rename() {
         String old = current();
-        if (old.equals(DEFAULT)) {
+        if (old.equals(Presets.DEFAULT)) {
             shell.error("The Default preset can't be renamed.");
             return;
         }
         Popups.text(shell, "Rename preset", old, 1, n -> {
             String name = n.trim();
             if (name.isEmpty() || name.equals(old)) return;
-            if (names().contains(name)) {
+            if (presets.exists(name)) {
                 shell.error("A preset named \"" + name + "\" already exists.");
                 return;
             }
-            store(name, settings.object(PRESETS).optJSONObject(old));
-            store(old, null);
-            settings.put(PRESET, name);
+            presets.rename(old, name);
             refresh();
         });
     }
 
     private void delete() {
         String name = current();
-        if (name.equals(DEFAULT)) {
+        if (name.equals(Presets.DEFAULT)) {
             shell.error("The Default preset can't be deleted.");
             return;
         }
         Popups.confirm(shell, "Delete the preset \"" + name + "\"?", "Delete", () -> {
-            store(name, null);
-            apply(DEFAULT);
+            presets.delete(name);
+            refresh();
         });
     }
 
@@ -188,7 +156,7 @@ final class AiConfigPanel implements Shell.Panel {
 
     private void exportPreset() {
         String name = current();
-        store(name, snapshot());
+        presets.store(name, presets.snapshot());
         shell.app.flushSettings();
         shell.app.exportJson("presets.export", App.args("name", name), data ->
                 ((MainActivity) shell.c).documents.save(name + ".json", "application/json", data));
@@ -206,13 +174,11 @@ final class AiConfigPanel implements Shell.Panel {
             long room = size - prompts - 1;
             if (!contextChanged && room >= 0) {
                 reply.setText(String.valueOf(room));
-                shell.error("Max response lowered to " + room + ": the prompts take " + prompts
-                        + " tokens of the " + size + "-token context size.");
+                shell.error("Max response lowered to " + room + " to fit the context.");
             } else {
                 long needed = max + prompts + 1;
                 context.setText(String.valueOf(needed));
-                shell.error("Context size raised to " + needed + ": the prompts take " + prompts
-                        + " tokens and the max response " + max + ". 0 is unlimited.");
+                shell.error("Context size raised to " + needed + " to fit the prompts.");
             }
         });
     }
@@ -240,16 +206,13 @@ final class AiConfigPanel implements Shell.Panel {
         context = f.numberField(CONTEXT, "0", false, () -> fitTokens(true));
         reply = f.numberField(REPLY, "300", false, () -> fitTokens(false));
         f.cells(new String[] {"Context size (tokens)", "Max response (tokens)"}, context, reply);
-        f.note("0 is unlimited: the chat history isn't trimmed to a size, and no reply limit is sent "
-                + "(the server decides). Otherwise the prompts, the max response and at least one more "
-                + "token must fit in the context size.");
+        f.note("0: unlimited. Otherwise the prompts and max response must fit the context.");
 
         f.standout("Sampling");
         f.rangeBlock(new Form.Spec("openai.temp", "Temperature", 0, 2, 0.01, 1));
         f.rangeBlock(new Form.Spec("openai.top_p", "Top P", 0, 1, 0.01, 1));
         f.cells(new String[] {"Seed"}, f.numberField("openai.seed", "-1"));
-        f.note("The same seed gives the same reply each time, if the server supports it. -1 picks a new one. "
-                + "Other samplers: API Connections → Additional Parameters.");
+        f.note("-1: random. More samplers: API Connections → Additional Parameters.");
 
         f.standout("Reasoning");
         f.cells(new String[] {"Effort", "Verbosity"},
@@ -268,7 +231,7 @@ final class AiConfigPanel implements Shell.Panel {
         });
         f.drawer("Utility Prompts", true, false, d -> {
             d.h4("World Info format template");
-            d.note("Text around the triggered World Info entries in the prompt. {0} is where the entries go.");
+            d.note("{0}: the triggered entries.");
             d.textarea("openai.wi_format", "", 2, "{0}");
             d.h4("Scenario format template");
             d.textarea("openai.scenario_format", "", 2, "{{scenario}}");
@@ -291,9 +254,9 @@ final class AiConfigPanel implements Shell.Panel {
             d.radio("openai.continue_postfix", List.of("None", "Space", "Newline", "Double Newline"), null, "Space");
             d.h4("Messages");
             d.checkNote("openai.continue_prefill", "Continue prefill", false,
-                    "Continue sends the last message as it is, instead of with an instruction after it.");
+                    "Continue without an instruction after the last message.");
             d.checkNote("openai.squash_system_messages", "Squash system messages", false,
-                    "Join system messages that follow each other into one. Example dialogues stay as they are.");
+                    "Merge consecutive system messages.");
         });
         prompts = PromptManager.add(shell, f, key -> {
             EditText field = quick.get(key);

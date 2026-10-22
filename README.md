@@ -60,6 +60,12 @@ the data ever leaves the device, and they cost storage on every message.
   there.
 - Optional: **Require fingerprint, face or screen lock** (User Settings → Security). This binds the
   key to authentication, so the data can't be read without it.
+- Optional on top: **Biometrics only**. The screen lock can't open the data, only a strong
+  fingerprint or face. Adding a fingerprint or face (which takes only the screen lock), or removing
+  them all, makes the data unreadable for good, so turn it off before changing them.
+- **Lock after leaving** closes the database and drops its key from memory on time, even in deep
+  sleep. Without authentication the app reopens on its own when you come back; with it, it asks.
+  *Erase all data* is on a page of its own behind *Can't unlock?*, and needs `ERASE` typed out.
 - The app can only write an API key or check that one is set. It never reads the key back into the UI.
 
 **On the device**
@@ -68,6 +74,9 @@ the data ever leaves the device, and they cost storage on every message.
 - Text fields ask the keyboard not to learn what you type, are excluded from autofill, and don't go
   to the system's text classifier.
 - Copied messages are marked sensitive, so Android 13+ hides them in the clipboard preview.
+- Out of sight, a foreground service (with a notification that stays off the lock screen and shows
+  no chat content) runs only while a reply is still streaming or a lock is due, so the reply
+  finishes and the lock comes on time. It has a *Lock now* button.
 - Crashes end the app silently. No crash reports are made, and nothing goes to logcat, because stack
   traces can contain chat text.
 - Memory that Rust frees is wiped first, and SQLCipher wipes its own memory.
@@ -173,7 +182,8 @@ Compared with SillyTavern's User Settings:
 - **Removed:** *Chat Timestamps*, *Message Timer* (privacy), *Model Icons*, *Avatar Hover
   Magnification* (there's no hover on a touchscreen), and the *Account*, *Admin Panel* and
   *Logout* buttons
-- **Added:** *Security*: require fingerprint, face or screen lock to open your data
+- **Added:** *Security*: require fingerprint, face or screen lock (or biometrics only) to open your
+  data, and when to lock
 - **Different defaults:** *No Blur Effect* and *No Text Shadows* are on, for readability and battery
   life on phones
 

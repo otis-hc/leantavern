@@ -1,8 +1,6 @@
 //! JNI exports for `org.leantavern.Core`. Calls block: Java must make them off the UI thread.
 //! Errors and panics reach Java as a `RuntimeException`.
 
-mod alloc;
-
 use engine::{Engine, KEY_BYTES};
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JByteArray, JClass, JString};
@@ -11,6 +9,11 @@ use jni::{Env, EnvUnowned};
 use std::fmt;
 use std::path::PathBuf;
 use zeroize::Zeroizing;
+
+use zeroizing_alloc::ZeroAlloc;
+
+#[global_allocator]
+static ALLOC: ZeroAlloc<std::alloc::System> = ZeroAlloc(std::alloc::System);
 
 #[derive(Debug)]
 struct Failure(String);

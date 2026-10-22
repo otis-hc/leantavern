@@ -167,8 +167,7 @@ final class Tags {
                     changed.run();
                 })), Ui.buttonMargins(c));
         body.addView(tools);
-        body.addView(Ui.text(c, "Drag to reorder. The folder button cycles: no folder, open folder (its characters "
-                + "also show outside it), closed folder (only inside it).", St.FONT * 0.8f, St.EM),
+        body.addView(Ui.text(c, "Drag to reorder. Folder button: none → open → closed.", St.FONT * 0.8f, St.EM),
                 Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
         body.addView(rows, Ui.fill());
         fill[0] = () -> {

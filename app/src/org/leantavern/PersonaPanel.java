@@ -387,7 +387,7 @@ final class PersonaPanel implements Shell.Panel {
     private void lorebook(Model.Persona p) {
         var c = shell.c;
         LinearLayout body = Ui.column(c);
-        body.addView(Ui.text(c, "Its entries are scanned in every chat while this persona is selected.", St.FONT * 0.85f,
+        body.addView(Ui.text(c, "Active in every chat while this persona is selected.", St.FONT * 0.85f,
                 St.EM), Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
         List<String> names = new ArrayList<>(List.of("--- None ---"));
         int selected = 0;

@@ -113,7 +113,7 @@ final class Popups {
     static void advancedDefinitions(Shell shell, Settings card) {
         Form f = new Form(shell.c, card);
         f.drawer("Prompt Overrides", false, false, d -> {
-            d.note("These replace the global prompts for this character. Write {{original}} to keep the global text in.");
+            d.note("Replace the global prompts. {{original}} keeps the global text.");
             d.h4("Main Prompt");
             d.textarea("system_prompt", "", 3);
             d.h4("Post-History Instructions");
@@ -132,7 +132,7 @@ final class Popups {
         f.h4("Scenario");
         f.textarea("scenario", "(Where and how the chat takes place)", 3);
         f.h4("Examples of dialogue");
-        f.note("These shape how the character talks.");
+        
         f.textarea("mes_example", "(Sample exchanges. Put <START> on its own line before each one.)", 5);
         characterNote(f, card);
         LinearLayout done = Ui.row(f.c);

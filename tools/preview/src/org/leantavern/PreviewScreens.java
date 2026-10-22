@@ -20,11 +20,39 @@ public final class PreviewScreens {
     public static List<String> names() {
         return List.of("chat", "ai-config", "api", "formatting", "world-info", "user-settings", "backgrounds",
                 "extensions", "persona", "persona-grid", "characters", "characters-grid", "character-edit", "options", "advanced-definitions",
-                "welcome", "world-info-entry", "welcome-empty", "chat-edit", "chat-greeting");
+                "welcome", "world-info-entry", "welcome-empty", "chat-edit", "chat-greeting", "locked", "locked-error",
+                "erase");
     }
 
     public static View build(String screen, Context c) throws JSONException {
+        St.loadFonts(c);
+        switch (screen) {
+            case "locked" -> {
+                return page(c, LockScreen.locked(c, null, () -> {}, () -> {}));
+            }
+            case "locked-error" -> {
+                return page(c, LockScreen.locked(c, "Couldn't open your data: file is not a database", () -> {}, () -> {}));
+            }
+            case "erase" -> {
+                return page(c, LockScreen.erasePage(c, () -> {}, () -> {}));
+            }
+            default -> { }
+        }
         App app = new App(null, new JSONObject().put("persona.current", 1), null);
+        app.security = new App.Security() {
+            @Override
+            public Protection protection() {
+                return Protection.ANY_UNLOCK;
+            }
+
+            @Override
+            public String level() {
+                return "StrongBox (secure chip)";
+            }
+
+            @Override
+            public void protect(Protection to, Runnable done, java.util.function.Consumer<String> failed) {}
+        };
         JSONObject card = new JSONObject().put("id", 1).put("name", "Marlo")
                 .put("description", "Marlo keeps the Lantern Inn at the crossroads, where travelers trade stories for a hot meal.")
                 .put("first_mes", GREETING).put("character_version", "1.0");
@@ -121,5 +149,13 @@ public final class PreviewScreens {
             default -> { }
         }
         return shell.view();
+    }
+
+    /** As the activity shows it, on the theme's background. */
+    private static View page(Context c, View content) {
+        android.widget.FrameLayout host = new android.widget.FrameLayout(c);
+        host.setBackgroundColor(St.BLUR_TINT);
+        host.addView(content, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        return host;
     }
 }
