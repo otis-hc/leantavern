@@ -134,15 +134,16 @@ final class ImageViewer {
 
     private void delete() {
         long id = current().id();
-        Popups.confirm(shell, "Delete this image?", "Delete", () -> shell.app.images.delete(List.of(id), () -> {
+        Popups.confirm(shell, "Delete this image?", "Delete", () -> {
+            // Gone at once, so it can't be deleted twice while the core is at it.
             images.removeIf(i -> i.id() == id);
-            changed.run();
             if (images.isEmpty()) {
                 shell.root.dismiss();
             } else {
                 show(Math.min(at, images.size() - 1));
             }
-        }));
+            shell.app.images.delete(List.of(id), changed);
+        });
     }
 
     /** The open character's or the current persona's avatar, cropped from this image. */

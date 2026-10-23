@@ -217,7 +217,9 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         App app = Session.app();
-        if (app != null) app.flushSettings();
+        if (app == null) return;
+        app.flushSettings();
+        app.flushDraft();
     }
 
     @Override

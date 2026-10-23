@@ -13,7 +13,7 @@ import java.util.List;
 /**
  * The subset of SillyTavern's message markdown that roleplay text uses: {@code *actions*} in the italics
  * color, {@code "speech"} in the quote color, {@code **bold**}, {@code `code`} and fenced code blocks.
- * As in markdown, markers pair within a paragraph. Never HTML: text from a model or a card is only
+ * Markers pair within a line. Never HTML: text from a model or a card is only
  * ever drawn as text.
  */
 final class Markup {
@@ -27,7 +27,7 @@ final class Markup {
     }
 
     /**
-     * {@code live}: the text is still arriving, so a marker in the last paragraph still waiting for its
+     * {@code live}: the text is still arriving, so a marker in the last line still waiting for its
      * pair styles the rest instead of showing as a symbol and jumping away when the pair comes.
      */
     static CharSequence format(String text, boolean live) {
@@ -49,8 +49,8 @@ final class Markup {
 
     /**
      * Where the text after {@code from} (up to {@code to}) can be cut so that what comes before it is
-     * drawn the same however the text goes on: the start of its last paragraph that has begun,
-     * outside a code block. {@code from} when there's none.
+     * drawn the same however the text goes on: the start of its last line that has begun, outside a
+     * code block. {@code from} when there's none.
      */
     static int settled(String text, int from, int to) {
         String s = text.substring(from, to);
@@ -63,7 +63,7 @@ final class Markup {
                 if (close >= s.length()) break;
                 at = close;
                 prose = lineEnd(s, close);
-            } else if (at >= prose + 2 && s.charAt(at) != '\n' && s.charAt(at - 1) == '\n' && s.charAt(at - 2) == '\n') {
+            } else if (at > prose && s.charAt(at) != '\n') {
                 cut = at;
             }
         }
@@ -91,6 +91,14 @@ final class Markup {
     }
 
     private static void paragraph(Out out, String text, boolean live) {
+        for (int at = 0; at < text.length(); ) {
+            int end = lineEnd(text, at);
+            line(out, text.substring(at, end), live && end == text.length() && text.charAt(end - 1) != '\n');
+            at = end;
+        }
+    }
+
+    private static void line(Out out, String text, boolean live) {
         int[] marks = marks(text, live);
         int style = 0, runStart = out.length();
         for (int i = 0; i < text.length(); i++) {

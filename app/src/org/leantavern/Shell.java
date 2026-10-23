@@ -243,6 +243,8 @@ final class Shell {
         input.setHorizontallyScrolling(false);
         input.setPadding(Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 6));
         form.addView(input, Ui.weight(1));
+        input.setText(app.draft);
+        input.addTextChangedListener(Ui.onText(app::setDraft));
 
         sendButton = formButton(Icon.PAPER_PLANE, () -> {
             if (app.generating != null) {

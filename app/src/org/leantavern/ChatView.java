@@ -330,6 +330,10 @@ final class ChatView extends ScrollView {
             int cut = Markup.settled(target, settled, shown);
             CharSequence done = cut > settled ? Markup.format(target.substring(settled, cut)) : "";
             Editable text = (Editable) view.getText();
+            // replace() keeps spans reaching the end of the replaced range and stretches them over the new text.
+            for (Object span : text.getSpans(settledLength, text.length(), Object.class)) {
+                if (text.getSpanStart(span) >= settledLength) text.removeSpan(span);
+            }
             text.replace(settledLength, text.length(),
                     TextUtils.concat(done, Markup.format(target.substring(cut, shown), true)));
             settled = cut;

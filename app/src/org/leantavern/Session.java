@@ -103,6 +103,9 @@ final class Session {
         closing.detach();
         update();
         onLocked.accept(null);
+        // Queued ahead of the close: nothing typed or changed in the last moment is lost.
+        closing.flushSettings();
+        closing.flushDraft();
         Async.run(() -> {
             closing.close();
             return true;

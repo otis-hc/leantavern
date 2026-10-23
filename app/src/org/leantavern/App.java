@@ -6,6 +6,7 @@ import android.os.Looper;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -33,7 +34,12 @@ final class App {
     }
 
     private static final long SAVE_DELAY_MS = 400;
+    /** The least time between polls: what arrives meanwhile comes as one piece. */
     private static final long POLL_MS = 80;
+    /** How long a poll waits in the core for news; it still answers each second for the thinking timer. */
+    private static final long POLL_WAIT_MS = 1000;
+    /** The unsent message's setting: one for all chats. */
+    private static final String DRAFT = "draft";
     /** Nobody watches a reply streaming in the background: polls only notice when it's done. */
     private static final long BACKGROUND_POLL_MS = 1000;
     /** Messages loaded at a time, as SillyTavern's "# Messages to Load". */
@@ -47,6 +53,10 @@ final class App {
     Security security;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable flushSettings = this::flushSettings;
+    private final Runnable flushDraft = this::flushDraft;
+    /** The message being typed, kept until it's sent; {@code draftChanged}: not saved yet. */
+    String draft = "";
+    private boolean draftChanged;
 
     List<Model.Summary> characters = new ArrayList<>();
     Model.Character character;
@@ -90,6 +100,9 @@ final class App {
     private Model.Message generatingBase;
     private long generatingId;
     private long generatingChat;
+    /** Counts requests that change messages: a reply that finished meanwhile reloads the chat. */
+    private int chatEdits;
+    private int editsAtStart;
 
     Runnable onChat = () -> {};
     Runnable onCharacters = () -> {};
@@ -179,6 +192,7 @@ final class App {
     }
 
     private void call(String method, JSONObject args, Consumer<String> done, Runnable failed) {
+        if (method.startsWith("messages.") && !method.equals("messages.list")) chatEdits++;
         run(() -> core.call(method, args == null ? "" : args.toString()), done, failed);
     }
 
@@ -223,6 +237,22 @@ final class App {
         call("settings.set", args("key", "settings", "value", snapshot), null);
     }
 
+    void setDraft(String text) {
+        if (text.equals(draft)) return;
+        draft = text;
+        draftChanged = true;
+        main.removeCallbacks(flushDraft);
+        main.postDelayed(flushDraft, SAVE_DELAY_MS);
+    }
+
+    /** Saves the unsent message now, if it changed (also called when the app goes to the background). */
+    void flushDraft() {
+        main.removeCallbacks(flushDraft);
+        if (!draftChanged) return;
+        draftChanged = false;
+        call("settings.set", args("key", DRAFT, "value", draft), null);
+    }
+
     // --- Characters ---
 
     /**
@@ -235,6 +265,8 @@ final class App {
         characters = Model.list(found.getJSONArray("characters"), Model.Summary::of);
         personas = Model.list(found.getJSONArray("personas"), Model.Persona::of);
         lorebooks = Model.list(found.getJSONArray("lorebooks"), Model.Lorebook::of);
+        Object saved = new JSONTokener(core.call("settings.get", args("key", DRAFT).toString())).nextValue();
+        draft = saved instanceof String text ? text : "";
         if (characters.isEmpty()) return;
         recent = Model.list(core.call("chats.recent", recentArgs().toString()), Model.Chat::of);
         for (Model.Chat chat : recent) {
@@ -432,8 +464,18 @@ final class App {
             generate("new");
             return;
         }
-        call("messages.send", args("chat_id", chatId, "text", text), m -> {
-            reloadChat();
+        long to = chatId;
+        // Saved empty before the message is: a crash between them can't bring back what was sent.
+        flushDraft();
+        call("messages.send", args("chat_id", to, "text", text), m -> {
+            if (chatId != to) return;
+            List<Model.Message> out = new ArrayList<>(chat);
+            try {
+                out.add(Model.Message.of(new JSONObject(m)));
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+            chat = out;
             generate("new");
         });
     }
@@ -517,6 +559,7 @@ final class App {
         generatingBase = mode.equals("new") || chat.isEmpty() ? null : chat.get(chat.size() - 1);
         generatingId = 0;
         generatingChat = chatId;
+        editsAtStart = chatEdits;
         streamTidy = Thoughts.tidy(continued());
         onChat.run();
         flushSettings();
@@ -554,14 +597,18 @@ final class App {
     private record Polled(JSONObject state, String text, String reasoning, String tidy, String heading) {}
 
     private void poll() {
+        if (closed) return;
         String text = streamText, reasoning = streamReasoning, before = continued();
-        String seen = args("text", textEnd, "reasoning", reasoningEnd).toString();
-        // Off the main thread, as each poll's reasoning is tidied whole.
-        run(() -> {
+        String tidied = streamTidy, heading = streamHeading;
+        String seen = args("text", textEnd, "reasoning", reasoningEnd, "wait_ms", POLL_WAIT_MS).toString();
+        // On its own thread: it waits in the core for news, and new reasoning is tidied whole.
+        Async.stream(() -> {
             JSONObject state = new JSONObject(core.call("generate.poll", seen));
+            String joinedText = joined(text, state, "text");
+            if (state.optString("reasoning").isEmpty()) return new Polled(state, joinedText, reasoning, tidied, heading);
             String r = joined(reasoning, state, "reasoning");
             String tidy = Thoughts.tidy(before + r);
-            return new Polled(state, joined(text, state, "text"), r, tidy, Thoughts.heading(tidy));
+            return new Polled(state, joinedText, r, tidy, Thoughts.heading(tidy));
         }, p -> {
             JSONObject state = p.state();
             if (state.optBoolean("running")) {
@@ -582,9 +629,27 @@ final class App {
             clearStream();
             if (!state.isNull("error")) onError.accept(state.optString("error"));
             if (!state.isNull("warning")) onWarning.accept(state.optString("warning"));
-            reloadChat();
+            if (!placed(state.optJSONObject("message"))) reloadChat();
             onIdle.run();
-        }, this::generationEnded);
+        }, e -> {
+            generationEnded();
+            onError.accept(e.getMessage());
+        });
+    }
+
+    /**
+     * Puts the finished reply in the open chat in place of its streamed copy, without loading the
+     * chat again; false when the chat may have changed meanwhile.
+     */
+    private boolean placed(JSONObject saved) {
+        if (saved == null || chatEdits != editsAtStart || chatId != generatingChat) return false;
+        Model.Message reply = Model.Message.of(saved);
+        List<Model.Message> out = new ArrayList<>(chat);
+        if (!out.isEmpty() && out.get(out.size() - 1).id() == reply.id()) out.remove(out.size() - 1);
+        out.add(reply);
+        chat = out;
+        onChat.run();
+        return true;
     }
 
     /** {@code before} with the poll's new piece of {@code key}, or the piece alone when it starts over. */

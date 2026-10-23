@@ -49,6 +49,8 @@ pub struct Engine {
     upload: Mutex<Option<Zeroizing<Vec<u8>>>>,
     log: Arc<log::Log>,
     closing: watch::Sender<bool>,
+    /// Bumped whenever the reply in flight changes: a waiting poll wakes.
+    progress: watch::Sender<()>,
 }
 
 /// Shows nothing of the data the engine holds.
@@ -81,6 +83,7 @@ impl Engine {
             upload: Mutex::new(None),
             log: Arc::new(log::Log::new(debug)),
             closing,
+            progress: watch::channel(()).0,
         };
         // Building o200k_base's tables takes a moment: do it before the first count needs it.
         engine.runtime.spawn_blocking(|| prompt::count_tokens(""));
@@ -263,7 +266,7 @@ impl Engine {
             )?)),
             "generate.stop" => {
                 self.stop();
-                Ok(self.poll(generation::Seen::default()))
+                Ok(Value::Null)
             }
             "log.get" => Ok(self.log.entries()),
             "log.clear" => {
@@ -361,8 +364,8 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
-    /// Answers one chat completion with `reply` streamed in two pieces, the second once `gate`
-    /// opens; returns the request head.
+    /// Answers one chat completion with `reply`: its first half in two pieces sent together, then
+    /// a stall until `gate` opens, then the rest. Returns the request head.
     fn serve_once(
         listener: TcpListener,
         reply: String,
@@ -396,7 +399,9 @@ mod tests {
             .unwrap();
             let event = |piece: &str| json!({"choices": [{"delta": {"content": piece}}]});
             let (first, second) = reply.split_at(reply.floor_char_boundary(reply.len() / 2));
-            write!(stream, "data: {}\n\n", event(first)).unwrap();
+            // The second piece lands right after a save: it must be saved while the stream stalls.
+            let (a, b) = first.split_at(first.floor_char_boundary(first.len() / 2));
+            write!(stream, "data: {}\n\ndata: {}\n\n", event(a), event(b)).unwrap();
             stream.flush().unwrap();
             gate.recv().unwrap();
             write!(stream, "data: {}\n\ndata: [DONE]\n\n", event(second)).unwrap();
@@ -465,16 +470,23 @@ mod tests {
         let texts = || texts(&engine, &chat).0;
         let mut streamed = String::new();
         let mut poll = || {
-            let state = call("generate.poll", json!({"text": streamed.len()}));
+            let state = call(
+                "generate.poll",
+                json!({"text": streamed.len(), "wait_ms": 20}),
+            );
             let at = state.get("text_at").and_then(Value::as_u64).unwrap();
             streamed.truncate(usize::try_from(at).unwrap());
             streamed.push_str(state.get("text").and_then(Value::as_str).unwrap());
             state
         };
         let half = &reply[..reply.floor_char_boundary(reply.len() / 2)];
+        let started = std::time::Instant::now();
         while texts().last().map(String::as_str) != Some(half) {
+            assert!(
+                started.elapsed().as_secs() < 10,
+                "the stalled half was never saved"
+            );
             assert_eq!(poll().get("running"), Some(&json!(true)));
-            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         open.send(()).unwrap();
         let done = loop {
@@ -482,7 +494,6 @@ mod tests {
             if state.get("running") == Some(&json!(false)) {
                 break state;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
         };
         assert_eq!(done.get("error"), Some(&Value::Null));
         assert_eq!(streamed, reply);

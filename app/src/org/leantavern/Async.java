@@ -23,6 +23,12 @@ final class Async {
         t.setDaemon(true);
         return t;
     });
+    /** A reply's polls wait in the core for news: they must never hold up the other two. */
+    private static final ExecutorService STREAM = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "stream");
+        t.setDaemon(true);
+        return t;
+    });
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     static <T> void run(Callable<T> work, Consumer<T> done, Consumer<Exception> failed) {
@@ -31,6 +37,10 @@ final class Async {
 
     static <T> void network(Callable<T> work, Consumer<T> done, Consumer<Exception> failed) {
         execute(NETWORK, work, done, failed);
+    }
+
+    static <T> void stream(Callable<T> work, Consumer<T> done, Consumer<Exception> failed) {
+        execute(STREAM, work, done, failed);
     }
 
     private static <T> void execute(ExecutorService executor, Callable<T> work, Consumer<T> done,

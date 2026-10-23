@@ -2,6 +2,7 @@ package org.leantavern;
 
 import android.content.Context;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewParent;
 import android.widget.FrameLayout;
@@ -14,7 +15,21 @@ import java.util.Deque;
  * in-window views (as SillyTavern's popups are in-page), so they share the window's FLAG_SECURE.
  */
 final class Overlay extends FrameLayout {
-    private record Layer(FrameLayout frame, View content, boolean popup) {}
+    private record Layer(Frame frame, View content, boolean popup) {}
+
+    /** A layer's frame; once closing it's still drawn while it animates out, but takes no more taps. */
+    private static final class Frame extends FrameLayout {
+        boolean closing;
+
+        Frame(Context c) {
+            super(c);
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+            return closing;
+        }
+    }
 
     private final Deque<Layer> layers = new ArrayDeque<>();
 
@@ -95,7 +110,7 @@ final class Overlay extends FrameLayout {
     }
 
     private Layer push(View content, FrameLayout.LayoutParams lp, int scrim, boolean dismissOutside, boolean popup) {
-        FrameLayout frame = new FrameLayout(getContext());
+        Frame frame = new Frame(getContext());
         frame.setBackgroundColor(scrim);
         frame.setClickable(true);
         if (dismissOutside) frame.setOnClickListener(v -> dismiss());
@@ -116,6 +131,7 @@ final class Overlay extends FrameLayout {
         if (layers.isEmpty()) return;
         Layer layer = layers.pop();
         layer.frame().setOnClickListener(null);
+        layer.frame().closing = true;
         Runnable remove = () -> removeView(layer.frame());
         if (layer.popup()) {
             Anim.fadeOut(layer.frame(), Anim.POPUP, remove);

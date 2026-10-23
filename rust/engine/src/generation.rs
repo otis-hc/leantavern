@@ -1,5 +1,6 @@
 //! The reply being generated: at most one at a time, streamed into memory and saved to the chat as
-//! it arrives, so a crash or a broken stream keeps what came. The app polls it.
+//! it arrives, so a crash or a broken stream keeps what came. The app polls it, and a poll can
+//! wait for news.
 
 use crate::api::{self, ChatMessage, Delta, Effort, Sampling};
 use crate::config::{self, Config};
@@ -16,8 +17,10 @@ use zeroize::Zeroizing;
 
 /// The most messages a prompt reads back.
 const HISTORY: usize = 1000;
-/// While streaming, the reply is saved at most this often.
+/// While streaming, what arrived is saved this often, even if the stream then goes quiet.
 const SAVE_EVERY: Duration = Duration::from_millis(250);
+/// The longest a poll waits for news.
+const MAX_WAIT: Duration = Duration::from_secs(10);
 /// Tells jobs apart: a stopped task still running to its next await point must not touch the next.
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
@@ -38,12 +41,14 @@ pub(crate) struct Generate {
     mode: Mode,
 }
 
-/// How much of the reply the app already has: the byte lengths its last poll reported.
+/// How much of the reply the app already has (the byte lengths its last poll reported), and how
+/// long to wait for more.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Seen {
     text: usize,
     reasoning: usize,
+    wait_ms: u64,
 }
 
 /// The generation in flight, until the app has seen it finish.
@@ -64,6 +69,8 @@ pub(crate) struct Job {
     thinking_since: Option<Instant>,
     /// Reasoning time of finished stretches.
     thought: Duration,
+    /// Something arrived since the last save.
+    unsaved: bool,
     finished: bool,
     error: Option<String>,
     /// Shown to the user once, without stopping anything.
@@ -101,44 +108,56 @@ impl Engine {
         let jobs = Arc::clone(&self.job);
         let store = Arc::clone(&self.store);
         let log = Arc::clone(&self.log);
+        let progress = self.progress.clone();
         let task = self.runtime.spawn(async move {
             let mut seen_field = None;
-            let mut saved_at: Option<Instant> = None;
-            let result = api::chat(&backend, &messages, &sampling, &log, |delta| {
-                let mut slot = lock(&jobs);
-                let Some(job) = slot.as_mut().filter(|j| j.serial == serial && !j.finished) else {
-                    return;
-                };
-                match delta {
-                    Delta::Text(t) => {
-                        if !t.trim().is_empty() {
-                            job.stop_thinking();
+            let result = {
+                let chat = api::chat(&backend, &messages, &sampling, &log, |delta| {
+                    let mut slot = lock(&jobs);
+                    let Some(job) = slot.as_mut().filter(|j| j.serial == serial && !j.finished)
+                    else {
+                        return;
+                    };
+                    match delta {
+                        Delta::Text(t) => {
+                            if !t.trim().is_empty() {
+                                job.stop_thinking();
+                            }
+                            job.text.push_str(t);
                         }
-                        job.text.push_str(t);
-                    }
-                    Delta::Reasoning(r, field) => {
-                        if !r.is_empty()
-                            && job.thinking_since.is_none()
-                            && job.text.trim().is_empty()
-                        {
-                            job.thinking_since = Some(Instant::now());
+                        Delta::Reasoning(r, field) => {
+                            if !r.is_empty()
+                                && job.thinking_since.is_none()
+                                && job.text.trim().is_empty()
+                            {
+                                job.thinking_since = Some(Instant::now());
+                            }
+                            job.reasoning.push_str(r);
+                            seen_field = Some(field);
                         }
-                        job.reasoning.push_str(r);
-                        seen_field = Some(field);
+                    }
+                    job.unsaved = true;
+                    drop(slot);
+                    progress.send_replace(());
+                });
+                tokio::pin!(chat);
+                let mut every = tokio::time::interval(SAVE_EVERY);
+                every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tokio::select! {
+                        result = &mut chat => break result,
+                        _ = every.tick() => {
+                            // The database blocks: the runtime's other work moves off this thread.
+                            tokio::task::block_in_place(|| {
+                                let mut slot = lock(&jobs);
+                                if let Some(job) = slot.as_mut().filter(|j| j.serial == serial) {
+                                    save_unsaved(job, &lock(&store), &log);
+                                }
+                            });
+                        }
                     }
                 }
-                if saved_at.is_some_and(|t| t.elapsed() < SAVE_EVERY) {
-                    return;
-                }
-                let saved = save(job, &lock(&store));
-                drop(slot);
-                match saved {
-                    Ok(Some(_)) => saved_at = Some(Instant::now()),
-                    Ok(None) => {}
-                    Err(e) => log.write("error", || format!("saving the reply: {e}")),
-                }
-            })
-            .await;
+            };
             drop(messages);
             if let Some(field) = seen_field.filter(|f| *f != backend.reasoning_field) {
                 let learned = json!({ "url": backend.url, "field": field });
@@ -153,6 +172,7 @@ impl Engine {
             if let Some(job) = lock(&jobs).as_mut().filter(|j| j.serial == serial) {
                 finish(job, &lock(&store), result.err());
             }
+            progress.send_replace(());
         });
         *slot = Some(Job {
             serial,
@@ -164,9 +184,19 @@ impl Engine {
     }
 
     /// What arrived of the reply since `seen`: each piece with the byte offset it starts at (0
-    /// when the app's copy can't be extended) and the new length. Once it reports finishing, the
-    /// job is gone.
+    /// when the app's copy can't be extended) and the new length. With nothing new, it first waits
+    /// up to `seen.wait_ms` for something to come. Once it reports finishing, the job is gone.
     pub(crate) fn poll(&self, seen: Seen) -> Value {
+        // Subscribed before looking: news that comes in between still wakes the wait.
+        let mut progress = self.progress.subscribe();
+        let wait = Duration::from_millis(seen.wait_ms).min(MAX_WAIT);
+        if !wait.is_zero() && !self.has_news(seen) {
+            // Closing ends the wait like news does; the answer is the same either way.
+            let _ = self.until_closing(async {
+                let _ = tokio::time::timeout(wait, progress.changed()).await;
+                Ok(())
+            });
+        }
         let mut slot = lock(&self.job);
         let Some(job) = slot.as_mut() else {
             return json!({ "running": false });
@@ -194,6 +224,15 @@ impl Engine {
         }
         drop(slot);
         out
+    }
+
+    fn has_news(&self, seen: Seen) -> bool {
+        lock(&self.job).as_ref().is_none_or(|j| {
+            j.finished
+                || j.warning.is_some()
+                || j.text.len() != seen.text
+                || j.reasoning.len() != seen.reasoning
+        })
     }
 
     /// The reply in flight is saved again and again by its id: a change to it, or its chat going,
@@ -239,6 +278,7 @@ impl Engine {
             finish(job, &self.store(), None);
         }
         drop(slot);
+        self.progress.send_replace(());
     }
 }
 
@@ -304,6 +344,7 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
             reasoning: Zeroizing::new(String::new()),
             thinking_since: None,
             thought: Duration::ZERO,
+            unsaved: false,
             finished: false,
             error: None,
             warning,
@@ -638,6 +679,17 @@ fn finish(job: &mut Job, store: &Store, error: Option<Error>) {
     match save(job, store) {
         Ok(m) => job.message = m,
         Err(e) => job.error = Some(e.to_string()),
+    }
+}
+
+/// Saves what arrived since the last save, if anything did.
+fn save_unsaved(job: &mut Job, store: &Store, log: &crate::log::Log) {
+    if !job.unsaved || job.finished {
+        return;
+    }
+    match save(job, store) {
+        Ok(_) => job.unsaved = false,
+        Err(e) => log.write("error", || format!("saving the reply: {e}")),
     }
 }
 

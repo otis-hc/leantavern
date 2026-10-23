@@ -287,8 +287,10 @@ final class ImagesPanel implements Shell.Panel {
             for (int i = 0; i < latest.size(); i++) {
                 if (!made.contains(latest.get(i).id())) continue;
                 int index = i;
-                View tile = tile(latest.get(i), () -> ImageViewer.open(shell, latest, index, this::reload,
-                        prompt::setText), null);
+                View tile = tile(latest.get(i), () -> ImageViewer.open(shell, latest, index, () -> {
+                    reload();
+                    showResults();
+                }, prompt::setText), null);
                 results.addView(tile, Ui.margins(c, new LinearLayout.LayoutParams(Ui.dp(c, 96), -2), 0, 0, 6, 0));
             }
         });
@@ -390,7 +392,10 @@ final class ImagesPanel implements Shell.Panel {
             int index = i;
             Runnable open = () -> {
                 if (selected.isEmpty()) {
-                    ImageViewer.open(shell, images, index, this::render, this::reuse);
+                    ImageViewer.open(shell, images, index, () -> {
+                        render();
+                        showResults();
+                    }, this::reuse);
                 } else {
                     toggle(image.id());
                 }
@@ -408,7 +413,10 @@ final class ImagesPanel implements Shell.Panel {
     private void deleteSelected() {
         List<Long> ids = new ArrayList<>(selected);
         Popups.confirm(shell, "Delete " + ids.size() + (ids.size() == 1 ? " image?" : " images?"), "Delete",
-                () -> app.images.delete(ids, this::reload));
+                () -> app.images.delete(ids, () -> {
+                    reload();
+                    showResults();
+                }));
     }
 
     /** From the viewer: the prompt goes back to the Generate tab. */
