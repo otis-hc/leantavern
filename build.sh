@@ -5,6 +5,7 @@
 #   LEANTAVERN_KEYSTORE   signing keystore (created on first run), password in $LEANTAVERN_KEYSTORE.pass;
 #                         keep it, updates must use the same key
 # TLS runs on AWS-LC's FIPS module, whose build needs Go, CMake and Perl.
+# Python 3 writes the License & Credits page (scripts/credits.py).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -29,7 +30,7 @@ OUT=$(mktemp -d build/.apk.XXXXXX)
 trap 'rm -rf "$OUT"' EXIT
 mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/lib/arm64-v8a"
 
-# OpenSSL (SQLCipher's crypto) and AWS-LC (TLS) build their C code with the NDK's tools.
+# SQLCipher and AWS-LC build their C code with the NDK's tools.
 export PATH=$LLVM:$PATH
 export ANDROID_NDK_ROOT=$NDK
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$LLVM/aarch64-linux-android$MIN_SDK-clang
@@ -49,8 +50,12 @@ cp "$TARGET/libbridge.so" "$OUT/lib/arm64-v8a/"
 FIPS=$("$LLVM/llvm-readelf" -d "$OUT/lib/arm64-v8a/libbridge.so" | grep -o 'libaws_lc_fips[^]]*\.so')
 cp "$(ls -t "$TARGET"/build/aws-lc-fips-sys-*/out/build/artifacts/"$FIPS" | head -1)" "$OUT/lib/arm64-v8a/"
 
+# License & Credits: the notices of everything linked in, from the lockfile.
+mkdir -p "$OUT/assets"
+python3 -I scripts/credits.py "$OUT/assets/credits.txt"
+
 "$BT/aapt2" compile --dir app/res -o "$OUT/res.zip"
-"$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$JAR" -A app/assets \
+"$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$JAR" -A app/assets -A "$OUT/assets" \
     --manifest app/AndroidManifest.xml \
     --min-sdk-version $MIN_SDK --target-sdk-version $API \
     --java "$OUT/gen" "$OUT/res.zip"

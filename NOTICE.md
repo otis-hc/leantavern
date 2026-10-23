@@ -28,5 +28,8 @@ carry their own copyright and license notices, as Font Awesome's attribution ter
 |---|---|---|---|
 | **SQLCipher** | Copyright (c) 2008-2020 Zetetic LLC | BSD-3-Clause | `libsqlite3-sys`(bundled) |
 | **SQLite** | D. Richard Hipp and contributors | Public domain | inside SQLCipher |
-| **OpenSSL** | The OpenSSL Project Authors | Apache-2.0 | `openssl-src` |
 | **AWS-LC** | Amazon.com, Inc. or its affiliates; the BoringSSL and OpenSSL authors | ISC AND (Apache-2.0 OR ISC) | `aws-lc-rs` |
+
+The app's License & Credits page (User Settings → About LeanTavern) carries this and every other
+notice the licenses of the built-in code ask for; `scripts/credits.py` writes it from the lockfile
+at build time, and stops the build on a license it has no rule for.

@@ -8,7 +8,7 @@ import java.util.function.BiConsumer;
 import org.leantavern.App.Security.Protection;
 
 /**
- * "User Settings" (user-gear icon): security, interface, characters and diagnostics. Only settings
+ * "User Settings" (user-gear icon): security, interface, characters, diagnostics and about. Only settings
  * the app acts on are shown; SillyTavern's others come back as they're built.
  */
 final class UserSettingsPanel implements Shell.Panel {
@@ -36,6 +36,8 @@ final class UserSettingsPanel implements Shell.Panel {
                 "In memory only. Wiped when turned off.");
         f.buttons(Ui.menuButton(f.c, Icon.LIST_UL, "View Debug Log", () -> Popups.debugLog(shell)),
                 Ui.menuButton(f.c, Icon.REPEAT, "Reload Chat", shell.app::reloadChat));
+        f.standout("About");
+        f.buttons(Ui.menuButton(f.c, Icon.CIRCLE_INFO, "About LeanTavern", () -> About.show(shell)));
         view = f.scroll();
     }
 

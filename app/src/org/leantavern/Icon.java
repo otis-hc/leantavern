@@ -104,4 +104,6 @@ final class Icon {
     static final char USER = '\uf007';
     static final char HOURGLASS = '\uf252';
     static final char SQUARE_CHECK = '\uf14a';
+    static final char CIRCLE_INFO = '\uf05a';
+    static final char SCALE_BALANCED = '\uf24e';
 }

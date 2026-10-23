@@ -19,7 +19,7 @@ public final class PreviewScreens {
 
     public static List<String> names() {
         return List.of("chat", "ai-config", "api", "formatting", "world-info", "user-settings", "images",
-                "extensions", "persona", "persona-grid", "characters", "characters-grid", "character-edit", "options", "advanced-definitions",
+                "extensions", "persona", "persona-grid", "characters", "characters-grid", "character-edit", "options", "advanced-definitions", "about",
                 "welcome", "world-info-entry", "welcome-empty", "chat-edit", "chat-greeting", "locked", "locked-error",
                 "erase");
     }
@@ -146,6 +146,7 @@ public final class PreviewScreens {
             case "character-edit" -> shell.show(Shell.Drawer.CHARACTERS);
             case "options" -> shell.options();
             case "advanced-definitions" -> Popups.advancedDefinitions(shell, new Settings(card, null));
+            case "about" -> About.show(shell);
             default -> { }
         }
         return shell.view();
