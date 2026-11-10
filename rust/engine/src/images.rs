@@ -14,10 +14,13 @@ use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 const MAX_PROMPT: usize = 32_000;
 const MAX_COUNT: u8 = 4;
+/// How long the chat's model may take to write an image prompt.
+const DESCRIBE_TIME: Duration = Duration::from_secs(300);
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
 /// What the app asks for.
@@ -117,6 +120,7 @@ impl Engine {
             return Err(Error::Invalid("already generating an image".into()));
         }
         let backend = config::backend_for(&self.store(), &a.profile)?;
+        let asked = a.n;
         let info = ImageInfo {
             prompt: a.prompt.trim().to_owned(),
             model: a.model.trim().to_owned(),
@@ -130,23 +134,25 @@ impl Engine {
             Arc::clone(&self.log),
         );
         let task = self.runtime.spawn(async move {
-            let outcome = generate(&backend, &body, &log).await.and_then(|images| {
-                let store = lock(&store);
-                store.atomic(|| {
-                    images
-                        .iter()
-                        .map(|(clean, revised_prompt)| {
-                            let info = ImageInfo {
-                                revised_prompt: revised_prompt.clone(),
-                                width: clean.width,
-                                height: clean.height,
-                                ..info.clone()
-                            };
-                            store.add_image(&info, clean)
-                        })
-                        .collect()
-                })
-            });
+            let outcome = generate(&backend, &body, asked, &log)
+                .await
+                .and_then(|images| {
+                    let store = lock(&store);
+                    store.atomic(|| {
+                        images
+                            .iter()
+                            .map(|(clean, revised_prompt)| {
+                                let info = ImageInfo {
+                                    revised_prompt: revised_prompt.clone(),
+                                    width: clean.width,
+                                    height: clean.height,
+                                    ..info.clone()
+                                };
+                                store.add_image(&info, clean)
+                            })
+                            .collect()
+                    })
+                });
             if let Err(e) = &outcome {
                 log.write("error", || format!("image generation: {e}"));
             }
@@ -187,10 +193,11 @@ impl Engine {
     }
 }
 
-/// Asks the server and sanitizes what came, off the runtime's thread.
+/// Asks the server for `asked` images and sanitizes what came, off the runtime's thread.
 async fn generate(
     backend: &api::Backend,
     body: &Value,
+    asked: u8,
     log: &crate::log::Log,
 ) -> Result<Vec<(Clean, String)>> {
     let raw = api::images(backend, body, log).await?;
@@ -198,6 +205,13 @@ async fn generate(
     drop(raw);
     if reply.data.is_empty() {
         return Err(Error::Invalid("the server sent no images".into()));
+    }
+    // Each costs a decode that can't be stopped once started, and a place in the gallery.
+    if reply.data.len() > usize::from(asked) {
+        return Err(Error::Invalid(format!(
+            "the server sent {} images for {asked} asked",
+            reply.data.len()
+        )));
     }
     let mut encoded = Vec::with_capacity(reply.data.len());
     for item in reply.data {
@@ -220,7 +234,8 @@ async fn generate(
             .map_err(|_| Error::Invalid("the server sent an image that isn't base64".into()))?
             .len();
         bytes.truncate(length);
-        encoded.push((bytes, item.revised_prompt));
+        let revised: String = item.revised_prompt.chars().take(MAX_PROMPT).collect();
+        encoded.push((bytes, revised));
     }
     tokio::task::spawn_blocking(move || {
         encoded
@@ -314,6 +329,8 @@ impl Engine {
                 text.push_str(t);
             }
         });
+        // The app waits on this, and other server checks queue behind it.
+        let request = api::within(DESCRIBE_TIME, request);
         self.until_closing(request)?;
         Ok(text.trim().to_owned())
     }
@@ -452,6 +469,20 @@ mod tests {
                 .unwrap();
             assert_eq!(&image::load_from_memory(&png).unwrap().into_rgba8(), image);
         }
+
+        let (port, server) =
+            serve_once(json!({ "data": data.iter().chain(&data).collect::<Vec<_>>() }).to_string());
+        let (_dir, engine) = engine_for(port);
+        engine
+            .call(
+                "images.start",
+                &json!({"prompt": prompt, "n": count}).to_string(),
+            )
+            .unwrap();
+        let error = finish(&engine).get("error").cloned().unwrap();
+        assert!(error.as_str().unwrap().contains("asked"), "{error}");
+        server.join().unwrap();
+        assert_eq!(engine.call("images.list", "{}").unwrap(), json!([]));
 
         let (port, server) =
             serve_once(json!({"data": [{"url": "https://elsewhere.example/a.png"}]}).to_string());

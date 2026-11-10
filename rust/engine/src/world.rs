@@ -695,8 +695,8 @@ fn weighted(members: &[usize], weight: impl Fn(&usize) -> u32) -> Option<usize> 
     members.last().copied()
 }
 
-/// A number in `[0, 1)`, like `Math.random()`. AWS-LC aborts the process rather than return a
-/// failed draw, so the fallback is never taken.
+/// A number in `[0, 1)`, like `Math.random()`; 0 if the OS generator fails, which it only does
+/// when the system is already broken.
 fn roll() -> f64 {
     let mut bits = [0_u8; 4];
     if crate::random(&mut bits).is_err() {

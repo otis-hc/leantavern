@@ -1,24 +1,29 @@
 //! The reply being generated: at most one at a time, streamed into memory and saved to the chat as
 //! it arrives, so a crash or a broken stream keeps what came. The app polls it, and a poll can
 //! wait for news.
+//!
+//! Saving is a database commit, slow next to the stream: it runs on its own task from a copy of
+//! the reply, so neither the stream nor a poll ever waits on it.
 
 use crate::api::{self, ChatMessage, Delta, Effort, Sampling};
 use crate::config::{self, Config};
 use crate::error::{Error, Result};
+use crate::log::Log;
 use crate::model::{Character, LoreEntry, Message, Persona, Source};
 use crate::store::Store;
 use crate::{Engine, lock, prompt, world};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// The most messages a prompt reads back.
 const HISTORY: usize = 1000;
-/// While streaming, what arrived is saved this often, even if the stream then goes quiet.
-const SAVE_EVERY: Duration = Duration::from_millis(250);
+/// While streaming, what arrived is saved this often, even if the stream then goes quiet. Each save
+/// rewrites the whole reply: more often would cost storage wear for little.
+const SAVE_EVERY: Duration = Duration::from_secs(1);
 /// The longest a poll waits for news.
 const MAX_WAIT: Duration = Duration::from_secs(10);
 /// Tells jobs apart: a stopped task still running to its next await point must not touch the next.
@@ -61,8 +66,9 @@ pub(crate) struct Job {
     /// The reply's id; 0 until a new one is first saved.
     id: i64,
     name: String,
-    /// What a continued reply gets before the new text, as the prompt showed it.
+    /// What a continued reply's new text starts with, as the prompt showed it; empty otherwise.
     postfix: String,
+    /// The new text, from the postfix on once any has come: as the app shows it and it's saved.
     text: Zeroizing<String>,
     reasoning: Zeroizing<String>,
     /// While the model reasons: since when. It stops at the first visible text.
@@ -105,73 +111,44 @@ impl Engine {
             store.atomic(|| prepare(&store, a))?
         };
         let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
-        let jobs = Arc::clone(&self.job);
-        let store = Arc::clone(&self.store);
-        let log = Arc::clone(&self.log);
+        let live = Live {
+            serial,
+            job: Arc::clone(&self.job),
+            saving: Arc::clone(&self.saving),
+            store: Arc::clone(&self.store),
+            log: Arc::clone(&self.log),
+        };
         let progress = self.progress.clone();
         let task = self.runtime.spawn(async move {
+            let autosave = tokio::spawn(live.clone().autosave());
             let mut seen_field = None;
-            let result = {
-                let chat = api::chat(&backend, &messages, &sampling, &log, |delta| {
-                    let mut slot = lock(&jobs);
-                    let Some(job) = slot.as_mut().filter(|j| j.serial == serial && !j.finished)
-                    else {
-                        return;
-                    };
-                    match delta {
-                        Delta::Text(t) => {
-                            if !t.trim().is_empty() {
-                                job.stop_thinking();
-                            }
-                            job.text.push_str(t);
-                        }
-                        Delta::Reasoning(r, field) => {
-                            if !r.is_empty()
-                                && job.thinking_since.is_none()
-                                && job.text.trim().is_empty()
-                            {
-                                job.thinking_since = Some(Instant::now());
-                            }
-                            job.reasoning.push_str(r);
-                            seen_field = Some(field);
-                        }
-                    }
-                    job.unsaved = true;
-                    drop(slot);
-                    progress.send_replace(());
-                });
-                tokio::pin!(chat);
-                let mut every = tokio::time::interval(SAVE_EVERY);
-                every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                loop {
-                    tokio::select! {
-                        result = &mut chat => break result,
-                        _ = every.tick() => {
-                            // The database blocks: the runtime's other work moves off this thread.
-                            tokio::task::block_in_place(|| {
-                                let mut slot = lock(&jobs);
-                                if let Some(job) = slot.as_mut().filter(|j| j.serial == serial) {
-                                    save_unsaved(job, &lock(&store), &log);
-                                }
-                            });
-                        }
-                    }
+            let result = api::chat(&backend, &messages, &sampling, &live.log, |delta| {
+                let mut slot = lock(&live.job);
+                let Some(job) = live.running(&mut slot) else {
+                    return;
+                };
+                if let Some(field) = job.add(delta) {
+                    seen_field = Some(field);
                 }
-            };
+                drop(slot);
+                progress.send_replace(());
+            })
+            .await;
+            autosave.abort();
             drop(messages);
             if let Some(field) = seen_field.filter(|f| *f != backend.reasoning_field) {
                 let learned = json!({ "url": backend.url, "field": field });
-                let saved = lock(&store).set_setting(config::REASONING_FIELD, &learned);
+                let saved = lock(&live.store).set_setting(config::REASONING_FIELD, &learned);
                 if let Err(e) = saved {
-                    log.write("error", || format!("saving the reasoning field: {e}"));
+                    live.log
+                        .write("error", || format!("saving the reasoning field: {e}"));
                 }
             }
             if let Err(e) = &result {
-                log.write("error", || format!("generation: {e}"));
+                live.log.write("error", || format!("generation: {e}"));
             }
-            if let Some(job) = lock(&jobs).as_mut().filter(|j| j.serial == serial) {
-                finish(job, &lock(&store), result.err());
-            }
+            // A save in progress finishes first: the database blocks.
+            tokio::task::block_in_place(|| live.finish(result.err()));
             progress.send_replace(());
         });
         *slot = Some(Job {
@@ -239,11 +216,15 @@ impl Engine {
     /// stops it first (keeping what arrived), so a later save can't undo the change or bring the
     /// reply back.
     pub(crate) fn stop_if_touched(&self, method: &str, args: &Value) {
-        let Some((chat_id, reply)) = lock(&self.job)
-            .as_ref()
-            .filter(|j| !j.finished)
-            .map(|j| (j.chat_id, j.id))
-        else {
+        // A save in progress has committed the reply but not yet noted its id: wait for it.
+        let target = {
+            let _saving = lock(&self.saving);
+            lock(&self.job)
+                .as_ref()
+                .filter(|j| !j.finished)
+                .map(|j| (j.chat_id, j.id))
+        };
+        let Some((chat_id, reply)) = target else {
             return;
         };
         let id = args.get("id").and_then(Value::as_i64).unwrap_or(0);
@@ -267,6 +248,7 @@ impl Engine {
 
     /// Stops the generation, keeping what arrived.
     pub(crate) fn stop(&self) {
+        let _saving = lock(&self.saving);
         let mut slot = lock(&self.job);
         if let Some(job) = slot.as_mut()
             && !job.finished
@@ -287,7 +269,105 @@ fn since(s: &str, from: usize) -> (usize, &str) {
     s.get(from..).map_or((0, s), |rest| (from, rest))
 }
 
+/// What the task generating a reply shares with the engine.
+#[derive(Clone)]
+struct Live {
+    serial: u64,
+    job: Arc<Mutex<Option<Job>>>,
+    saving: Arc<Mutex<()>>,
+    store: Arc<Mutex<Store>>,
+    log: Arc<Log>,
+}
+
+impl Live {
+    /// This task's job, while it runs: a stopped task still running to its next await point
+    /// mustn't touch the next one's.
+    fn running<'a>(&self, slot: &'a mut Option<Job>) -> Option<&'a mut Job> {
+        slot.as_mut()
+            .filter(|j| j.serial == self.serial && !j.finished)
+    }
+
+    /// Saves what arrived every [`SAVE_EVERY`], until the job is over.
+    async fn autosave(self) {
+        let mut every = tokio::time::interval(SAVE_EVERY);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        every.tick().await;
+        loop {
+            every.tick().await;
+            let live = self.clone();
+            if !matches!(
+                tokio::task::spawn_blocking(move || live.save()).await,
+                Ok(true)
+            ) {
+                return;
+            }
+        }
+    }
+
+    /// Saves a copy of the reply as it stands, if anything arrived since the last save; false once
+    /// the job is over. Only the copy is taken under the job's lock.
+    fn save(&self) -> bool {
+        let _saving = lock(&self.saving);
+        let reply = {
+            let mut slot = lock(&self.job);
+            let Some(job) = self.running(&mut slot) else {
+                return false;
+            };
+            if !std::mem::take(&mut job.unsaved) {
+                return true;
+            }
+            job.reply()
+        };
+        let Some(reply) = reply else {
+            return true;
+        };
+        let saved = lock(&self.store).save_message(&reply);
+        let mut slot = lock(&self.job);
+        if let Some(job) = self.running(&mut slot) {
+            match saved {
+                Ok(id) => job.id = id,
+                Err(e) => {
+                    job.unsaved = true;
+                    self.log.write("error", || format!("saving the reply: {e}"));
+                }
+            }
+        }
+        true
+    }
+
+    fn finish(&self, error: Option<Error>) {
+        let _saving = lock(&self.saving);
+        if let Some(job) = lock(&self.job).as_mut().filter(|j| j.serial == self.serial) {
+            finish(job, &lock(&self.store), error);
+        }
+    }
+}
+
 impl Job {
+    /// Takes in a piece of the reply; for reasoning, the field it came in.
+    fn add(&mut self, delta: Delta<'_>) -> Option<&'static str> {
+        self.unsaved = true;
+        match delta {
+            Delta::Text(t) => {
+                if !t.trim().is_empty() {
+                    self.stop_thinking();
+                }
+                if self.text.is_empty() && !t.is_empty() {
+                    self.text.push_str(&self.postfix);
+                }
+                self.text.push_str(t);
+                None
+            }
+            Delta::Reasoning(r, field) => {
+                if !r.is_empty() && self.thinking_since.is_none() && self.text.trim().is_empty() {
+                    self.thinking_since = Some(Instant::now());
+                }
+                self.reasoning.push_str(r);
+                Some(field)
+            }
+        }
+    }
+
     fn stop_thinking(&mut self) {
         if let Some(since) = self.thinking_since.take() {
             self.thought = self.thought.saturating_add(since.elapsed());
@@ -339,7 +419,11 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
             id: base.as_ref().map_or(0, |m| m.id),
             base,
             name: character.name,
-            postfix: prompts.postfix.clone(),
+            postfix: if a.mode == Mode::Continue {
+                prompts.postfix.clone()
+            } else {
+                String::new()
+            },
             text: Zeroizing::new(String::new()),
             reasoning: Zeroizing::new(String::new()),
             thinking_since: None,
@@ -598,6 +682,7 @@ fn sampling(s: &Config, reply_tokens: usize) -> Sampling {
             "High" => Some("high"),
             _ => None,
         },
+        stream: s.flag("openai.stream", true),
     }
 }
 
@@ -682,54 +767,52 @@ fn finish(job: &mut Job, store: &Store, error: Option<Error>) {
     }
 }
 
-/// Saves what arrived since the last save, if anything did.
-fn save_unsaved(job: &mut Job, store: &Store, log: &crate::log::Log) {
-    if !job.unsaved || job.finished {
-        return;
-    }
-    match save(job, store) {
-        Ok(_) => job.unsaved = false,
-        Err(e) => log.write("error", || format!("saving the reply: {e}")),
-    }
-}
-
-/// Writes the reply so far over the one saved before, built again from the base each time.
-/// Nothing is written until something has arrived.
+/// Writes the reply so far over the one saved before.
 fn save(job: &mut Job, store: &Store) -> Result<Option<Message>> {
-    if job.text.trim().is_empty() && job.reasoning.trim().is_empty() {
+    let Some(mut m) = job.reply() else {
         return Ok(None);
-    }
-    let mut m = job.base.clone().unwrap_or_else(|| Message {
-        chat_id: job.chat_id,
-        name: job.name.clone(),
-        ..Default::default()
-    });
-    m.id = job.id;
-    match job.mode {
-        Mode::Continue => {
-            if let Some(text) = m.swipes.get_mut(m.swipe_id) {
-                text.push_str(&job.postfix);
-                text.push_str(&job.text);
-            } else {
-                m.push_swipe(job.text.to_string());
-            }
-        }
-        Mode::New | Mode::Swipe => {
-            m.swipes.push(job.text.to_string());
-            m.swipe_id = m.swipes.len().saturating_sub(1);
-        }
-    }
-    if !job.reasoning.is_empty() {
-        m.reasoning.resize(m.swipes.len(), String::new());
-        if let Some(r) = m.reasoning.get_mut(m.swipe_id) {
-            r.push_str(&job.reasoning);
-        }
-        m.thought_ms.resize(m.swipes.len(), 0);
-        if let Some(ms) = m.thought_ms.get_mut(m.swipe_id) {
-            *ms = ms.saturating_add(job.thought_ms());
-        }
-    }
+    };
     m.id = store.save_message(&m)?;
     job.id = m.id;
     Ok(Some(m))
+}
+
+impl Job {
+    /// The reply so far as it's saved, built again from the base each time; `None` until
+    /// something has arrived.
+    fn reply(&self) -> Option<Message> {
+        if self.text.trim().is_empty() && self.reasoning.trim().is_empty() {
+            return None;
+        }
+        let mut m = self.base.clone().unwrap_or_else(|| Message {
+            chat_id: self.chat_id,
+            name: self.name.clone(),
+            ..Default::default()
+        });
+        m.id = self.id;
+        match self.mode {
+            Mode::Continue => {
+                if let Some(text) = m.swipes.get_mut(m.swipe_id) {
+                    text.push_str(&self.text);
+                } else {
+                    m.push_swipe(self.text.trim_start().to_owned());
+                }
+            }
+            Mode::New | Mode::Swipe => {
+                m.swipes.push(self.text.to_string());
+                m.swipe_id = m.swipes.len().saturating_sub(1);
+            }
+        }
+        if !self.reasoning.is_empty() {
+            m.reasoning.resize(m.swipes.len(), String::new());
+            if let Some(r) = m.reasoning.get_mut(m.swipe_id) {
+                r.push_str(&self.reasoning);
+            }
+            m.thought_ms.resize(m.swipes.len(), 0);
+            if let Some(ms) = m.thought_ms.get_mut(m.swipe_id) {
+                *ms = ms.saturating_add(self.thought_ms());
+            }
+        }
+        Some(m)
+    }
 }

@@ -85,7 +85,9 @@ public final class MainActivity extends Activity {
             Core core = new Core(data, key);
             try {
                 String saved = core.call("settings.get", "{\"key\":\"settings\"}");
-                App app = new App(core, saved.equals("null") ? new JSONObject() : new JSONObject(saved), null);
+                JSONObject settings = saved.equals("null") ? new JSONObject() : new JSONObject(saved);
+                Core.trust(settings.optBoolean(Core.USER_CAS));
+                App app = new App(core, settings, null);
                 // The lock screen stays until the first screen has all it shows: no half-drawn flash.
                 app.preload();
                 return app;

@@ -113,6 +113,10 @@ final class Shell {
         app.onChat = this::chatChanged;
         app.onCharacters = this::charactersChanged;
         app.onStream = chat::stream;
+        app.onTail = () -> {
+            chat.refreshTail();
+            updateSendButton();
+        };
         app.onPersonas = () -> {
             if (panels[Drawer.PERSONA.ordinal()] instanceof PersonaPanel p) p.refresh();
         };
@@ -249,7 +253,7 @@ final class Shell {
         sendButton = formButton(Icon.PAPER_PLANE, () -> {
             if (app.generating != null) {
                 app.stop();
-            } else {
+            } else if (!app.coolingDown()) {
                 send();
             }
         });
@@ -348,7 +352,7 @@ final class Shell {
                     .hideSoftInputFromWindow(input.getWindowToken(), 0);
         }
         form.setVisibility(chatOpen ? View.VISIBLE : View.GONE);
-        sendButton.setText(String.valueOf(app.generating != null ? Icon.CIRCLE_STOP : Icon.PAPER_PLANE));
+        updateSendButton();
         long character = app.character == null ? 0 : app.character.id();
         if (character != shownCharacter) {
             shownCharacter = character;
@@ -357,6 +361,10 @@ final class Shell {
             // Its pin menu names the open character.
             refreshAiConfig();
         }
+    }
+
+    private void updateSendButton() {
+        sendButton.setText(String.valueOf(app.generating != null ? Icon.CIRCLE_STOP : Icon.PAPER_PLANE));
     }
 
     private void refreshAiConfig() {

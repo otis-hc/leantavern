@@ -29,6 +29,12 @@ final class Thoughts extends LinearLayout {
     private boolean thinking;
     private long ms;
     private String heading = "";
+    /**
+     * Reasoning still being written: tidied, as rendered off the UI thread (null when it wasn't),
+     * and the tidied text on screen. It's put there only while open.
+     */
+    private String liveTidy, shownTidy;
+    private CharSequence live;
 
     Thoughts(Context c, boolean open, Consumer<Boolean> toggled) {
         super(c);
@@ -44,8 +50,7 @@ final class Thoughts extends LinearLayout {
         View bar = new View(c);
         bar.setBackgroundColor(St.EM);
         row.addView(bar, new LinearLayout.LayoutParams(Ui.dp(c, 2), -1));
-        text = Ui.text(c, "", St.FONT * 0.9f, St.EM);
-        text.setLineSpacing(0, 1.13f);
+        text = textView(c);
         row.addView(text, Ui.margins(c, Ui.weight(1), 12, 5, 0, 5));
         row.setVisibility(open ? VISIBLE : GONE);
         body = row;
@@ -55,10 +60,35 @@ final class Thoughts extends LinearLayout {
         Ui.clickable(title, () -> {
             this.open = !this.open;
             updateTitle();
-            // First: text held back while hidden is filled in before the slide measures it.
+            // Before the slide measures it.
+            if (this.open) showLive();
             toggled.accept(this.open);
             Anim.slide(body, this.open, Anim.DRAWER);
         });
+    }
+
+    /** The reasoning's text view, as its rendered text is measured for. */
+    static TextView textView(Context c) {
+        TextView t = Ui.text(c, "", St.FONT * 0.9f, St.EM);
+        t.setLineSpacing(0, 1.13f);
+        return t;
+    }
+
+    boolean isOpen() {
+        return open;
+    }
+
+    /** The reasoning so far of a reply being written; {@code rendered} may be null. */
+    void setLive(String tidy, CharSequence rendered) {
+        liveTidy = tidy;
+        live = rendered;
+        if (open) showLive();
+    }
+
+    private void showLive() {
+        if (liveTidy == null || liveTidy.equals(shownTidy)) return;
+        shownTidy = liveTidy;
+        Markup.show(text, live != null ? live : Markup.format(liveTidy, true));
     }
 
     /**

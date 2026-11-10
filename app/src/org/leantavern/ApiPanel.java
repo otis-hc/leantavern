@@ -20,7 +20,7 @@ import java.util.Locale;
 /**
  * "API Connections" (plug icon): OpenAI-compatible servers (SillyTavern's "Custom" chat completion
  * source) saved as connection profiles, each with its own endpoint, model, extra parameters and keys,
- * optionally through an HTTP or SOCKS5 proxy. Keys and passwords go to the core's encrypted store and
+ * optionally through an HTTP or SOCKS5 proxy. Keys go to the core's encrypted store and
  * are never shown again.
  */
 final class ApiPanel implements Shell.Panel {
@@ -37,7 +37,6 @@ final class ApiPanel implements Shell.Panel {
     private JSONObject profile;
     private Settings fields;
     private EditText newKey;
-    private EditText proxyPassword;
     private EditText model;
     /** The server's models that match what's typed, under the model field while it has focus. */
     private LinearLayout suggestions;
@@ -108,19 +107,6 @@ final class ApiPanel implements Shell.Panel {
                     Ui.margins(c, Ui.wrap(), 4, 2, 0, 2));
         }
         p.add(presets, Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
-        p.note("Without a scheme, the port decides (9050: Tor). For all connections.");
-        proxyPassword = passwordField(c);
-        app.hasSecret("proxy.password", saved -> showSaved(proxyPassword, saved));
-        p.cells(new String[] {"Username (optional)", "Password (optional)"},
-                resetting(p.bind(Ui.textPole(c, "", 1), "proxy.user")), withButton(c, proxyPassword, Icon.TRASH,
-                        () -> app.setSecret("proxy.password", "", () -> {
-                            showSaved(proxyPassword, false);
-                            app.disconnect();
-                        })));
-        p.check("proxy.skip_local", "Connect directly to local servers", false).setListener(on -> {
-            app.settings.put("proxy.skip_local", on);
-            app.disconnect();
-        });
         View proxy = f.add(p.view());
         proxy.setVisibility(enabled.isChecked() ? View.VISIBLE : View.GONE);
         enabled.setListener(on -> {
@@ -421,17 +407,8 @@ final class ApiPanel implements Shell.Panel {
         return e;
     }
 
-    private static void showSaved(EditText e, boolean saved) {
-        e.setHint(saved ? "•••••••• (saved)" : "");
-    }
-
-    /** Saves what was typed in the secret fields first: a pasted key is used right away. */
+    /** Saves a typed key first: a pasted key is used right away. */
     private void connect() {
-        String password = proxyPassword.getText().toString();
-        if (!password.isEmpty()) {
-            proxyPassword.setText("");
-            app.setSecret("proxy.password", password, () -> showSaved(proxyPassword, true));
-        }
         addKey(app::connect);
     }
 }

@@ -1,11 +1,21 @@
 package org.leantavern;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.File;
+import java.io.IOException;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.security.cert.Certificate;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /** The Rust core. Calls block: make them through {@link Async}, never on the UI thread. */
 final class Core {
+    /** The setting that has TLS trust the CAs the user added, not only the system's. */
+    static final String USER_CAS = "security.user_cas";
+
     private long handle;
     /** Calls may run concurrently, but close waits until every native user has returned. */
     private final ReentrantReadWriteLock lifetime = new ReentrantReadWriteLock();
@@ -14,7 +24,7 @@ final class Core {
         System.loadLibrary("bridge");
     }
 
-    /** {@code length} bytes from AWS-LC's FIPS DRBG: the app's one source of randomness. */
+    /** {@code length} bytes from glomar's generator: the app's one source of randomness. */
     static byte[] random(int length) {
         return nativeRandom(length);
     }
@@ -74,6 +84,38 @@ final class Core {
             lifetime.writeLock().unlock();
         }
     }
+
+    /**
+     * Sets what TLS checks servers against: the system's certificate authorities, less those the
+     * user turned off, and with {@code userAdded} those the user installed too. Reads the device's
+     * store, so not on the UI thread.
+     */
+    static void trust(boolean userAdded) {
+        nativeTrust(deviceCertificates(userAdded));
+    }
+
+    /** Each certificate as its DER encoding after its length. */
+    private static byte[] deviceCertificates(boolean userAdded) {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            KeyStore store = KeyStore.getInstance("AndroidCAStore");
+            store.load(null);
+            for (String alias : Collections.list(store.aliases())) {
+                if (!alias.startsWith("system:") && !(userAdded && alias.startsWith("user:"))) continue;
+                Certificate cert = store.getCertificate(alias);
+                if (cert == null) continue;
+                byte[] der = cert.getEncoded();
+                out.writeInt(der.length);
+                out.write(der);
+            }
+        } catch (GeneralSecurityException | IOException e) {
+            // None trusted: https fails with a clear error instead of the app not opening.
+            return new byte[0];
+        }
+        return bytes.toByteArray();
+    }
+
+    private static native int nativeTrust(byte[] certificates);
 
     private static native byte[] nativeRandom(int length);
 

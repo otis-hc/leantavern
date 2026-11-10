@@ -464,11 +464,19 @@ final class CharactersPanel implements Shell.Panel {
         return t;
     }
 
-    /** Opens the character, or in bulk edit toggles its selection. */
+    /**
+     * Opens the character, or in bulk edit toggles its selection. The open one goes straight to its
+     * editor, leaving the chat where it is.
+     */
     private void pick(Model.Summary ch, Runnable refill) {
         if (bulk) {
             if (!selected.remove(ch.id())) selected.add(ch.id());
             refill.run();
+            return;
+        }
+        Model.Character open = shell.app.character;
+        if (open != null && open.id() == ch.id()) {
+            edit(open.data(), open.avatar());
             return;
         }
         editing = true;

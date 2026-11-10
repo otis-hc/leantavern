@@ -85,6 +85,19 @@ extern "system" fn Java_org_leantavern_Core_nativeOpen<'local>(
 }
 
 #[unsafe(no_mangle)]
+extern "system" fn Java_org_leantavern_Core_nativeTrust<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JClass<'local>,
+    certificates: JByteArray<'local>,
+) -> jint {
+    native(&mut env, |env| {
+        let framed = env.convert_byte_array(&certificates)?;
+        let kept = engine::trust(&framed)?;
+        Ok(jint::try_from(kept).unwrap_or(jint::MAX))
+    })
+}
+
+#[unsafe(no_mangle)]
 extern "system" fn Java_org_leantavern_Core_nativeRandom<'local>(
     mut env: EnvUnowned<'local>,
     _: JClass<'local>,

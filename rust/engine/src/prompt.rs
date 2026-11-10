@@ -83,12 +83,9 @@ pub(crate) struct Formats {
     pub(crate) continue_nudge: String,
 }
 
-/// Tokens in `text` by `o200k_base`, counted on the device. Special-token markers in the text count
-/// as plain text.
+/// Tokens in `text`, estimated as `o200k_base` would count them ([`crate::tokens`]).
 pub(crate) fn count_tokens(text: &str) -> usize {
-    tiktoken_rs::o200k_base_singleton()
-        .encode_ordinary(text)
-        .len()
+    crate::tokens::count(text)
 }
 
 /// The prompts around the chat history, before any chat message is placed.
@@ -509,12 +506,6 @@ mod tests {
 
     fn build_tokens(messages: &[ChatMessage]) -> usize {
         messages.iter().map(|m| count_tokens(&m.content)).sum()
-    }
-
-    #[test]
-    fn counts_o200k_tokens() {
-        assert_eq!(count_tokens("Hello, world!"), 4);
-        assert_eq!(count_tokens("<|endoftext|>"), 7);
     }
 
     #[test]

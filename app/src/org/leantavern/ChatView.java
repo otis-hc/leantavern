@@ -7,7 +7,7 @@ import android.content.Context;
 import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.Rect;
-import android.text.Editable;
+import android.text.PrecomputedText;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -44,9 +44,10 @@ final class ChatView extends ScrollView {
     /** Shown while the chat is scrolled up from its end. */
     final TextView jump;
     /** The reply being written, updated in place as it streams; null when none is shown. */
-    private Reveal liveText;
-    private Reveal liveThoughts;
+    private TextView liveText;
     private Thoughts liveBox;
+    /** What {@code liveText} shows, as the app rendered it: unchanged polls leave it be. */
+    private CharSequence liveShown;
     /** The id the reply being written is saved under, so its reasoning stays open once it's done. */
     private long liveSaved;
     /** Keeps the end of the chat in view while the reply grows. */
@@ -55,8 +56,14 @@ final class ChatView extends ScrollView {
     private final Set<Long> openThoughts = new HashSet<>();
     /** After loading older messages: the distance kept from the content's end (-1: none). */
     private int anchor = -1;
+    /** Applied at the next layout, before it's drawn: the distance from the content's end to keep (-1: none), or the end. */
+    private int keepFromEnd = -1;
+    private boolean toEnd;
     /** Distance from the content's end kept while the keyboard changes the viewport height. */
     private int resizeAnchor = Integer.MIN_VALUE;
+    /** Scrolls made by layout itself, which must not let go of the end. */
+    private boolean laying;
+    private final Renderer renderer;
 
     ChatView(Shell shell) {
         super(shell.c);
@@ -73,8 +80,53 @@ final class ChatView extends ScrollView {
         jump.setBackground(Ui.box(c, St.GREY30, 20));
         jump.setLayoutParams(new FrameLayout.LayoutParams(Ui.dp(c, 40), Ui.dp(c, 40)));
         jump.setVisibility(GONE);
-        Ui.clickable(jump, () -> fullScroll(FOCUS_DOWN));
+        Ui.clickable(jump, () -> smoothScrollTo(0, Math.max(0, list.getBottom() - getHeight())));
+        renderer = new Renderer(c);
+        app.render = renderer;
         refresh();
+    }
+
+    /**
+     * Formats and measures off the UI thread, for text views made as the message ones are: putting
+     * it on screen then only breaks it into lines. That's the reply being written, and the finished
+     * reply about to take its place.
+     */
+    private static final class Renderer implements App.Render {
+        private final PrecomputedText.Params text, thoughts;
+        /** The finished reply rendered ahead: its text and raw reasoning, as rendered. */
+        private volatile Prepared prepared;
+
+        private record Prepared(String text, CharSequence shownText, String thoughts, CharSequence shownThoughts) {}
+
+        Renderer(Context c) {
+            text = Ui.body(c, "").getTextMetricsParams();
+            thoughts = Thoughts.textView(c).getTextMetricsParams();
+        }
+
+        @Override
+        public CharSequence render(String s, boolean isThoughts) {
+            return PrecomputedText.create(Markup.format(s, true), isThoughts ? thoughts : text);
+        }
+
+        @Override
+        public void prepare(Model.Message reply) {
+            String t = reply.text(), th = reply.thoughts();
+            CharSequence shownThoughts = th.isEmpty() ? ""
+                    : PrecomputedText.create(Markup.format(Thoughts.tidy(th)), thoughts);
+            prepared = new Prepared(t, PrecomputedText.create(Markup.format(t), text), th, shownThoughts);
+        }
+
+        /** A message's text as shown, rendered ahead when it's the finished reply. */
+        CharSequence text(String s) {
+            Prepared p = prepared;
+            return p != null && p.text().equals(s) ? p.shownText() : Markup.format(s);
+        }
+
+        /** A message's reasoning as shown, from its raw form. */
+        CharSequence thoughts(String raw) {
+            Prepared p = prepared;
+            return p != null && p.thoughts().equals(raw) ? p.shownThoughts() : Markup.format(Thoughts.tidy(raw));
+        }
     }
 
     @Override
@@ -82,11 +134,15 @@ final class ChatView extends ScrollView {
         super.onScrollChanged(x, y, oldX, oldY);
         boolean bottom = atBottom();
         showJump(app.character != null && !bottom);
-        // Only a scroll up lets go of the end: a scroll on its way down to it doesn't.
-        if (bottom) {
-            follow = true;
+        // The user's scroll up lets go of the end, even close to it: else each new piece of the
+        // reply would pull a drag or fling back down. Coming back down to it holds it again, as
+        // does layout landing there (content shrinking at the end).
+        if (laying) {
+            if (bottom) follow = true;
         } else if (y < oldY) {
             follow = false;
+        } else if (bottom) {
+            follow = true;
         }
     }
 
@@ -97,14 +153,21 @@ final class ChatView extends ScrollView {
      */
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        laying = true;
         super.onLayout(changed, l, t, r, b);
         if (resizeAnchor != Integer.MIN_VALUE) {
             scrollTo(0, Math.max(0, list.getBottom() - getHeight() - resizeAnchor));
             resizeAnchor = Integer.MIN_VALUE;
         }
-        if (follow && (liveText != null || neighbor != null)) {
+        if (keepFromEnd >= 0) {
+            scrollTo(0, list.getHeight() - keepFromEnd);
+            keepFromEnd = -1;
+        }
+        if (toEnd || (follow && (liveText != null || neighbor != null))) {
+            toEnd = false;
             scrollTo(0, Math.max(0, list.getBottom() - getHeight()));
         }
+        laying = false;
         if (atBottom()) showJump(false);
     }
 
@@ -140,32 +203,16 @@ final class ChatView extends ScrollView {
 
     private void refresh(boolean toBottom) {
         if (editingId != 0 && (app.character == null || editing() == null)) editingId = 0;
-        int y = getScrollY();
-        boolean down = toBottom && anchor < 0 && (atBottom() || app.visible().size() != shownCount);
-        shownCount = app.character == null ? 0 : app.visible().size();
+        List<Model.Message> shown = app.character == null ? List.of() : app.visible();
+        boolean down = toBottom && anchor < 0 && (atBottom() || shown.size() != shownCount);
         list.removeAllViews();
-        if (!app.writingHere()) {
-            if (liveSaved != 0 && openThoughts.remove(0L)) openThoughts.add(liveSaved);
-            liveSaved = 0;
-        }
-        liveText = null;
-        liveThoughts = null;
-        liveBox = null;
-        follow = down;
+        forgetRows();
         openActions = null;
         openHint = null;
+        follow = down;
         recentList = null;
-        swipeRow = null;
-        swipePage = null;
-        neighbor = null;
-        dragging = false;
-        turning = false;
-        if (swipeAnim != null) {
-            ValueAnimator running = swipeAnim;
-            swipeAnim = null;
-            running.cancel();
-        }
         if (app.character == null) {
+            shownCount = 0;
             list.addView(welcome(), Ui.fill());
             showJump(false);
             return;
@@ -179,8 +226,61 @@ final class ChatView extends ScrollView {
             lp.gravity = Gravity.CENTER_HORIZONTAL;
             list.addView(more, lp);
         }
-        List<Model.Message> shown = app.visible();
-        for (int i = 0; i < shown.size(); i++) {
+        firstRow = list.getChildCount();
+        addRows(shown, 0);
+        if (app.generating == null) loadRecent();
+        // Before the rebuilt chat is first drawn; otherwise the scroll stays where it was.
+        keepFromEnd = anchor;
+        anchor = -1;
+        toEnd = keepFromEnd < 0 && down && editingId == 0;
+    }
+
+    /**
+     * A reply started or finished: the messages before the last one shown are as they were, so only
+     * it and what follows are built again. The end stays in view if it was.
+     */
+    void refreshTail() {
+        List<Model.Message> shown = app.character == null ? List.of() : app.visible();
+        int keep = Math.max(0, shownCount - 1);
+        if (app.character == null || editingId != 0 || shown.size() < keep || firstRow + keep > list.getChildCount()) {
+            refresh();
+            return;
+        }
+        boolean down = follow || atBottom();
+        closeActions();
+        list.removeViews(firstRow + keep, list.getChildCount() - firstRow - keep);
+        forgetRows();
+        addRows(shown, keep);
+        if (app.generating == null) loadRecent();
+        follow = down;
+        toEnd = down;
+    }
+
+    /** The views that belong to the rows being thrown away. */
+    private void forgetRows() {
+        if (!app.writingHere()) {
+            if (liveSaved != 0 && openThoughts.remove(0L)) openThoughts.add(liveSaved);
+            liveSaved = 0;
+        }
+        liveText = null;
+        liveBox = null;
+        liveShown = null;
+        swipeRow = null;
+        swipePage = null;
+        neighbor = null;
+        dragging = false;
+        turning = false;
+        if (swipeAnim != null) {
+            ValueAnimator running = swipeAnim;
+            swipeAnim = null;
+            running.cancel();
+        }
+    }
+
+    /** Rows for {@code shown} from {@code from} on, after those already in the list. */
+    private void addRows(List<Model.Message> shown, int from) {
+        shownCount = shown.size();
+        for (int i = from; i < shown.size(); i++) {
             boolean last = i == shown.size() - 1;
             View row = message(shown.get(i), last, false);
             if (row == swipeRow) {
@@ -192,18 +292,6 @@ final class ChatView extends ScrollView {
             }
         }
         if (shown.isEmpty()) list.addView(emptyChat(), Ui.fill());
-        if (app.generating == null) loadRecent();
-        int from = anchor;
-        anchor = -1;
-        post(() -> {
-            if (from >= 0) {
-                scrollTo(0, list.getHeight() - from);
-            } else if (down && editingId == 0) {
-                fullScroll(FOCUS_DOWN);
-            } else {
-                scrollTo(0, y);
-            }
-        });
     }
 
     private View emptyChat() {
@@ -219,21 +307,21 @@ final class ChatView extends ScrollView {
     void stream() {
         if (!app.writingHere()) return;
         if (liveText == null) {
-            refresh();
+            refreshTail();
             return;
         }
-        List<Model.Message> shown = app.visible();
-        showLive(shown.get(shown.size() - 1));
+        showLive(app.liveMessage());
     }
 
     private void bindLive(Model.Message m, TextView text, Thoughts box) {
-        liveText = new Reveal(text, m.text());
-        liveThoughts = new Reveal(box.text, app.liveReasoning());
+        liveText = text;
         liveBox = box;
+        app.liveThoughtsOpen = box.isOpen();
         showLive(m);
     }
 
     private void showLive(Model.Message m) {
+        App.Live live = app.live();
         liveSaved = app.liveId();
         boolean thoughts = !m.thoughts().isEmpty();
         if (thoughts && liveBox.getVisibility() != VISIBLE) {
@@ -242,102 +330,19 @@ final class ChatView extends ScrollView {
         } else if (!thoughts) {
             liveBox.setVisibility(GONE);
         }
-        liveBox.setState(app.streamThinking, m.thoughtTime(), app.liveHeading());
-        liveThoughts.set(app.liveReasoning());
+        liveBox.setState(live.thinking(), m.thoughtTime(), live.heading());
+        liveBox.setLive(live.tidy(), live.shownThoughts());
         if (m.text().isEmpty()) {
-            liveText.placeholder(Markup.format("*" + m.name() + " is writing...*"));
+            if (liveShown == null || liveShown.length() > 0) {
+                liveShown = "";
+                liveText.setText(Markup.format("*" + m.name() + " is writing...*"));
+            }
             // While it reasons, the header says so: no placeholder under it.
-            liveText.view.setVisibility(thoughts ? GONE : VISIBLE);
-        } else {
-            liveText.view.setVisibility(VISIBLE);
-            liveText.set(m.text());
-        }
-    }
-
-    /**
-     * Streamed text shown a little at a time: each poll's piece is drawn out over the next few draws
-     * instead of landing at once. A marker waiting for its pair already styles what follows it.
-     * Paragraphs that can't change anymore stay as they are: a draw formats only the last one and
-     * replaces it in the editable text, whose layout redoes just the lines that changed. Draws are
-     * spaced out (not every vsync) and skipped while the text is hidden.
-     */
-    private final class Reveal implements Runnable {
-        private static final long DRAW_MS = 33;
-
-        final TextView view;
-        private String target;
-        private int shown;
-        /** How much of {@code target} is drawn for good, and its length on screen. */
-        private int settled, settledLength;
-        private boolean scheduled;
-
-        /** Starts with {@code text} shown in full: a rebuild mid-stream doesn't replay it. */
-        Reveal(TextView view, String text) {
-            this.view = view;
-            target = text;
-            shown = text.length();
-            view.setText("", TextView.BufferType.EDITABLE);
-            draw();
-        }
-
-        void set(String text) {
-            if (text.equals(target)) return;
-            int same = 0;
-            int max = Math.min(shown, text.length());
-            while (same < max && text.charAt(same) == target.charAt(same)) same++;
-            // Only a tidied summary rewrites what came before, and only near its end.
-            if (same < settled) settled = settledLength = 0;
-            shown = Anim.reduced ? text.length() : same;
-            target = text;
-            if (Anim.reduced) {
-                draw();
-            } else if (!scheduled) {
-                scheduled = true;
-                view.postOnAnimation(this);
-            }
-        }
-
-        void placeholder(CharSequence text) {
-            if (target.isEmpty() && shown == 0 && view.getText().length() > 0) return;
-            target = "";
-            shown = 0;
-            settled = settledLength = 0;
-            view.setText(text, TextView.BufferType.EDITABLE);
-        }
-
-        /** Shows all of it now: hidden text that's about to be shown. */
-        void showAll() {
-            if (shown == target.length()) return;
-            shown = target.length();
-            draw();
-        }
-
-        @Override
-        public void run() {
-            scheduled = false;
-            if (!view.isShown() || shown >= target.length()) return;
-            // Catches up with what's left within a few draws, however much arrived.
-            shown = Math.min(target.length(), shown + Math.max(3, (target.length() - shown) / 3));
-            if (shown < target.length() && Character.isLowSurrogate(target.charAt(shown))) shown++;
-            draw();
-            if (shown < target.length()) {
-                scheduled = true;
-                view.postOnAnimationDelayed(this, DRAW_MS);
-            }
-        }
-
-        private void draw() {
-            int cut = Markup.settled(target, settled, shown);
-            CharSequence done = cut > settled ? Markup.format(target.substring(settled, cut)) : "";
-            Editable text = (Editable) view.getText();
-            // replace() keeps spans reaching the end of the replaced range and stretches them over the new text.
-            for (Object span : text.getSpans(settledLength, text.length(), Object.class)) {
-                if (text.getSpanStart(span) >= settledLength) text.removeSpan(span);
-            }
-            text.replace(settledLength, text.length(),
-                    TextUtils.concat(done, Markup.format(target.substring(cut, shown), true)));
-            settled = cut;
-            settledLength += done.length();
+            liveText.setVisibility(thoughts ? GONE : VISIBLE);
+        } else if (live.shownText() != liveShown) {
+            liveShown = live.shownText();
+            liveText.setVisibility(VISIBLE);
+            Markup.show(liveText, liveShown);
         }
     }
 
@@ -355,7 +360,8 @@ final class ChatView extends ScrollView {
         TextView name = Ui.oneLine(Ui.bold(Ui.body(c, title)));
         name.setAlpha(MESSAGE_META_ALPHA);
         name.setLineSpacing(0, 1);
-        TextView text = Ui.body(c, live ? "" : Markup.format(m.text()));
+        TextView text = Ui.body(c, "");
+        if (!live) Markup.show(text, renderer.text(m.text()));
         text.setLineSpacing(0, 1.13f);
         text.setTextIsSelectable(false);
         CodeBlock.onCopy(text, this::copy);
@@ -626,14 +632,16 @@ final class ChatView extends ScrollView {
         Thoughts box = new Thoughts(getContext(), openThoughts.contains(id), open -> {
             if (open) {
                 openThoughts.add(id);
-                if (live && liveThoughts != null) liveThoughts.showAll();
             } else {
                 openThoughts.remove(id);
             }
+            if (live) app.liveThoughtsOpen = open;
+            // The header stays under the finger: what's below moves, not what's above.
+            follow = false;
         });
         if (!live) {
             box.setState(false, m.thoughtTime(), "");
-            box.text.setText(Markup.format(Thoughts.tidy(m.thoughts())));
+            Markup.show(box.text, renderer.thoughts(m.thoughts()));
         }
         CodeBlock.onCopy(box.text, this::copy);
         return box;
@@ -727,7 +735,9 @@ final class ChatView extends ScrollView {
     /** The message being edited (0: none) and its unsaved text, which survives a rebuild. */
     private long editingId;
     private String draft;
+    /** Messages shown, and the list index of the first one's row. */
     private int shownCount;
+    private int firstRow;
 
     void edit(Model.Message m) {
         if (editingId != 0 && editingId != m.id()) save();

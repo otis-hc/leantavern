@@ -4,11 +4,13 @@ use std::fmt;
 #[derive(Debug)]
 pub enum Error {
     /// The database refused: wrong key, corrupt file, or a constraint.
-    Db(rusqlite::Error),
+    Db(tachyon_db::Error),
     /// Arguments or stored data that aren't the JSON expected.
     Json(serde_json::Error),
-    /// The server couldn't be reached, or the connection failed.
-    Http(reqwest::Error),
+    /// The server or proxy couldn't be reached, or the connection failed.
+    Net(std::io::Error),
+    /// The server or proxy answered with something that isn't valid HTTP, or nothing in time.
+    Http(String),
     /// The data directory couldn't be created or read.
     Io(std::io::Error),
     /// A request the caller got wrong: unknown method, bad arguments, refused URL.
@@ -23,7 +25,8 @@ impl fmt::Display for Error {
         match self {
             Self::Db(e) => write!(f, "database: {e}"),
             Self::Json(e) => write!(f, "json: {e}"),
-            Self::Http(e) => write!(f, "http: {e}"),
+            Self::Net(e) => write!(f, "network: {e}"),
+            Self::Http(m) => write!(f, "http: {m}"),
             Self::Io(e) => write!(f, "io: {e}"),
             Self::Invalid(m) => f.write_str(m),
         }
@@ -32,8 +35,8 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl From<rusqlite::Error> for Error {
-    fn from(e: rusqlite::Error) -> Self {
+impl From<tachyon_db::Error> for Error {
+    fn from(e: tachyon_db::Error) -> Self {
         Self::Db(e)
     }
 }
@@ -41,13 +44,6 @@ impl From<rusqlite::Error> for Error {
 impl From<serde_json::Error> for Error {
     fn from(e: serde_json::Error) -> Self {
         Self::Json(e)
-    }
-}
-
-/// Without its URL, whose query may carry a key (`?key=`): the text is shown and logged.
-impl From<reqwest::Error> for Error {
-    fn from(e: reqwest::Error) -> Self {
-        Self::Http(e.without_url())
     }
 }
 

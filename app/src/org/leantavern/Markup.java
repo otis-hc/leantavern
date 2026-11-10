@@ -1,14 +1,18 @@
 package org.leantavern;
 
+import android.text.PrecomputedText;
 import android.text.SpannableString;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.TypefaceSpan;
+import android.widget.TextView;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The subset of SillyTavern's message markdown that roleplay text uses: {@code *actions*} in the italics
@@ -21,6 +25,8 @@ final class Markup {
 
     private static final int ITALIC = 1, BOLD = 2, QUOTE = 4, CODE = 8, HIDDEN = 16;
     private static final float PARAGRAPH_GAP_SIZE = 0.35f;
+    private static final float[] HEADING_SIZES = {1.5f, 1.3f, 1.15f, 1.05f, 1f, 1f};
+    private static final int MAX_DEPTH = 3;
 
     static CharSequence format(String text) {
         return format(text, false);
@@ -47,29 +53,6 @@ final class Markup {
         return out.build();
     }
 
-    /**
-     * Where the text after {@code from} (up to {@code to}) can be cut so that what comes before it is
-     * drawn the same however the text goes on: the start of its last line that has begun, outside a
-     * code block. {@code from} when there's none.
-     */
-    static int settled(String text, int from, int to) {
-        String s = text.substring(from, to);
-        int cut = 0, prose = 0;
-        for (int at = 0; at < s.length(); at = lineEnd(s, at)) {
-            String fence = fence(s, at);
-            if (fence != null) {
-                int close = lineEnd(s, at);
-                while (close < s.length() && !closes(s, close, fence)) close = lineEnd(s, close);
-                if (close >= s.length()) break;
-                at = close;
-                prose = lineEnd(s, close);
-            } else if (at > prose && s.charAt(at) != '\n') {
-                cut = at;
-            }
-        }
-        return from + cut;
-    }
-
     private static void inline(Out out, String text, boolean live) {
         int from = out.length();
         for (int at = 0; at < text.length(); ) {
@@ -93,9 +76,95 @@ final class Markup {
     private static void paragraph(Out out, String text, boolean live) {
         for (int at = 0; at < text.length(); ) {
             int end = lineEnd(text, at);
-            line(out, text.substring(at, end), live && end == text.length() && text.charAt(end - 1) != '\n');
+            block(out, text.substring(at, end), live && end == text.length() && text.charAt(end - 1) != '\n');
             at = end;
         }
+    }
+
+    /**
+     * A line that's a block of its own: a heading, a rule, a list item or a quote, by markdown's
+     * markers at the line's start only (and a rule is the whole line); else plain text.
+     */
+    private static void block(Out out, String line, boolean live) {
+        int cut = line.endsWith("\n") ? line.length() - 1 : line.length();
+        String body = line.substring(0, cut), end = line.substring(cut);
+        int start = out.length(), under = out.spans();
+        if (rule(body)) {
+            out.append(' ');
+            out.append(end);
+            out.span(new BlockSpans.Rule(), start, out.length());
+            return;
+        }
+        int level = headingLevel(body);
+        if (level > 0) {
+            line(out, headingText(body, level) + end, live);
+            // Under the line's own styles, so *italics* in a heading still show.
+            out.spanUnder(under, new TypefaceSpan(St.font(true, false)), start, out.length());
+            out.spanUnder(under, new RelativeSizeSpan(HEADING_SIZES[level - 1]), start, out.length());
+            return;
+        }
+        int bullet = bullet(body);
+        if (bullet >= 0) {
+            block(out, body.substring(bullet + 2) + end, live);
+            out.span(new BlockSpans.Bullet(Math.min(bullet / 2, MAX_DEPTH)), start, out.length());
+            return;
+        }
+        int quote = skipIndent(body, 0);
+        if (quote < body.length() && body.charAt(quote) == '>') {
+            int from = quote + 1 < body.length() && body.charAt(quote + 1) == ' ' ? quote + 2 : quote + 1;
+            block(out, body.substring(from) + end, live);
+            out.span(BlockSpans.quote(), start, out.length());
+            return;
+        }
+        line(out, line, live);
+    }
+
+    /** {@code #} to {@code ######} then a space (or nothing): the heading's level, else 0. */
+    private static int headingLevel(String line) {
+        int at = skipIndent(line, 0), end = at;
+        while (end < line.length() && line.charAt(end) == '#') end++;
+        if (end == at || end - at > 6) return 0;
+        return end == line.length() || line.charAt(end) == ' ' || line.charAt(end) == '\t' ? end - at : 0;
+    }
+
+    /** Without the opening marker, nor a closing run of {@code #} after a space. */
+    private static String headingText(String line, int level) {
+        String s = line.substring(skipIndent(line, 0) + level).strip();
+        int hashes = s.length();
+        while (hashes > 0 && s.charAt(hashes - 1) == '#') hashes--;
+        if (hashes == 0 || s.charAt(hashes - 1) == ' ') s = s.substring(0, hashes).strip();
+        return s;
+    }
+
+    /**
+     * A whole line of three or more {@code -}, {@code *} or {@code _} (spaces between allowed):
+     * a thematic break. A line of text right above doesn't make it a heading's underline.
+     */
+    static boolean rule(String line) {
+        String s = line.strip();
+        if (s.length() < 3 || line.length() - line.stripLeading().length() > 3) return false;
+        char mark = s.charAt(0);
+        if (mark != '-' && mark != '*' && mark != '_') return false;
+        int count = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == mark) count++;
+            else if (ch != ' ' && ch != '\t') return false;
+        }
+        return count >= 3;
+    }
+
+    /**
+     * Where a {@code - }, {@code + } or {@code * } list marker starts, else -1. A {@code * } needs
+     * the stars after it to pair up: else it opens {@code * an action *}.
+     */
+    private static int bullet(String line) {
+        int at = 0;
+        while (at < line.length() && line.charAt(at) == ' ') at++;
+        if (at + 1 >= line.length() || line.charAt(at + 1) != ' ') return -1;
+        char mark = line.charAt(at);
+        if (mark == '*') return line.chars().skip(at + 1).filter(ch -> ch == '*').count() % 2 == 0 ? at : -1;
+        return mark == '-' || mark == '+' ? at : -1;
     }
 
     private static void line(Out out, String text, boolean live) {
@@ -133,10 +202,14 @@ final class Markup {
         out.span(new ForegroundColorSpan(St.EM), start, out.length());
         out.append('\n');
         if (code.endsWith("\n")) code = code.substring(0, code.length() - 1);
-        int body = out.length();
+        int body = out.length(), under = out.spans();
         if (code.isEmpty()) out.append(' ');
         for (int i = 0; i < code.length(); i++) code(out, code.charAt(i));
         out.span(new TypefaceSpan("monospace"), body, out.length());
+        // Under the warnings for hidden characters, which must stay red.
+        if (Highlight.markdown(label)) {
+            Highlight.markdown(out.from(body), (what, from, to) -> out.spanUnder(under, what, body + from, body + to));
+        }
         if (more) out.append('\n');
         out.span(new CodeBlock(code), start, out.length());
     }
@@ -211,12 +284,13 @@ final class Markup {
         int[] marks = new int[text.length()];
         int[] last = new int[CODE + 1];
         int[] count = new int[CODE + 1];
+        Map<Integer, Integer> closing = closingTicks(text);
         for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
             int mark;
             if (ch == '`') {
                 int length = run(text, i) - i;
-                int end = closingTicks(text, i + length, length);
+                int end = closing.getOrDefault(i, -1);
                 if (end < 0 && !live) {
                     i += length - 1;
                     continue;
@@ -246,15 +320,21 @@ final class Markup {
         return marks;
     }
 
-    /** Inline code closes with a run of exactly as many backticks as it opened with. */
-    private static int closingTicks(String text, int from, int length) {
-        int at = text.indexOf('`', from);
-        while (at >= 0) {
-            int end = run(text, at);
-            if (end - at == length) return at;
-            at = text.indexOf('`', end);
+    /**
+     * Inline code closes with the next run of exactly as many backticks as it opened with: for each
+     * run's start, that run's start. Found in one pass from the end, as searching from each run
+     * would be quadratic in a line of runs of all different lengths.
+     */
+    private static Map<Integer, Integer> closingTicks(String text) {
+        List<Integer> runs = new ArrayList<>();
+        for (int at = text.indexOf('`'); at >= 0; at = text.indexOf('`', run(text, at))) runs.add(at);
+        Map<Integer, Integer> closing = new HashMap<>(), nextOfLength = new HashMap<>();
+        for (int r = runs.size() - 1; r >= 0; r--) {
+            int at = runs.get(r), length = run(text, at) - at;
+            Integer next = nextOfLength.put(length, at);
+            if (next != null) closing.put(at, next);
         }
-        return -1;
+        return closing;
     }
 
     /** The first backtick toggles code, the rest of the run is hidden. */
@@ -335,8 +415,21 @@ final class Markup {
             return text.charAt(i);
         }
 
+        String from(int at) {
+            return text.substring(at);
+        }
+
         void span(Object span, int from, int to) {
             spans.add(new Span(span, from, to));
+        }
+
+        int spans() {
+            return spans.size();
+        }
+
+        /** Set before the spans from {@code index} on, so those draw over it. */
+        void spanUnder(int index, Object span, int from, int to) {
+            spans.add(index, new Span(span, from, to));
         }
 
         CharSequence build() {
@@ -344,6 +437,14 @@ final class Markup {
             for (Span s : spans) out.setSpan(s.what, s.from, s.to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             return out;
         }
+    }
+
+    /** Puts rendered text on screen; measured for a view set up differently, it's measured again there. */
+    static void show(TextView view, CharSequence text) {
+        if (text instanceof PrecomputedText p && !p.getParams().equals(view.getTextMetricsParams())) {
+            text = new SpannableString(text);
+        }
+        view.setText(text);
     }
 
     static CharSequence bold(String text) {

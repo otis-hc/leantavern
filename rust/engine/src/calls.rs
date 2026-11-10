@@ -11,9 +11,6 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-/// Secrets the app may set besides API keys ([`key_secret`]). They're stored apart from settings
-/// and never read back by the app.
-const SECRETS: [&str; 1] = ["proxy.password"];
 /// Messages loaded per page.
 const PAGE: usize = 100;
 /// Gallery images listed per page.
@@ -60,7 +57,7 @@ fn settings(store: &Store, method: &str, args: &Value) -> Result<Value> {
                 .strip_prefix("api.key.")
                 .and_then(key_secret)
                 .is_some();
-            if !api_key && !SECRETS.contains(&a.key.as_str()) {
+            if !api_key {
                 return Err(Error::Invalid(format!("unknown secret {}", a.key)));
             }
             store.set_secret(&a.key, a.value.trim())?;

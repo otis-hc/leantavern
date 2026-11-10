@@ -207,6 +207,8 @@ final class AiConfigPanel implements Shell.Panel {
         reply = f.numberField(REPLY, "300", false, () -> fitTokens(false));
         f.cells(new String[] {"Context size (tokens)", "Max response (tokens)"}, context, reply);
         f.note("0: unlimited. Otherwise the prompts and max response must fit the context.");
+        f.checkNote("openai.stream", "Streaming", true,
+                "Show the reply as it's written. Off, it arrives whole once done, so the network never sees its pieces' sizes and timing.");
 
         f.standout("Sampling");
         f.rangeBlock(new Form.Spec("openai.temp", "Temperature", 0, 2, 0.01, 1));

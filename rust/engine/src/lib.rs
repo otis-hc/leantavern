@@ -13,6 +13,7 @@ mod calls;
 mod config;
 mod error;
 mod generation;
+mod http;
 mod images;
 mod log;
 mod model;
@@ -20,16 +21,16 @@ mod picture;
 mod prompt;
 mod proxy;
 mod store;
+mod tokens;
 mod transfer;
 mod world;
 
+pub use api::trust;
 pub use error::{Error, Result};
 pub use store::KEY_BYTES;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-// Linked for SQLCipher, which calls into it from C: Rust never names it.
-use sqlcipher_fips as _;
 use std::fmt;
 use std::future::Future;
 use std::path::Path;
@@ -38,12 +39,18 @@ use store::{Owner, Store};
 use tokio::sync::watch;
 use zeroize::Zeroizing;
 
+/// Stack of each runtime thread, workers and blocking pool alike (Tokio's default: 2 MiB).
+const THREAD_STACK: usize = 6 * 1024 * 1024;
+
 /// The open data and everything that works on it: made by [`Engine::open`], driven by
 /// [`Engine::call`].
 pub struct Engine {
     store: Arc<Mutex<Store>>,
     runtime: tokio::runtime::Runtime,
     job: Arc<Mutex<Option<generation::Job>>>,
+    /// Held across each save of the reply in flight, taken before `job`: saves stay in order
+    /// while the stream and polls keep using `job`.
+    saving: Arc<Mutex<()>>,
     images: Arc<Mutex<Option<images::Job>>>,
     /// An uploaded image, sanitized, waiting to be cropped into an avatar.
     upload: Mutex<Option<Zeroizing<Vec<u8>>>>,
@@ -69,24 +76,24 @@ impl Engine {
     /// runtime can't start.
     pub fn open(dir: &Path, key: &[u8; KEY_BYTES]) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
-        let store = Store::open(&dir.join("tavern.db"), key)?;
+        let store = Store::open(&dir.join("tavern.tdb"), key)?;
         let debug = config::Config::load(&store)?.flag(DEBUG_LOG, false);
         let (closing, _) = watch::channel(false);
         let engine = Self {
             store: Arc::new(Mutex::new(store)),
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
+                .thread_stack_size(THREAD_STACK)
                 .enable_all()
                 .build()?,
             job: Arc::new(Mutex::new(None)),
+            saving: Arc::new(Mutex::new(())),
             images: Arc::new(Mutex::new(None)),
             upload: Mutex::new(None),
             log: Arc::new(log::Log::new(debug)),
             closing,
             progress: watch::channel(()).0,
         };
-        // Building o200k_base's tables takes a moment: do it before the first count needs it.
-        engine.runtime.spawn_blocking(|| prompt::count_tokens(""));
         Ok(engine)
     }
 
@@ -130,7 +137,7 @@ impl Engine {
     }
 
     /// Hands out bytes: a portable JSON or PNG document, a stored image, or an image's pixels for
-    /// the app to show ([`picture::pixels`]). Images are decoded after the database is let go.
+    /// the app to show (`picture::pixels`). Images are decoded after the database is let go.
     ///
     /// # Errors
     ///
@@ -331,14 +338,14 @@ struct Profile {
     images: bool,
 }
 
-/// Fills `dest` from AWS-LC's FIPS DRBG: the app's one source of randomness, the database key's
+/// Fills `dest` from glomar's generator: the app's one source of randomness, the database key's
 /// included.
 ///
 /// # Errors
 ///
-/// When the module refuses to draw.
+/// When the generator refuses to draw.
 pub fn random(dest: &mut [u8]) -> Result<()> {
-    aws_lc_rs::rand::fill(dest).map_err(|_| Error::Invalid("the random generator failed".into()))
+    glomar::rand::fill(dest).map_err(|_| Error::Invalid("the random generator failed".into()))
 }
 
 /// Whether the panic in progress is an image decoder's, which the engine turns into an error

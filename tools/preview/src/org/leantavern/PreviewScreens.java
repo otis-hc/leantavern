@@ -9,7 +9,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 
-/** The screens tools/preview renders, with the same sample chat as tools/st-capture/fixtures.js. */
+/** The screens tools/preview renders, with a sample chat. */
 public final class PreviewScreens {
     private PreviewScreens() {}
 
@@ -17,11 +17,30 @@ public final class PreviewScreens {
             + "outside.* \"You look soaked through, friend. Sit by the fire.\" *Marlo slides a bowl of stew across "
             + "the counter and nods at the empty stool.*";
 
+    private static final String MARKDOWN = """
+            ## The Lantern Inn
+            *He wipes the counter.* "Rooms are upstairs."
+            ---
+            ### On the menu
+            - Stew of the day, with **fresh** bread
+            - Cider
+              - warm or cold
+            > Pay before you sleep, friend.
+
+            Hello---Something, and Something ## Hello stay as they are.
+            * He shrugs. *
+            ```markdown
+            ## Notes
+            - **Bold** and *italic*, `code` and [a link](https://example.org)
+            > quoted
+            ---
+            ```""";
+
     public static List<String> names() {
         return List.of("chat", "ai-config", "api", "formatting", "world-info", "user-settings", "images",
                 "extensions", "persona", "persona-grid", "characters", "characters-grid", "character-edit", "options", "advanced-definitions", "about",
                 "welcome", "world-info-entry", "welcome-empty", "chat-edit", "chat-greeting", "locked", "locked-error",
-                "erase");
+                "erase", "chat-markdown");
     }
 
     public static View build(String screen, Context c) throws JSONException {
@@ -90,7 +109,9 @@ public final class PreviewScreens {
             app.character = marlo;
             app.chatId = 1;
             List<Model.Message> chat = new ArrayList<>();
-            if (screen.equals("chat-greeting")) {
+            if (screen.equals("chat-markdown")) {
+                chat.add(new Model.Message(1, "Marlo", false, false, List.of(MARKDOWN), 0, List.of(), List.of()));
+            } else if (screen.equals("chat-greeting")) {
                 chat.add(new Model.Message(1, "Marlo", false, false, List.of(GREETING,
                         "*Marlo looks up from the ledger.* \"Late for travelers. Room or a meal?\""), 1, List.of(), List.of()));
             } else {

@@ -5,6 +5,7 @@
 //! operation gets a fresh client, so nothing (connections, TLS sessions) links one to the next.
 
 use crate::error::{Error, Result};
+use crate::http::{Client, Host, Request, Response, Url, printable};
 use crate::log::{self, Log};
 use crate::proxy::Proxy;
 use rustls::crypto::CryptoProvider;
@@ -13,18 +14,28 @@ use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
 use std::fmt::Write;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
-use url::{Host, Url};
 use zeroize::Zeroizing;
 
 /// Bodies above this are refused: a misbehaving server can't fill the phone's memory.
 const MAX_BODY: usize = 8 << 20;
-/// How long a server may go silent mid-reply: a stalled one mustn't keep a reply, and with it the
-/// unlocked data, alive for good.
-const READ_IDLE: Duration = Duration::from_secs(300);
 /// An image reply carries its images as base64: up to four large ones fit.
 const MAX_IMAGE_BODY: usize = 48 << 20;
+/// The most text and reasoning a reply may bring, whatever `max_tokens` said: the app draws and
+/// saves it whole, so a server ignoring the limit mustn't be able to stall or exhaust either.
+const MAX_REPLY: usize = 1 << 20;
+/// The longest a reply may stream. A server trickling bytes in under the idle timeout would
+/// otherwise keep it, and the data left open for it, running for good.
+const MAX_REPLY_TIME: Duration = Duration::from_mins(30);
+/// How long a refusal's body may take: it only feeds the error message.
+const ERROR_BODY_TIME: Duration = Duration::from_secs(30);
+/// What a server's error message is cut to.
+const MAX_ERROR: usize = 300;
+/// Looking up a local name, which the system resolver could otherwise stall on for good.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
+/// The certificate authorities the device trusts, as [`trust`] last set them.
+static ROOTS: RwLock<Option<Arc<rustls::RootCertStore>>> = RwLock::new(None);
 
 /// The OpenAI-compatible server the user set up in the API panel.
 pub(crate) struct Backend {
@@ -77,6 +88,9 @@ pub(crate) struct Sampling {
     pub(crate) seed: i64,
     pub(crate) reasoning_effort: Option<Effort>,
     pub(crate) verbosity: Option<&'static str>,
+    /// Off: the reply comes as one JSON completion, so its pieces' sizes and timing never cross
+    /// the network.
+    pub(crate) stream: bool,
 }
 
 impl Default for Sampling {
@@ -88,6 +102,7 @@ impl Default for Sampling {
             seed: -1,
             reasoning_effort: None,
             verbosity: None,
+            stream: true,
         }
     }
 }
@@ -126,11 +141,11 @@ impl Effort {
 
 /// `OpenRouter` takes its own form of some parameters; the endpoint tells it apart.
 fn is_openrouter(url: &Url) -> bool {
-    url.host_str()
-        .is_some_and(|h| h == "openrouter.ai" || h.ends_with(".openrouter.ai"))
+    matches!(url.host(), Host::Domain(h) if h == "openrouter.ai" || h.ends_with(".openrouter.ai"))
 }
 
 /// A piece of the reply as it arrives.
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Delta<'a> {
     Text(&'a str),
     /// Reasoning, and the field (of [`REASONING_FIELDS`]) it came in.
@@ -140,11 +155,12 @@ pub(crate) enum Delta<'a> {
 /// Lists the server's models; with `images`, only those that make images ([`makes_images`]).
 pub(crate) async fn models(backend: &Backend, log: &Log, images: bool) -> Result<Vec<String>> {
     let (client, base) = connect(backend).await?;
+    let request = Request::new("GET", base.join("models"));
     // The app waits on this call: a server that never answers mustn't hold it up for good.
-    let request = client
-        .get(join(&base, "models"))
-        .timeout(Duration::from_secs(60));
-    let body = read(send(backend, request, log).await?, MAX_BODY).await?;
+    let body = within(Duration::from_secs(60), async {
+        read(send(&client, backend, request, log).await?, MAX_BODY).await
+    })
+    .await?;
     log.write("response body", || log::body(&body));
     let parsed: Value = serde_json::from_slice(&body)?;
     let mut ids: Vec<String> = parsed
@@ -255,17 +271,28 @@ pub(crate) async fn images(
     log: &Log,
 ) -> Result<Zeroizing<Vec<u8>>> {
     let (client, base) = connect(backend).await?;
-    let body = Zeroizing::new(serde_json::to_vec(body)?);
-    let request = client
-        .post(join(&base, "images/generations"))
-        .header("content-type", "application/json")
-        // Image models can take minutes, but not forever.
-        .timeout(Duration::from_secs(300))
-        .body(body.to_vec());
-    read(send(backend, request, log).await?, MAX_IMAGE_BODY).await
+    let mut request = Request::new("POST", base.join("images/generations"));
+    request.header(
+        "content-type",
+        Zeroizing::new("application/json".into()),
+        false,
+    )?;
+    request.body = Zeroizing::new(serde_json::to_vec(body)?);
+    // Image models can take minutes, but not forever.
+    within(Duration::from_secs(300), async {
+        read(send(&client, backend, request, log).await?, MAX_IMAGE_BODY).await
+    })
+    .await
 }
 
-/// Runs one chat completion, streamed, handing the reply to `on_delta` piece by piece.
+pub(crate) async fn within<T>(limit: Duration, work: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(limit, work)
+        .await
+        .map_err(|_| Error::Http("the server took too long".into()))?
+}
+
+/// Runs one chat completion, handing the reply to `on_delta` piece by piece as it streams, or
+/// whole once it's complete.
 pub(crate) async fn chat(
     backend: &Backend,
     messages: &[ChatMessage],
@@ -274,7 +301,13 @@ pub(crate) async fn chat(
     mut on_delta: impl FnMut(Delta<'_>),
 ) -> Result<()> {
     let (client, base) = connect(backend).await?;
-    let body = Zeroizing::new(serde_json::to_vec(&request_body(
+    let mut request = Request::new("POST", base.join("chat/completions"));
+    request.header(
+        "content-type",
+        Zeroizing::new("application/json".into()),
+        false,
+    )?;
+    request.body = Zeroizing::new(serde_json::to_vec(&request_body(
         &backend.model,
         messages,
         sampling,
@@ -282,29 +315,48 @@ pub(crate) async fn chat(
         backend.reasoning_field,
         is_openrouter(&base),
     ))?);
-    let request = client
-        .post(join(&base, "chat/completions"))
-        .header("content-type", "application/json")
-        .body(body.to_vec());
-    let response = send(backend, request, log).await?;
     let mut raw = log.on().then(|| Zeroizing::new(Vec::new()));
-    let result = events(response, &mut on_delta, raw.as_deref_mut()).await;
+    let result = within(MAX_REPLY_TIME, async {
+        let response = send(&client, backend, request, log).await?;
+        events(response, &mut on_delta, raw.as_deref_mut()).await
+    })
+    .await;
     if let Some(raw) = raw {
         log.write("response stream", || log::body(&raw));
     }
     result
 }
 
-/// Server-sent events: `data: {json}` lines, ending with `data: [DONE]`. The start of the raw
-/// stream is copied to `raw`, for the debug log.
+/// Where a reply stream stands after an event.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    More,
+    /// A choice gave its `finish_reason`: the reply is whole, though `[DONE]` may still follow.
+    Finished,
+    Done,
+}
+
+/// Server-sent events: `data: {json}` lines, ending with `data: [DONE]`, or with the connection
+/// once a choice has finished. A server that ignores `stream` sends one JSON completion instead,
+/// told apart by its opening `{`. The start of the raw stream is copied to `raw`, for the debug log.
 async fn events(
-    mut response: reqwest::Response,
+    mut response: Response,
     on_delta: &mut impl FnMut(Delta<'_>),
     mut raw: Option<&mut Vec<u8>>,
 ) -> Result<()> {
     let mut pending = Zeroizing::new(Vec::new());
     let mut total: usize = 0;
-    while let Some(chunk) = response.chunk().await? {
+    let mut finished = false;
+    let mut budget = MAX_REPLY;
+    // Undecided until the body's first visible byte.
+    let mut whole = None;
+    loop {
+        // Only the new bytes are searched, so a long line arriving in pieces isn't rescanned.
+        let mut from = pending.len();
+        if !response.chunk(&mut pending).await? {
+            break;
+        }
+        let chunk = pending.get(from..).unwrap_or_default();
         total = total.saturating_add(chunk.len());
         if total > MAX_BODY {
             return Err(Error::Invalid("reply too large".into()));
@@ -313,9 +365,15 @@ async fn events(
             let room = log::MAX_ENTRY.saturating_sub(raw.len());
             raw.extend(chunk.iter().take(room));
         }
-        // Only the new bytes are searched, so a long line arriving in pieces isn't rescanned.
-        let mut from = pending.len();
-        pending.extend_from_slice(&chunk);
+        if whole.is_none() {
+            whole = pending
+                .iter()
+                .find(|b| !b.is_ascii_whitespace())
+                .map(|&b| b == b'{');
+        }
+        if whole != Some(false) {
+            continue;
+        }
         let mut consumed = 0;
         while let Some(relative_end) = pending
             .get(from..)
@@ -323,8 +381,10 @@ async fn events(
         {
             let end = from.saturating_add(relative_end);
             let line = pending.get(consumed..=end).unwrap_or_default();
-            if handle_event(line, on_delta)? {
-                return Ok(());
+            match handle_event(line, &mut budget, on_delta)? {
+                Step::Done => return Ok(()),
+                Step::Finished => finished = true,
+                Step::More => {}
             }
             consumed = end.saturating_add(1);
             from = consumed;
@@ -333,31 +393,87 @@ async fn events(
             pending.drain(..consumed);
         }
     }
-    if !pending.trim_ascii().is_empty() && handle_event(&pending, on_delta)? {
+    if whole == Some(true) {
+        return completion(&pending, &mut budget, on_delta);
+    }
+    if !pending.trim_ascii().is_empty() {
+        match handle_event(&pending, &mut budget, on_delta)? {
+            Step::Done => return Ok(()),
+            Step::Finished => finished = true,
+            Step::More => {}
+        }
+    }
+    if finished {
         return Ok(());
     }
     Err(Error::Invalid("reply stream ended before [DONE]".into()))
 }
 
-fn handle_event(line: &[u8], on_delta: &mut impl FnMut(Delta<'_>)) -> Result<bool> {
+fn handle_event(
+    line: &[u8],
+    budget: &mut usize,
+    on_delta: &mut impl FnMut(Delta<'_>),
+) -> Result<Step> {
     let Some(data) = line.trim_ascii().strip_prefix(b"data:") else {
-        return Ok(false);
+        return Ok(Step::More);
     };
     let data = data.trim_ascii();
     if data == b"[DONE]" {
-        return Ok(true);
+        return Ok(Step::Done);
     }
     let event: Value = serde_json::from_slice(data)?;
     if let Some(e) = event.get("error") {
         return Err(Error::Invalid(format!("server error: {}", error_text(e))));
     }
     if let Some(delta) = event.pointer("/choices/0/delta") {
-        if let Some((r, field)) = reasoning(delta) {
-            on_delta(Delta::Reasoning(r, field));
-        }
-        on_delta(Delta::Text(text(delta)));
+        deliver(delta, budget, on_delta)?;
     }
-    Ok(false)
+    let finish = event.pointer("/choices/0/finish_reason");
+    Ok(if finish.is_some_and(|f| !f.is_null()) {
+        Step::Finished
+    } else {
+        Step::More
+    })
+}
+
+/// A reply that came whole, not streamed.
+fn completion(body: &[u8], budget: &mut usize, on_delta: &mut impl FnMut(Delta<'_>)) -> Result<()> {
+    let reply: Value = serde_json::from_slice(body)?;
+    if let Some(e) = reply.get("error") {
+        return Err(Error::Invalid(format!("server error: {}", error_text(e))));
+    }
+    let message = reply
+        .pointer("/choices/0/message")
+        .ok_or_else(|| Error::Invalid("the reply holds no message".into()))?;
+    deliver(message, budget, on_delta)
+}
+
+/// Hands on what `message` holds, taken from what's left of the reply's `budget`. Empty pieces
+/// (a role-only first event, a bare finish) are dropped: each delta costs the job's lock, a save
+/// and a poll's wake-up.
+fn deliver(
+    message: &Value,
+    budget: &mut usize,
+    on_delta: &mut impl FnMut(Delta<'_>),
+) -> Result<()> {
+    let reasoning = reasoning(message);
+    let text = text(message);
+    let size = text
+        .len()
+        .saturating_add(reasoning.map_or(0, |(r, _)| r.len()));
+    *budget = budget.checked_sub(size).ok_or_else(|| {
+        Error::Invalid(format!(
+            "the reply grew past {} MiB, more than a reply can be",
+            MAX_REPLY >> 20
+        ))
+    })?;
+    if let Some((r, field)) = reasoning {
+        on_delta(Delta::Reasoning(r, field));
+    }
+    if !text.is_empty() {
+        on_delta(Delta::Text(text));
+    }
+    Ok(())
 }
 
 fn text(message: &Value) -> &str {
@@ -367,10 +483,12 @@ fn text(message: &Value) -> &str {
         .unwrap_or_default()
 }
 
+/// The first reasoning field with something in it: some servers send another, empty, beside it.
 fn reasoning(message: &Value) -> Option<(&str, &'static str)> {
-    REASONING_FIELDS
-        .into_iter()
-        .find_map(|field| Some((message.get(field)?.as_str()?, field)))
+    REASONING_FIELDS.into_iter().find_map(|field| {
+        let r = message.get(field)?.as_str()?;
+        (!r.is_empty()).then_some((r, field))
+    })
 }
 
 /// The messages as sent. A last assistant message holding a `<thinking>` block is the model's
@@ -445,93 +563,93 @@ fn request_body(
     for key in &extra.exclude {
         body.remove(key);
     }
-    // Replies are only read as streams (and saved as they come): extra parameters can't turn it off.
-    body.insert("stream".into(), json!(true));
+    // How the reply is read: extra parameters can't change it.
+    body.insert("stream".into(), json!(s.stream));
     Value::Object(body)
 }
 
-fn authorize(
-    request: reqwest::RequestBuilder,
-    backend: &Backend,
-) -> Result<reqwest::RequestBuilder> {
-    if backend.key.is_empty() {
-        return Ok(request);
-    }
-    let value = Zeroizing::new(format!("Bearer {}", backend.key.trim()));
-    let mut header = reqwest::header::HeaderValue::from_str(&value)
-        .map_err(|_| Error::Invalid("the API key has characters a request can't carry".into()))?;
-    header.set_sensitive(true);
-    Ok(request.header(reqwest::header::AUTHORIZATION, header))
-}
-
 async fn send(
+    client: &Client<'_>,
     backend: &Backend,
-    request: reqwest::RequestBuilder,
+    mut request: Request,
     log: &Log,
-) -> Result<reqwest::Response> {
-    let mut request = authorize(request, backend)?;
-    for (name, value) in &backend.extra.headers {
-        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| Error::Invalid(format!("bad header name {name}")))?;
-        let mut value = reqwest::header::HeaderValue::from_str(value)
-            .map_err(|_| Error::Invalid(format!("bad value for header {name}")))?;
-        // Kept out of the debug log when it looks like a credential.
-        value.set_sensitive(sensitive_header(name.as_str()));
-        request = request.header(name, value);
+) -> Result<Response> {
+    if !backend.key.is_empty() {
+        let value = Zeroizing::new(format!("Bearer {}", backend.key.trim()));
+        request.header("authorization", value, true).map_err(|_| {
+            Error::Invalid("the API key has characters a request can't carry".into())
+        })?;
     }
-    let (client, request) = request.build_split();
-    let request = request?;
+    for (name, value) in &backend.extra.headers {
+        // Kept out of the debug log when it looks like a credential.
+        let sensitive = sensitive_header(&name.to_ascii_lowercase());
+        request.header(name, Zeroizing::new(value.clone()), sensitive)?;
+    }
     log.write("request", || describe(&request, backend.proxy.as_ref()));
-    let response = client.execute(request).await?;
-    let status = response.status();
+    let response = client.send(&request).await?;
+    let head = &response.head;
+    let status = format!("{} {}", head.status, head.reason);
     log.write("response", || {
-        let mut text = status.to_string();
-        for (name, value) in response.headers() {
-            let shown = if sensitive_header(name.as_str()) {
-                "[hidden]".into()
+        let mut text = status.clone();
+        for (name, value) in &head.headers {
+            let shown = if sensitive_header(name) {
+                "[hidden]"
             } else {
-                String::from_utf8_lossy(value.as_bytes())
+                value
             };
             let _ = write!(text, "\n{name}: {shown}");
         }
         text
     });
-    if status.is_success() {
+    if head.is_success() {
         return Ok(response);
     }
-    let body = read(response, MAX_BODY).await.unwrap_or_default();
+    let body = within(ERROR_BODY_TIME, read(response, MAX_BODY))
+        .await
+        .unwrap_or_default();
     log.write("response body", || log::body(&body));
     let detail = serde_json::from_slice::<Value>(&body)
         .ok()
         .and_then(|v| v.get("error").map(error_text))
-        .unwrap_or_else(|| String::from_utf8_lossy(&body).chars().take(300).collect());
+        .unwrap_or_else(|| printable(&String::from_utf8_lossy(&body), MAX_ERROR));
     Err(Error::Invalid(format!(
         "server answered {status}: {detail}"
     )))
 }
 
-/// The request as sent, minus what's marked sensitive (the API key).
-fn describe(request: &reqwest::Request, proxy: Option<&Proxy>) -> String {
-    let mut shown_url = request.url().clone();
-    if shown_url.query().is_some() {
-        shown_url.set_query(Some("[hidden]"));
-    }
-    shown_url.set_fragment(None);
-    let mut text = format!("{} {shown_url}", request.method());
+/// The request as sent, minus what's marked sensitive (the API key) and the URL's query.
+fn describe(request: &Request, proxy: Option<&Proxy>) -> String {
+    let url = &request.url;
+    let path = if url.path().is_empty() {
+        "/"
+    } else {
+        url.path()
+    };
+    let query = if url.query().is_some() {
+        "?[hidden]"
+    } else {
+        ""
+    };
+    let mut text = format!(
+        "{} {}://{}{path}{query}",
+        request.method,
+        url.scheme(),
+        url.authority()
+    );
     if let Some(p) = proxy {
-        let _ = write!(text, "\nvia proxy {}", p.address.as_str());
+        let _ = write!(text, "\nvia proxy {}", p.as_str());
     }
-    for (name, value) in request.headers() {
-        let shown = if value.is_sensitive() {
-            "[hidden]".into()
+    for header in &request.headers {
+        let shown = if header.sensitive {
+            "[hidden]"
         } else {
-            String::from_utf8_lossy(value.as_bytes())
+            header.value.as_str()
         };
-        let _ = write!(text, "\n{name}: {shown}");
+        let _ = write!(text, "\n{}: {shown}", header.name);
     }
-    if let Some(body) = request.body().and_then(reqwest::Body::as_bytes) {
+    if !request.body.is_empty() {
         text.push_str("\n\n");
-        text.push_str(&log::body(body));
+        text.push_str(&log::body(&request.body));
     }
     text
 }
@@ -543,25 +661,51 @@ fn sensitive_header(name: &str) -> bool {
 }
 
 fn error_text(e: &Value) -> String {
-    e.get("message")
+    let text = e
+        .get("message")
         .and_then(Value::as_str)
-        .map_or_else(|| e.to_string(), str::to_owned)
+        .map_or_else(|| e.to_string(), str::to_owned);
+    printable(&text, MAX_ERROR)
 }
 
-async fn read(mut response: reqwest::Response, max: usize) -> Result<Zeroizing<Vec<u8>>> {
+async fn read(mut response: Response, max: usize) -> Result<Zeroizing<Vec<u8>>> {
     let mut body = Zeroizing::new(Vec::new());
-    while let Some(chunk) = response.chunk().await? {
-        if body.len().saturating_add(chunk.len()) > max {
+    while response.chunk(&mut body).await? {
+        if body.len() > max {
             return Err(Error::Invalid("reply too large".into()));
         }
-        body.extend_from_slice(&chunk);
     }
     Ok(body)
 }
 
-/// TLS 1.3 only, AES-256-GCM only, FIPS-approved key exchange preferring post-quantum hybrids.
+/// Sets the certificate authorities TLS trusts: the device's, as DER certificates each preceded by
+/// its length (4 bytes, big-endian). Ones that don't parse are skipped; returns how many are kept.
+///
+/// # Errors
+///
+/// When `framed` isn't a sequence of length-prefixed certificates.
+pub fn trust(framed: &[u8]) -> Result<usize> {
+    let bad = || Error::Invalid("malformed certificate list".into());
+    let mut certificates = Vec::new();
+    let mut rest = framed;
+    while let Some((length, tail)) = rest.split_first_chunk::<4>() {
+        let length = usize::try_from(u32::from_be_bytes(*length)).map_err(|_| bad())?;
+        let (der, tail) = tail.split_at_checked(length).ok_or_else(bad)?;
+        certificates.push(rustls::pki_types::CertificateDer::from(der));
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(bad());
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    let (kept, _) = roots.add_parsable_certificates(certificates);
+    *ROOTS.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(roots));
+    Ok(kept)
+}
+
+/// TLS 1.3 only, AES-256-GCM only, key exchange preferring post-quantum hybrids.
 fn tls_provider() -> CryptoProvider {
-    use rustls::crypto::aws_lc_rs::{cipher_suite, default_provider, kx_group};
+    use glomar_rustls::{cipher_suite, default_provider, kx_group};
     CryptoProvider {
         cipher_suites: vec![cipher_suite::TLS13_AES_256_GCM_SHA384],
         kx_groups: vec![
@@ -576,46 +720,53 @@ fn tls_provider() -> CryptoProvider {
     }
 }
 
-/// TLS through rustls on AWS-LC's FIPS module, with Mozilla's roots compiled in: certificates the
-/// device trusts (user-added or MDM CAs) are never trusted here. No session resumption, so
-/// connections can't be linked. Refuses to run unless the whole configuration is FIPS.
+/// TLS through rustls on glomar, trusting the device's certificate authorities ([`trust`]). No
+/// session resumption, so connections can't be linked.
 fn tls_config() -> Result<rustls::ClientConfig> {
-    let roots = rustls::RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
+    let roots = ROOTS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| Error::Invalid("the device trusts no certificate authorities".into()))?;
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(tls_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| Error::Invalid(e.to_string()))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     tls.resumption = rustls::client::Resumption::disabled();
-    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    if !tls.fips() {
-        return Err(Error::Invalid("TLS isn't running in FIPS mode".into()));
-    }
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(tls)
 }
 
 /// The backend's checked base URL, and a client that reaches it the way [`endpoint`] allows.
-async fn connect(backend: &Backend) -> Result<(reqwest::Client, Url)> {
+async fn connect(backend: &Backend) -> Result<(Client<'_>, Url)> {
     let proxy = backend.proxy.as_ref();
     let base = endpoint(&backend.url, proxy)?;
-    let mut builder = client(proxy)?;
-    if base.scheme() == "http"
-        && proxy.is_none()
-        && let Some(Host::Domain(name)) = base.host()
-    {
-        let port = base.port_or_known_default().unwrap_or(80);
-        builder = builder.resolve_to_addrs(name, &local_addrs(name, port).await?);
-    }
-    Ok((builder.build()?, base))
+    let pinned = match base.host() {
+        Host::Domain(name) if base.scheme() == "http" && proxy.is_none() => {
+            local_addrs(name, base.port_or_default()).await?
+        }
+        _ => Vec::new(),
+    };
+    let tls = if base.scheme() == "https" {
+        Some(Arc::new(tls_config()?))
+    } else {
+        None
+    };
+    Ok((Client::new(tls, proxy, pinned), base))
 }
 
 /// The addresses of a name trusted as local for plain http, which carries the API key: all must
 /// be local, or a hostile network's DNS could send the key anywhere. They're pinned for the
 /// request, so it can't go to a later, different answer.
 async fn local_addrs(name: &str, port: u16) -> Result<Vec<SocketAddr>> {
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((name, port)).await?.collect();
+    let addrs: Vec<SocketAddr> =
+        tokio::time::timeout(LOOKUP_TIMEOUT, tokio::net::lookup_host((name, port)))
+            .await
+            .map_err(|_| Error::Http(format!("looking up {name} timed out")))?
+            .map_err(Error::Net)?
+            .collect();
     if addrs.is_empty() || !addrs.iter().all(|a| is_local(a.ip())) {
         return Err(Error::Invalid(format!(
             "{name} doesn't resolve to this device or the local network, so plain http to it is refused"
@@ -624,44 +775,14 @@ async fn local_addrs(name: &str, port: u16) -> Result<Vec<SocketAddr>> {
     Ok(addrs)
 }
 
-fn client(proxy: Option<&Proxy>) -> Result<reqwest::ClientBuilder> {
-    let tls = tls_config()?;
-    let builder = reqwest::Client::builder()
-        .tls_backend_preconfigured(tls)
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(READ_IDLE)
-        .redirect(reqwest::redirect::Policy::none())
-        .referer(false);
-    Ok(match proxy {
-        // SOCKS5 and HTTP proxy logins travel unencrypted (RFC 1929, RFC 9110 §11.7.1).
-        Some(p) if !p.user.is_empty() && !is_local_proxy(p) => {
-            return Err(Error::Invalid(
-                "the proxy's login would cross the network unencrypted: only a proxy on this \
-                 device or the local network may have one"
-                    .into(),
-            ));
-        }
-        Some(p) => builder.proxy(p.reqwest()?),
-        None => builder.no_proxy(),
-    })
-}
-
-/// `base` + `/path`, keeping the base's own path (`/v1`).
-fn join(base: &Url, path: &str) -> Url {
-    let mut url = base.clone();
-    let joined = format!("{}/{path}", base.path().trim_end_matches('/'));
-    url.set_path(&joined);
-    url
-}
-
 /// Accepts `https` anywhere. Plain `http` never crosses a network unencrypted: it may go straight
 /// to this device or the local network, where self-hosted backends usually run without TLS, or
 /// through a local proxy to Tor (`.onion`) and I2P (`.i2p`) addresses, whose own transport is
 /// end-to-end encrypted.
 pub(crate) fn endpoint(raw: &str, proxy: Option<&Proxy>) -> Result<Url> {
-    let url = Url::parse(raw.trim()).map_err(|e| Error::Invalid(format!("bad URL: {e}")))?;
+    let url = Url::parse(raw.trim())?;
     let tld = match url.host() {
-        Some(Host::Domain(d)) => tld(d),
+        Host::Domain(d) => tld(d),
         _ => "",
     };
     let overlay = tld == "onion" || tld == "i2p";
@@ -671,7 +792,7 @@ pub(crate) fn endpoint(raw: &str, proxy: Option<&Proxy>) -> Result<Url> {
              I2P: http://127.0.0.1:4444)"
         )));
     }
-    if !url.username().is_empty() || url.password().is_some() {
+    if url.has_login() {
         return Err(Error::Invalid(
             "put the API key in its own field, not in the URL".into(),
         ));
@@ -686,8 +807,8 @@ pub(crate) fn endpoint(raw: &str, proxy: Option<&Proxy>) -> Result<Url> {
         )),
         "http" if is_local_host(&url) && proxy.is_none() => Ok(url),
         "http" if is_local_host(&url) => Err(Error::Invalid(
-            "plain http to the local network would leave through the proxy unencrypted: skip the \
-             proxy for local addresses, or use https"
+            "plain http to the local network would leave through the proxy unencrypted: turn the \
+             proxy off for local servers, or use https"
                 .into(),
         )),
         "http" => Err(Error::Invalid(
@@ -698,32 +819,22 @@ pub(crate) fn endpoint(raw: &str, proxy: Option<&Proxy>) -> Result<Url> {
 }
 
 /// A proxy on this device or the local network, by its address. Of names, only `localhost` is
-/// trusted: reqwest resolves a proxy's name where [`local_addrs`] can't check it.
+/// trusted: a proxy's name is resolved where [`local_addrs`] doesn't check it.
 fn is_local_proxy(proxy: &Proxy) -> bool {
-    let Ok(url) = Url::parse(proxy.address.as_str()) else {
-        return false;
-    };
-    match url.host() {
-        Some(Host::Ipv4(ip)) => is_local(IpAddr::V4(ip)),
-        Some(Host::Ipv6(ip)) => is_local(IpAddr::V6(ip)),
-        // `socks5h` isn't a special scheme, so the url crate leaves its IPv4 addresses as names.
-        Some(Host::Domain(d)) => {
-            d.parse().is_ok_and(is_local) || d.strip_suffix('.').unwrap_or(d) == "localhost"
-        }
-        None => false,
+    match proxy.url.host() {
+        Host::Domain(d) => d.strip_suffix('.').unwrap_or(d) == "localhost",
+        ip => ip.ip().is_some_and(is_local),
     }
 }
 
 /// This device or the local network: a loopback, private or link-local address, or a
 /// `localhost`, `.local` or `.lan` name.
-pub(crate) fn is_local_host(url: &Url) -> bool {
+fn is_local_host(url: &Url) -> bool {
     match url.host() {
-        Some(Host::Ipv4(ip)) => is_local(IpAddr::V4(ip)),
-        Some(Host::Ipv6(ip)) => is_local(IpAddr::V6(ip)),
-        Some(Host::Domain(d)) => {
+        Host::Domain(d) => {
             d.strip_suffix('.').unwrap_or(d) == "localhost" || matches!(tld(d), "local" | "lan")
         }
-        None => false,
+        ip => ip.ip().is_some_and(is_local),
     }
 }
 
@@ -813,14 +924,6 @@ mod tests {
         );
     }
 
-    fn proxy(address: &str, user: &str) -> Proxy {
-        Proxy {
-            address: crate::proxy::Address::parse(address).unwrap(),
-            user: user.into(),
-            password: Zeroizing::default(),
-        }
-    }
-
     #[test]
     fn plain_http_never_crosses_a_network_unencrypted() {
         let mut rng = rand::rng();
@@ -828,8 +931,8 @@ mod tests {
             let port: u16 = rng.random_range(1..=u16::MAX);
             let (a, b, c): (u8, u8, u8) = rng.random();
             let first = rng.random_range(1..=9);
-            let local = proxy(&format!("socks5://10.{a}.{b}.1:9050"), "");
-            let remote = proxy(&format!("socks5://{first}.{c}.8.8:1080"), "");
+            let local = Proxy::parse(&format!("socks5://10.{a}.{b}.1:9050")).unwrap();
+            let remote = Proxy::parse(&format!("socks5://{first}.{c}.8.8:1080")).unwrap();
             let lan = format!("http://192.168.{a}.{b}:{port}/v1");
             let public = format!("http://{first}.{c}.8.8:{port}");
             assert!(endpoint(&lan, None).is_ok(), "{lan}");
@@ -845,8 +948,6 @@ mod tests {
                 let rooted = format!("https://{hidden}.{tld}.:{port}/v1");
                 assert!(endpoint(&rooted, None).is_err(), "{rooted}");
             }
-            let login = |p: &Proxy| client(Some(&proxy(p.address.as_str(), "user"))).is_ok();
-            assert!(login(&local) && !login(&remote));
         }
         assert!(endpoint("http://localhost:5001", None).is_ok());
         assert!(endpoint("http://localhost.:5001", None).is_ok());
@@ -856,8 +957,19 @@ mod tests {
     }
 
     #[test]
-    fn tls_runs_in_fips_mode() {
-        assert!(tls_config().is_ok());
+    fn trust_takes_only_framed_certificates_and_fails_closed() {
+        let mut rng = rand::rng();
+        let junk: Vec<u8> = (0..rng.random_range(1..200))
+            .map(|_| rng.random())
+            .collect();
+        let mut framed = u32::try_from(junk.len()).unwrap().to_be_bytes().to_vec();
+        framed.extend(&junk);
+        assert_eq!(trust(&framed).unwrap(), 0);
+        assert!(tls_config().is_err());
+        framed.pop();
+        assert!(trust(&framed).is_err());
+        framed.truncate(3);
+        assert!(trust(&framed).is_err());
     }
 
     #[test]
@@ -906,17 +1018,19 @@ mod tests {
         assert!(!openrouter("https://openrouter.ai.example.com/v1"));
 
         let temperature = rng.random_range(0.0..0.99);
+        let stream = rng.random();
         let changed = request_body(
             "m",
             &messages,
             &Sampling {
                 temperature,
+                stream,
                 ..Default::default()
             },
             &Extra {
                 body: Map::from_iter([
                     ("top_k".to_owned(), json!(40)),
-                    ("stream".to_owned(), json!(false)),
+                    ("stream".to_owned(), json!(!stream)),
                 ]),
                 exclude: vec!["max_tokens".into()],
                 headers: Vec::new(),
@@ -928,7 +1042,7 @@ mod tests {
         assert_eq!(changed.get("model"), Some(&json!("m")));
         assert_eq!(changed.get("top_k"), Some(&json!(40)));
         assert_eq!(changed.get("max_tokens"), None);
-        assert_eq!(changed.get("stream"), Some(&json!(true)));
+        assert_eq!(changed.get("stream"), Some(&json!(stream)));
         assert_eq!(changed.as_object().unwrap().len(), 5);
     }
 
@@ -964,22 +1078,87 @@ mod tests {
         assert_eq!(messages_json(&messages, &field), json!(messages));
     }
 
-    #[test]
-    fn stream_events_deliver_a_final_line_and_recognize_the_terminator() {
-        let mut text = String::new();
-        assert!(
-            !handle_event(
-                br#"data: {"choices":[{"delta":{"content":"last"}}]}"#,
-                &mut |delta| {
-                    if let Delta::Text(part) = delta {
-                        text.push_str(part);
-                    }
-                },
+    /// The reply `wire` streams (or holds whole), its text and reasoning joined.
+    async fn replied(wire: &[u8]) -> Result<(String, String)> {
+        let mut head = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+        head.extend_from_slice(wire);
+        let (mut server, client) = tokio::io::duplex(head.len());
+        tokio::io::AsyncWriteExt::write_all(&mut server, &head)
+            .await
+            .unwrap();
+        drop(server);
+        let response = crate::http::Response::over(client).await?;
+        let (mut text, mut thoughts) = (String::new(), String::new());
+        events(
+            response,
+            &mut |delta| match delta {
+                Delta::Text(t) | Delta::Reasoning(t, _) if t.is_empty() => panic!("empty delta"),
+                Delta::Text(t) => text.push_str(t),
+                Delta::Reasoning(r, _) => thoughts.push_str(r),
+            },
+            None,
+        )
+        .await?;
+        Ok((text, thoughts))
+    }
+
+    #[tokio::test]
+    async fn replies_end_on_done_on_a_finish_or_come_whole() {
+        let mut rng = rand::rng();
+        let mut word = || -> String {
+            (0..rng.random_range(1..20))
+                .map(|_| rng.random_range('a'..='z'))
+                .collect()
+        };
+        let (a, b, r) = (word(), word(), word());
+        let event = |delta: Value, finish: Value| {
+            format!(
+                "data: {}\n\n",
+                json!({"choices": [{"delta": delta, "finish_reason": finish}]})
             )
-            .unwrap()
+        };
+        let start = event(json!({"role": "assistant", "content": ""}), Value::Null)
+            + &event(
+                json!({"reasoning_content": "", "reasoning": r}),
+                Value::Null,
+            )
+            + ": keep-alive\n\n"
+            + &event(json!({"content": a}), Value::Null);
+        let done = format!(
+            "{start}{}data: [DONE]",
+            event(json!({"content": b}), Value::Null)
         );
-        assert_eq!(text, "last");
-        assert!(handle_event(b"data: [DONE]", &mut |_| {}).unwrap());
+        let finished = start.clone() + &event(json!({"content": b}), json!("stop"));
+        let expected = (format!("{a}{b}"), r.clone());
+        assert_eq!(replied(done.as_bytes()).await.unwrap(), expected);
+        assert_eq!(replied(finished.as_bytes()).await.unwrap(), expected);
+        assert!(replied(start.as_bytes()).await.is_err());
+
+        let whole =
+            json!({"choices": [{"message": {"content": format!("{a}{b}"), "reasoning": r}}]});
+        let whole = format!("\n {whole}");
+        assert_eq!(replied(whole.as_bytes()).await.unwrap(), expected);
+        let refused = json!({"error": {"message": a}}).to_string();
+        let error = replied(refused.as_bytes()).await.unwrap_err().to_string();
+        assert!(error.contains(&a), "{error}");
+
+        // A server ignoring max_tokens, and one dressing up its error.
+        let flood = event(
+            json!({"content": "x".repeat(MAX_REPLY / 2 + 1)}),
+            Value::Null,
+        );
+        let flood = format!("{}data: [DONE]", flood.repeat(2));
+        let error = replied(flood.as_bytes()).await.unwrap_err().to_string();
+        assert!(error.contains("MiB"), "{error}");
+        let spoof = format!(
+            "{a}\u{202E}\r\n{}",
+            "y".repeat(rng.random_range(MAX_ERROR..5000))
+        );
+        let error = error_text(&json!({ "message": spoof }));
+        assert_eq!(
+            error,
+            format!("{a}  {}", "y".repeat(MAX_ERROR - a.len() - 2))
+        );
     }
 
     #[test]
@@ -988,14 +1167,16 @@ mod tests {
         assert!(sensitive_header("x-api-key"));
         assert!(!sensitive_header("content-type"));
 
-        let request = client(None)
-            .unwrap()
-            .build()
-            .unwrap()
-            .get("https://example.com/v1?api_key=secret")
-            .build()
+        let mut request = Request::new(
+            "GET",
+            Url::parse("https://example.com/v1?api_key=secret").unwrap(),
+        );
+        request
+            .header("x-token", Zeroizing::new("hunter2".into()), true)
             .unwrap();
         let shown = describe(&request, None);
+        assert!(shown.starts_with("GET https://example.com/v1?[hidden]"));
+        assert!(!shown.contains("hunter2"));
         assert!(shown.contains("hidden"));
         assert!(!shown.contains("api_key"));
         assert!(!shown.contains("secret"));

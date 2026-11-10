@@ -49,6 +49,15 @@ final class UserSettingsPanel implements Shell.Panel {
                             shell.app.settings.put(MainActivity.SCREENSHOTS, on);
                             if (shell.c instanceof MainActivity activity) activity.allowScreenshots(on);
                         });
+        f.checkNote(Core.USER_CAS, "Trust user-added certificates", false,
+                "For your own servers with a CA you installed. Any app or profile able to add one "
+                        + "(work profile, MDM) could then read your API traffic.").setListener(on -> {
+                            shell.app.settings.put(Core.USER_CAS, on);
+                            Async.run(() -> {
+                                Core.trust(on);
+                                return null;
+                            }, null, e -> shell.error("Couldn't load the certificates: " + e.getMessage()));
+                        });
         App.Security security = shell.app.security;
         if (security == null) {
             f.note("Key protection is only available on the phone.");

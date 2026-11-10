@@ -27,7 +27,7 @@ prompt order, World Info activation. It differs in the ways listed below. Click 
 | Runtime | Node.js server + web UI in a browser | One Android app |
 | UI | HTML/CSS/JS | Native Android views, styled like SillyTavern |
 | Core logic | JavaScript, split between server and browser | Rust (`rust/engine`), called from Java through JNI (`rust/bridge`) |
-| Storage | JSON/JSONL/PNG files in a data folder | One encrypted SQLite (SQLCipher) database |
+| Storage | JSON/JSONL/PNG files in a data folder | One encrypted tachyon-db database |
 | Loading | Lazy | Lazy: lists hold summaries, a chat loads its latest page, and generation reads only what one request needs |
 | Plugins | Server plugins and third-party extensions | None (see [Won't be added](#wont-be-added)) |
 
@@ -55,7 +55,9 @@ the data ever leaves the device, and they cost storage on every message.
 
 **Data at rest**
 - Everything (characters, chats, personas, lorebooks, images, avatars, settings, API keys) lives in
-  one SQLCipher database. Images are never written anywhere else. Pages and the write-ahead log are encrypted. Temporary data stays in memory.
+  one tachyon-db file, every byte of it encrypted by glomar (AES-256-GCM-SIV, a key per commit, a
+  Merkle tree of page tags against swapped-in old pages). Images are never written anywhere else.
+  Nothing else is written, not even temporary data.
 - The database key is 32 random bytes, sealed with AES-256-GCM by a non-exportable Android Keystore
   key that only works while the phone is unlocked. On phones that have StrongBox, the key is kept
   there.
@@ -80,7 +82,7 @@ the data ever leaves the device, and they cost storage on every message.
   finishes and the lock comes on time. It has a *Lock now* button.
 - Crashes end the app silently. No crash reports are made, and nothing goes to logcat, because stack
   traces can contain chat text.
-- Memory that Rust frees is wiped first, and SQLCipher wipes its own memory.
+- Memory that Rust frees is wiped first, and the database wipes its keys and cached pages.
 
 **Debug log**
 - Off by default, kept in memory only, size-limited, and wiped when it's turned off.
@@ -96,8 +98,12 @@ the data ever leaves the device, and they cost storage on every message.
 - Only the sampler values you've moved off their neutral defaults are sent.
 - Each operation uses a fresh HTTP client, so connections and TLS sessions can't link one request to
   the next.
-- TLS runs on rustls with AWS-LC's FIPS module, trusting Mozilla's root certificates built into
-  the app. Certificates the phone trusts (user-added or MDM CAs) are not trusted.
+- TLS runs on rustls with glomar's constant-time pure-Rust crypto.
+- **Streaming can be turned off** (AI Response Configuration → Response). Streamed replies leak
+  through encryption: each piece's size and timing follow the tokens, which is enough to guess what
+  a reply says or is about (token-length and "Whisper Leak" side channels). Off, the reply comes as
+  one JSON response once it's complete, so an observer sees only its total size and how long it
+  took. Nothing shows until it's done.
 - **Plain `http` is refused** except to this device, the local network (`localhost`, private IPs,
   `.local`, `.lan`), or `.onion` / `.i2p` addresses.
 - **Proxies:** HTTP or SOCKS5, picked by the address's prefix (`http://`, `socks5://`, `socks5h://`)
@@ -112,8 +118,8 @@ the data ever leaves the device, and they cost storage on every message.
 <details>
 <summary><b>APIs</b>: Chat Completion, OpenAI-compatible</summary>
 
-- Supported: any server with OpenAI-style `GET /models` and `POST /chat/completions`, with
-  streaming. This covers OpenAI and most hosted and self-hosted backends (llama.cpp, KoboldCpp,
+- Supported: any server with OpenAI-style `GET /models` and `POST /chat/completions`, streamed
+  or not. This covers OpenAI and most hosted and self-hosted backends (llama.cpp, KoboldCpp,
   vLLM, Ollama, LM Studio, etc.) in their OpenAI-compatible mode.
 - Not supported: SillyTavern's Text Completion APIs and provider-specific modes. Text Completion
   presets and the samplers order list are left out, along with other settings that only apply there.
@@ -171,8 +177,8 @@ How images are kept safe:
 
 - **Chat**: send, stream, stop, regenerate, continue, swipes, edit in place, move and delete
   messages, rename, branches (and back to the parent chat), multiple chats per character, a
-  recent-chats list with pinning. Replies always stream, and are saved as they arrive, so a broken
-  stream or a crash keeps what came. Reasoning shows under "Thinking..." while it streams, then
+  recent-chats list with pinning. Replies stream (unless turned off), and are saved as they
+  arrive, so a broken stream or a crash keeps what came. Reasoning shows under "Thinking..." while it streams, then
   how long it took
 - **Characters**: create and edit V2 card fields, Advanced Definitions (prompt overrides, Character's
   Note at depth), tags, favorites, Tags as Folders, sorting and search, avatars (tap the avatar)
@@ -235,27 +241,24 @@ Compared with SillyTavern's User Settings:
 The APK is built from the plain Android SDK and NDK tools, without Gradle:
 
 ```sh
-export ANDROID_HOME=~/opt/android-sdk      # build-tools;35.0.1 and platforms;android-35
-export ANDROID_NDK_HOME=~/opt/android-ndk
-./build.sh                                 # → build/leantavern.apk (arm64)
+export ANDROID_HOME=/path/to/android-sdk # build-tools;35.0.1 and platforms;android-35
+export ANDROID_NDK_HOME=/path/to/ndk
+./build.sh                               # → build/leantavern.apk (arm64)
 ```
 
-- The TLS module (AWS-LC FIPS) needs **Go, CMake and Perl** to build.
-- On first run, a signing keystore is created at `~/.config/leantavern/release.jks` (or
-  `$LEANTAVERN_KEYSTORE`). **Keep it.** Updates must be signed with the same key.
-- `CARGO_TARGET_DIR` is honored, if you keep build output elsewhere.
+- The signing key lives in `keys/release.jks`, its password in `keys/release.jks.pass` (both
+  gitignored). **Back up both**: updates must be signed with the same key. The first build
+  needs `NEW_KEY=1` to create it; after that, a missing key stops the build instead of making a new one.
 - `JOBS` sets build parallelism (default 2).
 
 ### Previewing the UI without a device
 
 `tools/preview/render.sh [screen ...]` draws the app's screens with Android Studio's layout
 renderer (layoutlib, fetched once into `~/.cache` and pinned by SHA-256) to `build/render/app/`.
-If SillyTavern captures from `tools/st-capture` are present, each screen is also put side by side
-with SillyTavern's in `build/render/compare/`.
 
 ## License
 
-Licensed under the [0BSD license](LICENSE).
+Licensed under the [0BSD license](https://opensource.org/license/0bsd).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
 this project shall be licensed as above, without any additional terms or conditions.

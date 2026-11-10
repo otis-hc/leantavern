@@ -1,10 +1,10 @@
 //! The app's settings, stored as one flat JSON object (`{"openai.temp": 0.7, ...}`), read with
 //! types and defaults: a missing or malformed value is its default, never an error.
 
-use crate::api::{self, Backend, Extra, REASONING_FIELDS};
+use crate::api::{Backend, Extra, REASONING_FIELDS};
 use crate::error::{Error, Result};
 use crate::model::Persona;
-use crate::proxy::{Address, Proxy};
+use crate::proxy::Proxy;
 use crate::store::Store;
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -138,14 +138,8 @@ pub(crate) fn backend_for(store: &Store, id: &str) -> Result<Backend> {
     if url.trim().is_empty() {
         return Err(Error::Invalid("set the API URL first".into()));
     }
-    let skip_proxy = s.flag("proxy.skip_local", false)
-        && url::Url::parse(url.trim()).is_ok_and(|u| api::is_local_host(&u));
-    let proxy = if s.flag("proxy.enabled", false) && !skip_proxy {
-        Some(Proxy {
-            address: Address::parse(&s.text("proxy.address", ""))?,
-            user: s.text("proxy.user", ""),
-            password: store.secret("proxy.password")?.unwrap_or_default(),
-        })
+    let proxy = if s.flag("proxy.enabled", false) {
+        Some(Proxy::parse(&s.text("proxy.address", ""))?)
     } else {
         None
     };

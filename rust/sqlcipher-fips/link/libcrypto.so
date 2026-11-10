@@ -1,3 +1,0 @@
-/* An empty linker script. libsqlite3-sys always links "crypto" for SQLCipher, but SQLCipher's
-   crypto here is the AWS-LC FIPS provider in ../src, so this answers -lcrypto with nothing.
-   It's also the include directory libsqlite3-sys asks for: no OpenSSL headers are needed. */

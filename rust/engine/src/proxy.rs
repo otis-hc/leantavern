@@ -4,10 +4,8 @@
 //! gets the host name in its `CONNECT` request (RFC 9110 §9.3.6) and resolves it too.
 
 use crate::error::{Error, Result};
-use base64ct::{Base64, Encoding};
+use crate::http::Url;
 use serde_json::{Value, json};
-use url::Url;
-use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -45,14 +43,15 @@ const PORTS: [(u16, Kind); 8] = [
 
 /// Where the proxy is: `socks5h://host:port` or `http://host:port`, never with credentials.
 #[derive(Debug)]
-pub(crate) struct Address {
+pub(crate) struct Proxy {
     pub(crate) kind: Kind,
-    url: String,
+    pub(crate) url: Url,
+    text: String,
     /// The kind came from the port, not a scheme.
     guessed: bool,
 }
 
-impl Address {
+impl Proxy {
     pub(crate) fn parse(raw: &str) -> Result<Self> {
         let raw = raw.trim();
         let (scheme, rest) = raw
@@ -60,28 +59,24 @@ impl Address {
             .map_or((None, raw), |(s, r)| (Some(s), r));
         let parsed = Url::parse(&format!("socks5h://{rest}"))
             .map_err(|e| Error::Invalid(format!("bad proxy address: {e}")))?;
-        if !parsed.username().is_empty() || parsed.password().is_some() {
+        if parsed.has_login() {
             return Err(Error::Invalid(
-                "put the proxy's username and password in their own fields, not in the address"
-                    .into(),
+                "the proxy address can't hold a login".into(),
             ));
         }
-        let (Some(host), Some(port)) = (parsed.host_str(), parsed.port()) else {
+        let Some(port) = parsed.port() else {
             return Err(Error::Invalid(
                 "the proxy address needs a host and a port".into(),
             ));
         };
-        if !matches!(parsed.path(), "" | "/")
-            || parsed.query().is_some()
-            || parsed.fragment().is_some()
-        {
+        if !matches!(parsed.path(), "" | "/") || parsed.query().is_some() || rest.contains('#') {
             return Err(Error::Invalid("the proxy address is only host:port".into()));
         }
         let kind = match scheme.map(str::to_ascii_lowercase).as_deref() {
             Some("socks5" | "socks5h" | "socks") => Kind::Socks5,
             Some("http") => Kind::Http,
             Some("socks4" | "socks4a") => {
-                return Err(Error::Invalid("SOCKS4 has no passwords and no IPv6: use socks5://".into()));
+                return Err(Error::Invalid("SOCKS4 has no IPv6: use socks5://".into()));
             }
             Some("https") => {
                 return Err(Error::Invalid(
@@ -102,52 +97,21 @@ impl Address {
         };
         Ok(Self {
             kind,
-            url: format!("{}://{host}:{port}", kind.scheme()),
+            text: format!("{}://{}:{port}", kind.scheme(), parsed.host()),
+            url: parsed,
             guessed: scheme.is_none(),
         })
     }
 
     pub(crate) fn as_str(&self) -> &str {
-        &self.url
-    }
-}
-
-pub(crate) struct Proxy {
-    pub(crate) address: Address,
-    pub(crate) user: String,
-    pub(crate) password: Zeroizing<String>,
-}
-
-impl Proxy {
-    /// The proxy with its login, as reqwest takes it. SOCKS5 sends the login as it is (RFC 1929);
-    /// an HTTP proxy's goes in a `Proxy-Authorization: Basic` header (RFC 7617), encoded here in
-    /// constant time rather than by the HTTP stack.
-    pub(crate) fn reqwest(&self) -> Result<reqwest::Proxy> {
-        if self.user.is_empty() {
-            return Ok(reqwest::Proxy::all(self.address.as_str())?);
-        }
-        let bad = || Error::Invalid("bad proxy credentials".into());
-        if self.address.kind == Kind::Socks5 {
-            let mut url = Url::parse(self.address.as_str()).map_err(|_| bad())?;
-            url.set_username(&self.user).map_err(|()| bad())?;
-            url.set_password(Some(&self.password)).map_err(|()| bad())?;
-            return Ok(reqwest::Proxy::all(
-                Zeroizing::new(String::from(url)).as_str(),
-            )?);
-        }
-        let login = Zeroizing::new(format!("{}:{}", self.user, self.password.as_str()));
-        let encoded = Zeroizing::new(Base64::encode_string(login.as_bytes()));
-        let value = Zeroizing::new(format!("Basic {}", encoded.as_str()));
-        let mut header = reqwest::header::HeaderValue::from_str(&value).map_err(|_| bad())?;
-        header.set_sensitive(true);
-        Ok(reqwest::Proxy::all(self.address.as_str())?.custom_http_auth(header))
+        &self.text
     }
 }
 
 /// What the app shows under the address field: how it will be used, or why it can't be.
 pub(crate) fn describe(raw: &str) -> Value {
-    match Address::parse(raw) {
-        Ok(a) => json!({"kind": a.kind.label(), "url": a.url, "guessed": a.guessed}),
+    match Proxy::parse(raw) {
+        Ok(a) => json!({"kind": a.kind.label(), "url": a.text, "guessed": a.guessed}),
         Err(e) => json!({"error": e.to_string()}),
     }
 }
@@ -169,35 +133,35 @@ mod tests {
             );
             let port: u16 = rng.random_range(1..=u16::MAX);
             for scheme in ["socks5", "socks5h", "SOCKS5", "socks"] {
-                let a = Address::parse(&format!(" {scheme}://{host}:{port} ")).unwrap();
+                let a = Proxy::parse(&format!(" {scheme}://{host}:{port} ")).unwrap();
                 assert_eq!(
                     (a.kind, a.as_str()),
                     (Kind::Socks5, format!("socks5h://{host}:{port}").as_str())
                 );
             }
-            let http = Address::parse(&format!("http://{host}:{port}/")).unwrap();
+            let http = Proxy::parse(&format!("http://{host}:{port}/")).unwrap();
             assert_eq!(http.as_str(), format!("http://{host}:{port}"));
             for bad in ["socks4", "https", "ftp"] {
                 assert!(
-                    Address::parse(&format!("{bad}://{host}:{port}")).is_err(),
+                    Proxy::parse(&format!("{bad}://{host}:{port}")).is_err(),
                     "{bad}"
                 );
             }
-            assert!(Address::parse(&format!("socks5://u:p@{host}:{port}")).is_err());
-            assert!(Address::parse(&format!("socks5://{host}")).is_err());
+            assert!(Proxy::parse(&format!("socks5://u:p@{host}:{port}")).is_err());
+            assert!(Proxy::parse(&format!("socks5://{host}")).is_err());
         }
     }
 
     #[test]
     fn bare_addresses_take_their_kind_from_well_known_ports() {
         for (port, kind) in PORTS {
-            let a = Address::parse(&format!("127.0.0.1:{port}")).unwrap();
+            let a = Proxy::parse(&format!("127.0.0.1:{port}")).unwrap();
             assert_eq!((a.kind, a.guessed), (kind, true));
         }
         let unknown = rand::rng().random_range(10_000..=u16::MAX);
-        assert!(Address::parse(&format!("[::1]:{unknown}")).is_err());
+        assert!(Proxy::parse(&format!("[::1]:{unknown}")).is_err());
         assert_eq!(
-            Address::parse("[::1]:9050").unwrap().as_str(),
+            Proxy::parse("[::1]:9050").unwrap().as_str(),
             "socks5h://[::1]:9050"
         );
     }

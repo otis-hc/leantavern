@@ -22,13 +22,7 @@ carry their own copyright and license notices, as Font Awesome's attribution ter
 | Launcher icon and logo (tavern mug) | Hacer | [LICENSE](LICENSE) |
 | `tools/preview/assets/img/sample-avatar.png` (preview tool only, not in the APK) | Generated for this project | [LICENSE](LICENSE) |
 
-## Native libraries compiled into the app
-
-| Work | Author | License | Included through |
-|---|---|---|---|
-| **SQLCipher** | Copyright (c) 2008-2020 Zetetic LLC | BSD-3-Clause | `libsqlite3-sys`(bundled) |
-| **SQLite** | D. Richard Hipp and contributors | Public domain | inside SQLCipher |
-| **AWS-LC** | Amazon.com, Inc. or its affiliates; the BoringSSL and OpenSSL authors | ISC AND (Apache-2.0 OR ISC) | `aws-lc-rs` |
+## Code compiled into the app
 
 The app's License & Credits page (User Settings → About LeanTavern) carries this and every other
 notice the licenses of the built-in code ask for; `scripts/credits.py` writes it from the lockfile

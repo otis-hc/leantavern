@@ -402,7 +402,7 @@ const BLANK_PNG: &[u8] = &[
     0, 1, 255, 114, 156, 82, 103, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
 
-const PRESET_KEYS: [&str; 24] = [
+const PRESET_KEYS: [&str; 25] = [
     "openai.continue_nudge_prompt",
     "openai.continue_postfix",
     "openai.continue_prefill",
@@ -423,6 +423,7 @@ const PRESET_KEYS: [&str; 24] = [
     "openai.scenario_format",
     "openai.seed",
     "openai.squash_system_messages",
+    "openai.stream",
     "openai.temp",
     "openai.top_p",
     "openai.verbosity",
@@ -508,8 +509,10 @@ pub(crate) fn export_preset(store: &Store, name: &str) -> Result<Value> {
         "openai.max_tokens",
         "openai_max_tokens",
     );
-    // Always on here; a SillyTavern that loads the preset streams too.
-    output.insert("stream_openai".into(), json!(true));
+    output.insert(
+        "stream_openai".into(),
+        preset.get("openai.stream").cloned().unwrap_or(json!(true)),
+    );
     export_mapped(preset, &mut output, "openai.temp", "temperature");
     export_mapped(preset, &mut output, "openai.top_p", "top_p");
     export_mapped(preset, &mut output, "openai.seed", "seed");
@@ -706,6 +709,7 @@ fn import_sillytavern_preset(input: &Map<String, Value>, output: &mut Map<String
         ("continue_nudge_prompt", "openai.continue_nudge_prompt"),
         ("continue_prefill", "openai.continue_prefill"),
         ("squash_system_messages", "openai.squash_system_messages"),
+        ("stream_openai", "openai.stream"),
     ] {
         if let Some(value) = input.get(source) {
             output.insert(target.into(), value.clone());

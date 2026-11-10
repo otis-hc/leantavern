@@ -6,22 +6,18 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-aws-lc-rs = { version = "1", default-features = false, features = ["fips"] }
-base16ct = "1"
 base64ct = { version = "1", features = ["alloc"] }
+glomar = "0.2"
+glomar-rustls = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 regex = "1"
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "socks"] }
-rusqlite = { version = "0.40", features = ["bundled-sqlcipher"] }
-rustls = { version = "0.23", default-features = false, features = ["fips", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlcipher-fips = { path = "../sqlcipher-fips" }
-tiktoken-rs = "0.12"
-tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
-url = "2"
-webpki-roots = "1"
+tachyon-db = { version = "0.1", features = ["glomar"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false }
 zeroize = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
@@ -54,7 +50,7 @@ arithmetic_side_effects = "deny"
 as_conversions = "deny"
 # Contradicts rustc's unreachable_pub, which wants pub(crate) in private modules.
 redundant_pub_crate = "allow"
-# Duplicates inside dependencies (reqwest, rusqlite, tiktoken-rs), not fixable here.
+# Duplicates inside dependencies, not fixable here.
 multiple_crate_versions = "allow"
 
 [lints.rustdoc]

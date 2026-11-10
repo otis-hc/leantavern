@@ -17,7 +17,7 @@ TARGET = "aarch64-linux-android"
 NO_NOTICE = ("0BSD", "Unlicense", "Zlib", "CC0-1.0")
 # Ship their license text as is (grouped when crates share one).
 FULL_TEXT = ("ISC", "BSD-3-Clause", "Apache-2.0", "Unicode-3.0", "CDLA-Permissive-2.0")
-OWN = {"bridge", "engine", "sqlcipher-fips"}
+OWN = {"bridge", "engine"}
 
 RULE = "\n" + "─" * 40 + "\n"
 
@@ -72,9 +72,7 @@ def main(out):
             continue
         name, lic = f"{pkg['name']} {pkg['version']}", (pkg["license"] or "").replace("/", " OR ")
         options = re.findall(r"[A-Za-z0-9.\-]+", lic)
-        if pkg["name"].startswith("aws-lc"):
-            notice(read(license_file(pkg, "LICENSE")), f"AWS-LC, through {name}")
-        elif "AND" not in lic and any(o in NO_NOTICE for o in options):
+        if "AND" not in lic and any(o in NO_NOTICE for o in options):
             named.append(name)
         elif "MIT" in options:
             path = license_file(pkg, "LICENSE-MIT", "LICENSE-MIT.md", "LICENSE.txt", "LICENSE.md", "LICENSE")
@@ -88,19 +86,14 @@ def main(out):
             sys.exit(f"credits.py: no rule for {name} ({lic})")
         if third_party := license_file(pkg, "LICENSE-THIRD-PARTY"):
             notice(read(third_party), f"Third-party code in {name}")
-        if pkg["name"] == "libsqlite3-sys":
-            sqlcipher = read(license_file(pkg, "sqlcipher/LICENSE"))
 
     rustc = subprocess.check_output(["rustc", "-V"], text=True).split()[1]
     mit.append((f"Rust standard library {rustc} (std, core, alloc)", ["Copyright (c) The Rust Project Contributors"]))
-    mit.append(("OpenAI's tiktoken encodings, built in through tiktoken-rs", ["Copyright (c) 2022 OpenAI, Shantanu Jain"]))
     mit.sort(key=lambda m: m[0].lower())
 
     parts = ["LeanTavern is free software under the 0BSD license, below. It is built on the work that "
              "follows; each part is used under its own license, and the notices those licenses ask for "
              "are included.\n\n" + read("LICENSE")]
-    parts.append("SQLCipher, built into the app through libsqlite3-sys\n\n" + sqlcipher)
-    parts.append("SQLite, inside SQLCipher, is in the public domain. https://sqlite.org")
     for text, titles in texts.items():
         parts.append(", ".join(titles) + "\n\n" + text)
 
