@@ -18,7 +18,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * SillyTavern's tags: the registry ("tags" setting: name, color, folder type, hidden on cards, in
+ * Tags: the registry ("tags" setting: name, color, folder type, hidden on cards, in
  * sort order), the filter states, the tag chip, and the "Manage tags" popup. Cards keep their tags
  * by name, as V2 cards do.
  */
@@ -97,7 +97,7 @@ final class Tags {
         return app.settings.object(FILTER).optInt(key);
     }
 
-    /** Off, selected, excluded, off... as SillyTavern's three-state filter tags. */
+    /** Off, selected, excluded, off...: three-state filter tags. */
     static void cycle(App app, String key) {
         setState(app, key, switch (state(app, key)) {
             case 0 -> 1;
@@ -123,17 +123,17 @@ final class Tags {
     // --- Views ---
 
     /**
-     * A {@code .tag}: rounded label in the tag's color, with an optional action icon. A selected
+     * A tag: rounded label in the tag's color, with an optional action icon. A selected
      * filter shows brighter, an excluded one struck through.
      */
     static TextView chip(Shell shell, Tag tag, char icon, int state, Runnable action) {
         var c = shell.c;
         CharSequence label = icon == 0 ? tag.name() : TextUtils.concat(tag.name(), "  ", Markup.icon(icon));
-        TextView t = Ui.text(c, label, St.FONT * 0.85f, St.BODY);
-        int fill = tag.color() != 0 ? tag.color() : St.BLACK50;
-        t.setBackground(Ui.box(c, state == 1 ? St.WHITE30 : fill, 12));
+        TextView t = Ui.text(c, label, Fluff.FONT * 0.85f, Fluff.BODY);
+        int fill = tag.color() != 0 ? tag.color() : Fluff.BLACK50;
+        t.setBackground(Ui.box(c, state == 1 ? Fluff.WHITE30 : fill, 12));
         if (state == -1) t.setPaintFlags(t.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
-        if (state != 0) t.setTextColor(state == 1 ? St.GOLDEN : St.RED_WARNING);
+        if (state != 0) t.setTextColor(state == 1 ? Fluff.GOLDEN : Fluff.RED_WARNING);
         t.setPadding(Ui.dp(c, 8), Ui.dp(c, 3), Ui.dp(c, 8), Ui.dp(c, 3));
         return action == null ? t : Ui.clickable(t, action);
     }
@@ -141,7 +141,8 @@ final class Tags {
     /** An icon-only filter or action chip ({@code ACTIONABLE_TAGS}). */
     static TextView action(Shell shell, char icon, int color, int state, Runnable action) {
         var c = shell.c;
-        TextView t = Ui.icon(c, icon, St.FONT * 0.85f, state == 0 ? St.BODY : state == 1 ? St.GOLDEN : St.RED_WARNING);
+        int glyph = state == 0 ? Fluff.BODY : state == 1 ? Fluff.GOLDEN : Fluff.RED_WARNING;
+        TextView t = Ui.icon(c, icon, Fluff.FONT * 0.85f, glyph);
         t.setBackground(Ui.box(c, color, 12));
         t.setPadding(Ui.dp(c, 9), Ui.dp(c, 5), Ui.dp(c, 9), Ui.dp(c, 5));
         return Ui.clickable(t, action);
@@ -149,7 +150,7 @@ final class Tags {
 
     // --- Manage tags ---
 
-    /** {@code #tag_view_list}: every tag to rename, recolor, make a folder, hide on cards, delete or reorder. */
+    /** Every tag to rename, recolor, make a folder, hide on cards, delete or reorder. */
     static void manage(Shell shell, Runnable changed) {
         var c = shell.c;
         App app = shell.app;
@@ -167,13 +168,13 @@ final class Tags {
                     changed.run();
                 })), Ui.buttonMargins(c));
         body.addView(tools);
-        body.addView(Ui.text(c, "Drag to reorder. Folder button: none → open → closed.", St.FONT * 0.8f, St.EM),
+        body.addView(Ui.text(c, "Drag to reorder. Folder button: none → open → closed.", Fluff.FONT * 0.8f, Fluff.EM),
                 Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
         body.addView(rows, Ui.fill());
         fill[0] = () -> {
             rows.removeAllViews();
             List<Tag> tags = all(app);
-            if (tags.isEmpty()) rows.addView(Ui.text(c, "No tags yet.", St.FONT, St.EM));
+            if (tags.isEmpty()) rows.addView(Ui.text(c, "No tags yet.", Fluff.FONT, Fluff.EM));
             for (Tag t : tags) rows.addView(manageRow(shell, t, rows, () -> {
                 fill[0].run();
                 changed.run();
@@ -189,7 +190,7 @@ final class Tags {
         LinearLayout r = Ui.row(c);
         r.setTag(t.name());
         r.setPadding(0, Ui.dp(c, 3), 0, Ui.dp(c, 3));
-        TextView grip = Ui.icon(c, Icon.GRIP, 16, St.BODY);
+        TextView grip = Ui.icon(c, Icon.GRIP, 16, Fluff.BODY);
         grip.setAlpha(0.6f);
         grip.setPadding(Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 8), Ui.dp(c, 6));
         Drag.reorder(grip, r, rows, () -> {
@@ -204,7 +205,7 @@ final class Tags {
         });
         r.addView(grip);
         View swatch = new View(c);
-        swatch.setBackground(Ui.box(c, t.color() != 0 ? t.color() : St.BLACK50, 10));
+        swatch.setBackground(Ui.box(c, t.color() != 0 ? t.color() : Fluff.BLACK50, 10));
         Ui.clickable(swatch, () -> pickColor(shell, color -> {
             replace(app, t.name(), new Tag(t.name(), color, t.folder(), t.hidden()));
             changed.run();
@@ -251,7 +252,7 @@ final class Tags {
         grid.setGravity(Gravity.CENTER);
         for (int color : COLORS) {
             View swatch = new View(c);
-            swatch.setBackground(Ui.box(c, color != 0 ? color : St.BLACK50, 14));
+            swatch.setBackground(Ui.box(c, color != 0 ? color : Fluff.BLACK50, 14));
             Ui.clickable(swatch, () -> {
                 shell.root.dismiss();
                 picked.accept(color);

@@ -44,7 +44,7 @@ public final class PreviewScreens {
     }
 
     public static View build(String screen, Context c) throws JSONException {
-        St.loadFonts(c);
+        Fluff.loadFonts(c);
         switch (screen) {
             case "locked" -> {
                 return page(c, LockScreen.locked(c, null, () -> {}, () -> {}));
@@ -176,7 +176,7 @@ public final class PreviewScreens {
     /** As the activity shows it, on the theme's background. */
     private static View page(Context c, View content) {
         android.widget.FrameLayout host = new android.widget.FrameLayout(c);
-        host.setBackgroundColor(St.BLUR_TINT);
+        host.setBackgroundColor(Fluff.BLUR_TINT);
         host.addView(content, new android.widget.FrameLayout.LayoutParams(-1, -1));
         return host;
     }

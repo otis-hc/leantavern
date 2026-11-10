@@ -4,7 +4,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * The user's settings as one flat JSON object, keyed like SillyTavern's ({@code openai.temp},
+ * The user's settings as one flat JSON object, keyed by dotted paths ({@code openai.temp},
  * {@code power_user.chat_display}). Every change is handed to {@code onChange} to be saved.
  */
 final class Settings {

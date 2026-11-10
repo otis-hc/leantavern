@@ -1,5 +1,5 @@
-//! Data shared with the app as JSON. Field names follow `SillyTavern`'s (and the V2 character card's
-//! and lorebook's), so cards, chats and worlds import without renaming.
+//! Data shared with the app as JSON. Field names follow the V2 character card's and lorebook's
+//! portable formats, so cards, chats and worlds import without renaming.
 
 use crate::api::Role;
 use serde::{Deserialize, Serialize};
@@ -63,7 +63,7 @@ pub(crate) struct CharacterSummary {
     pub(crate) chats: i64,
     /// When it was last chatted with, relative to the others (higher: more recent; 0: never).
     pub(crate) recent: i64,
-    /// The card's stored (packed) size in bytes, for sorting by tokens as `SillyTavern` does.
+    /// The card's stored (packed) size in bytes, for sorting by tokens.
     pub(crate) size: i64,
 }
 
@@ -134,6 +134,26 @@ impl Message {
         self.swipes.push(text);
         self.swipe_id = self.swipes.len().saturating_sub(1);
     }
+
+    /// Drops one swipe with its reasoning, keeping the shown one where it can; the next takes a
+    /// dropped shown swipe's place. `false` (nothing changed) for the only swipe or a missing one.
+    pub(crate) fn remove_swipe(&mut self, index: usize) -> bool {
+        if self.swipes.len() < 2 || index >= self.swipes.len() {
+            return false;
+        }
+        self.swipes.remove(index);
+        if index < self.reasoning.len() {
+            self.reasoning.remove(index);
+        }
+        if index < self.thought_ms.len() {
+            self.thought_ms.remove(index);
+        }
+        if self.swipe_id > index {
+            self.swipe_id = self.swipe_id.saturating_sub(1);
+        }
+        self.swipe_id = self.swipe_id.min(self.swipes.len().saturating_sub(1));
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -199,7 +219,7 @@ pub(crate) enum Position {
     AfterChar,
     BeforeExamples,
     AfterExamples,
-    /// Around the Author's Note, which sits `SillyTavern`'s default 4 messages deep.
+    /// Around the Author's Note, which sits 4 messages deep by default.
     BeforeAuthorsNote,
     AfterAuthorsNote,
     /// Into the chat history, `depth` messages from the end, as `role`.
@@ -276,13 +296,13 @@ pub(crate) enum Source {
     CreatorNotes,
 }
 
-/// A `SillyTavern` World Info entry. `None` overrides fall back to the global setting.
+/// A World Info entry. `None` overrides fall back to the global setting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct LoreEntry {
     pub(crate) id: i64,
     pub(crate) book_id: i64,
-    /// The entry's title ("memo" in `SillyTavern`'s editor).
+    /// The entry's title ("memo" in the editor).
     pub(crate) comment: String,
     pub(crate) keys: Vec<String>,
     /// The optional filter, combined by `logic`; ignored when empty.

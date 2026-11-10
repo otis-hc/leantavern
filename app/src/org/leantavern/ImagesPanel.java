@@ -21,7 +21,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * The top bar's image drawer, where SillyTavern has Backgrounds: generate images through one of the
+ * The top bar's image drawer: generate images through one of the
  * connections, and the gallery of what was made.
  */
 final class ImagesPanel implements Shell.Panel {
@@ -114,8 +114,8 @@ final class ImagesPanel implements Shell.Panel {
     }
 
     private void tab(boolean generating) {
-        generateTab.setBackground(Ui.box(c, generating ? St.GREY30 : St.BLUR_TINT, 5));
-        galleryTab.setBackground(Ui.box(c, generating ? St.BLUR_TINT : St.GREY30, 5));
+        generateTab.setBackground(Ui.box(c, generating ? Fluff.GREY30 : Fluff.BLUR_TINT, 5));
+        galleryTab.setBackground(Ui.box(c, generating ? Fluff.BLUR_TINT : Fluff.GREY30, 5));
         body.removeAllViews();
         body.addView(generating ? generate : gallery, new FrameLayout.LayoutParams(-1, -1));
         if (!generating) reload();
@@ -255,9 +255,9 @@ final class ImagesPanel implements Shell.Panel {
         action.removeCallbacks(tick);
         if (app.images.running) {
             LinearLayout card = Ui.row(c);
-            card.setBackground(Ui.box(c, St.BLACK30, 10));
+            card.setBackground(Ui.box(c, Fluff.BLACK30, 10));
             card.setPadding(Ui.dp(c, 10), Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 6));
-            card.addView(Ui.icon(c, Icon.HOURGLASS, 16, St.BODY), Ui.margins(c, Ui.wrap(), 0, 0, 8, 0));
+            card.addView(Ui.icon(c, Icon.HOURGLASS, 16, Fluff.BODY), Ui.margins(c, Ui.wrap(), 0, 0, 8, 0));
             elapsed = Ui.body(c, "");
             card.addView(elapsed, Ui.weight(1));
             card.addView(Ui.menuButton(c, Icon.CIRCLE_STOP, "Cancel", app.images::stop));
@@ -310,20 +310,20 @@ final class ImagesPanel implements Shell.Panel {
         bar.addView(search, Ui.weight(1));
         favFilter = Ui.menuButton(c, Icon.STAR, null, () -> {
             favOnly = !favOnly;
-            favFilter.setTextColor(favOnly ? St.GOLDEN : St.BODY);
+            favFilter.setTextColor(favOnly ? Fluff.GOLDEN : Fluff.BODY);
             reload();
         });
         bar.addView(favFilter, Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
         col.addView(bar, Ui.poleMargins(c));
         usage = Ui.small(c, "");
-        usage.setTextColor(St.EM);
+        usage.setTextColor(Fluff.EM);
         col.addView(usage, Ui.fill());
 
         selectionBar = Ui.row(c);
         selectionLabel = Ui.body(c, "");
         selectionBar.addView(selectionLabel, Ui.weight(1));
         TextView delete = Ui.menuButton(c, Icon.TRASH, "Delete", this::deleteSelected);
-        delete.setBackground(Ui.box(c, St.CRIMSON70, 5));
+        delete.setBackground(Ui.box(c, Fluff.CRIMSON70, 5));
         selectionBar.addView(delete, Ui.buttonMargins(c));
         selectionBar.addView(Ui.menuButton(c, (char) 0, "Done", () -> {
             selected.clear();
@@ -377,7 +377,7 @@ final class ImagesPanel implements Shell.Panel {
         selectionLabel.setText(selected.size() + " selected");
         if (images.isEmpty()) {
             TextView empty = Ui.text(c, query.isEmpty() && !favOnly
-                    ? "No images yet. Make one on the Generate tab." : "No images match.", St.FONT, St.EM);
+                    ? "No images yet. Make one on the Generate tab." : "No images match.", Fluff.FONT, Fluff.EM);
             empty.setGravity(Gravity.CENTER);
             grid.addView(empty, Ui.margins(c, Ui.fill(), 0, 24, 0, 0));
             return;
@@ -428,22 +428,22 @@ final class ImagesPanel implements Shell.Panel {
     /** A square thumbnail; a star when it's a favorite, a check when it's selected. */
     private View tile(Model.Image image, Runnable open, Runnable select) {
         FrameLayout tile = new Square(c);
-        tile.setBackground(Ui.box(c, St.BLACK30, 6));
+        tile.setBackground(Ui.box(c, Fluff.BLACK30, 6));
         ImageView picture = new ImageView(c);
         picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
         picture.setClipToOutline(true);
         picture.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
-        picture.setBackground(Ui.box(c, St.BLACK30, 6));
+        picture.setBackground(Ui.box(c, Fluff.BLACK30, 6));
         tile.addView(picture, new FrameLayout.LayoutParams(-1, -1));
         app.images.thumb(image.id(), picture::setImageBitmap);
         if (image.fav()) {
-            TextView star = Ui.icon(c, Icon.STAR, 12, St.GOLDEN);
-            star.setShadowLayer(Ui.dp(c, 2), 0, 0, St.SHADOW);
+            TextView star = Ui.icon(c, Icon.STAR, 12, Fluff.GOLDEN);
+            star.setShadowLayer(Ui.dp(c, 2), 0, 0, Fluff.SHADOW);
             tile.addView(star, Ui.margins(c, Ui.frame(-2, -2, Gravity.TOP | Gravity.END), 0, 5, 5, 0));
         }
         if (selected.contains(image.id())) {
             tile.setForeground(Ui.box(c, 0x5532A0DC, 6));
-            TextView check = Ui.icon(c, Icon.SQUARE_CHECK, 18, St.BODY);
+            TextView check = Ui.icon(c, Icon.SQUARE_CHECK, 18, Fluff.BODY);
             tile.addView(check, Ui.margins(c, Ui.frame(-2, -2, Gravity.TOP | Gravity.START), 5, 5, 0, 0));
         }
         Ui.clickable(tile, open);

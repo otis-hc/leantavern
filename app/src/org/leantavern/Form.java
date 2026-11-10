@@ -14,11 +14,11 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * Builds a settings panel top to bottom in SillyTavern's style. Controls given a key read their
+ * Builds a settings panel top to bottom. Controls given a key read their
  * value from {@link Settings} and write it back on change.
  */
 final class Form {
-    /** A numeric setting: {@code <input type="range">} attributes plus SillyTavern's default. */
+    /** A numeric setting: its range, step and default. */
     record Spec(String key, String label, double min, double max, double step, double def) {}
 
     final Context c;
@@ -68,11 +68,11 @@ final class Form {
 
     /** Muted helper text ({@code <small>} / {@code .toggle-description}). */
     TextView note(String text) {
-        TextView t = Ui.text(c, text, St.FONT * 0.85f, St.EM);
+        TextView t = Ui.text(c, text, Fluff.FONT * 0.85f, Fluff.EM);
         return add(t, Ui.margins(c, Ui.fill(), 0, 2, 0, 4));
     }
 
-    /** {@code .standoutHeader}: a section title bar; {@code end} views sit on its right. */
+    /** A section title bar; {@code end} views sit on its right. */
     LinearLayout standout(String title, View... end) {
         LinearLayout bar = Ui.row(c);
         bar.setBackground(Ui.standout(c));
@@ -102,8 +102,10 @@ final class Form {
         r.setGravity(Gravity.TOP);
         r.addView(box, Ui.margins(c, new LinearLayout.LayoutParams(-2, -2), 0, 3, 8, 0));
         LinearLayout texts = Ui.column(c);
-        texts.addView(Ui.text(c, label, St.FONT * 0.9f, St.BODY));
-        if (note != null) texts.addView(Ui.text(c, note, St.FONT * 0.8f, St.EM), Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
+        texts.addView(Ui.text(c, label, Fluff.FONT * 0.9f, Fluff.BODY));
+        if (note != null) {
+            texts.addView(Ui.text(c, note, Fluff.FONT * 0.8f, Fluff.EM), Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
+        }
         r.addView(texts, Ui.weight(1));
         Ui.clickable(r, () -> box.setChecked(!box.isChecked(), true));
         add(r, Ui.margins(c, Ui.fill(), 0, 3, 0, 3));
@@ -217,7 +219,7 @@ final class Form {
         r.setGravity(Gravity.TOP);
         for (int i = 0; i < controls.length; i++) {
             LinearLayout cell = Ui.column(c);
-            cell.addView(Ui.text(c, labels[i], St.FONT * 0.85f, St.BODY), Ui.fill());
+            cell.addView(Ui.text(c, labels[i], Fluff.FONT * 0.85f, Fluff.BODY), Ui.fill());
             cell.addView(controls[i], Ui.margins(c, Ui.fill(), 0, 3, 0, 0));
             r.addView(cell, Ui.margins(c, Ui.weight(1), i == 0 ? 0 : 4, 0, i == controls.length - 1 ? 0 : 4, 0));
         }
@@ -242,20 +244,20 @@ final class Form {
 
     private View neoSlider(Spec spec) {
         LinearLayout col = Ui.column(c);
-        TextView title = Ui.text(c, spec.label(), St.FONT * 0.85f, St.BODY);
+        TextView title = Ui.text(c, spec.label(), Fluff.FONT * 0.85f, Fluff.BODY);
         title.setGravity(Gravity.CENTER);
         col.addView(title, Ui.fill());
         Slider slider = new Slider(c, spec.min(), spec.max(), spec.step(), settings.number(spec.key(), spec.def()));
         col.addView(slider, Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
         EditText counter = counter(spec, slider);
-        counter.setBackground(Ui.box(c, St.BLACK30, 3));
+        counter.setBackground(Ui.box(c, Fluff.BLACK30, 3));
         col.addView(counter, Ui.fill());
         return col;
     }
 
     /** {@code .range-block}: title above, slider and number side by side (Chat Completion's layout). */
     void rangeBlock(Spec spec) {
-        TextView title = Ui.text(c, spec.label(), St.FONT, St.BODY);
+        TextView title = Ui.text(c, spec.label(), Fluff.FONT, Fluff.BODY);
         title.setGravity(Gravity.CENTER);
         add(title, Ui.margins(c, Ui.fill(), 0, 6, 0, 2));
         LinearLayout r = Ui.row(c);
@@ -323,7 +325,7 @@ final class Form {
         header.setPadding(side, Ui.dp(c, 5), side, Ui.dp(c, 5));
         if (standout) header.setBackground(Ui.standout(c));
         header.addView(Ui.bold(Ui.body(c, title)), Ui.weight(1));
-        TextView chevron = Ui.icon(c, open ? Icon.CIRCLE_CHEVRON_UP : Icon.CIRCLE_CHEVRON_DOWN, 22, St.BODY);
+        TextView chevron = Ui.icon(c, open ? Icon.CIRCLE_CHEVRON_UP : Icon.CIRCLE_CHEVRON_DOWN, 22, Fluff.BODY);
         chevron.setAlpha(0.75f);
         Ui.roomy(chevron);
         header.addView(chevron);
@@ -351,7 +353,7 @@ final class Form {
         return s;
     }
 
-    /** A plain row of {@code .menu_button}s. */
+    /** A plain row of menu buttons. */
     LinearLayout buttons(View... buttons) {
         LinearLayout r = Ui.row(c);
         for (View b : buttons) r.addView(b, Ui.buttonMargins(c));

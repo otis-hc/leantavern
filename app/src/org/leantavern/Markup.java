@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The subset of SillyTavern's message markdown that roleplay text uses: {@code *actions*} in the italics
+ * The message markdown that roleplay text uses: {@code *actions*} in the italics
  * color, {@code "speech"} in the quote color, {@code **bold**}, {@code `code`} and fenced code blocks.
  * Markers pair within a line. Never HTML: text from a model or a card is only
  * ever drawn as text.
@@ -99,7 +99,7 @@ final class Markup {
         if (level > 0) {
             line(out, headingText(body, level) + end, live);
             // Under the line's own styles, so *italics* in a heading still show.
-            out.spanUnder(under, new TypefaceSpan(St.font(true, false)), start, out.length());
+            out.spanUnder(under, new TypefaceSpan(Fluff.font(true, false)), start, out.length());
             out.spanUnder(under, new RelativeSizeSpan(HEADING_SIZES[level - 1]), start, out.length());
             return;
         }
@@ -199,7 +199,7 @@ final class Markup {
         int start = out.length();
         out.append(label.isEmpty() ? " " : label);
         out.span(new RelativeSizeSpan(0.8f), start, out.length());
-        out.span(new ForegroundColorSpan(St.EM), start, out.length());
+        out.span(new ForegroundColorSpan(Fluff.EM), start, out.length());
         out.append('\n');
         if (code.endsWith("\n")) code = code.substring(0, code.length() - 1);
         int body = out.length(), under = out.spans();
@@ -225,7 +225,7 @@ final class Markup {
         }
         int start = out.length();
         out.append(String.format(java.util.Locale.ROOT, "<U+%04X>", (int) ch));
-        out.span(new ForegroundColorSpan(St.RED_WARNING), start, out.length());
+        out.span(new ForegroundColorSpan(Fluff.RED_WARNING), start, out.length());
     }
 
     private static boolean hidden(char ch) {
@@ -370,13 +370,13 @@ final class Markup {
         if ((style & CODE) != 0) {
             out.span(new TypefaceSpan("monospace"), from, to);
         } else if (bold || italic) {
-            out.span(new TypefaceSpan(St.font(bold, italic)), from, to);
+            out.span(new TypefaceSpan(Fluff.font(bold, italic)), from, to);
         }
         boolean quote = (style & QUOTE) != 0;
         if (quote) {
-            out.span(new ForegroundColorSpan(St.QUOTE), from, to);
+            out.span(new ForegroundColorSpan(Fluff.QUOTE), from, to);
         } else if (italic) {
-            out.span(new ForegroundColorSpan(St.EM), from, to);
+            out.span(new ForegroundColorSpan(Fluff.EM), from, to);
         }
     }
 
@@ -449,7 +449,7 @@ final class Markup {
 
     static CharSequence bold(String text) {
         SpannableString s = new SpannableString(text);
-        s.setSpan(new TypefaceSpan(St.font(true, false)), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        s.setSpan(new TypefaceSpan(Fluff.font(true, false)), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return s;
     }
 
@@ -457,7 +457,7 @@ final class Markup {
     static CharSequence icon(char glyph) {
         SpannableStringBuilder s = new SpannableStringBuilder(String.valueOf(glyph));
         Object furry = Furry.span(glyph);
-        s.setSpan(furry != null ? furry : new TypefaceSpan(St.icons()), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        s.setSpan(furry != null ? furry : new TypefaceSpan(Fluff.icons()), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return s;
     }
 }

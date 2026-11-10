@@ -113,7 +113,7 @@ final class CharactersPanel implements Shell.Panel {
     private final java.util.Set<Long> selected = new java.util.HashSet<>();
     private boolean bulk;
 
-    /** {@code #rm_characters_block}: buttons and sort, search, tag filters, the list. */
+    /** Buttons and sort, search, tag filters, the list. */
     private View list() {
         var c = shell.c;
         Settings settings = shell.app.settings;
@@ -179,7 +179,7 @@ final class CharactersPanel implements Shell.Panel {
             if (shown.isEmpty()) {
                 TextView empty = Ui.text(c, shell.app.characters.isEmpty()
                         ? "No characters yet. Create one with the person-plus button." : "No characters match.",
-                        St.FONT, St.EM);
+                        Fluff.FONT, Fluff.EM);
                 empty.setGravity(Gravity.CENTER);
                 entries.addView(empty, Ui.margins(c, Ui.fill(), 0, 20, 0, 0));
             }
@@ -200,7 +200,7 @@ final class CharactersPanel implements Shell.Panel {
         return col;
     }
 
-    /** {@code .rm_tag_filter}: favorites, folders, manage, show tags, clear; then the tags when shown. */
+    /** Favorites, folders, manage, show tags, clear; then the tags when shown. */
     private void filterBar(Flow bar, Runnable refill) {
         App app = shell.app;
         bar.removeAllViews();
@@ -220,7 +220,7 @@ final class CharactersPanel implements Shell.Panel {
             app.settings.put("characters.show_tags", !showTags);
             refill.run();
         }));
-        bar.addView(Tags.action(shell, Icon.FILTER_CLEAR, St.BLACK50, 0, () -> {
+        bar.addView(Tags.action(shell, Icon.FILTER_CLEAR, Fluff.BLACK50, 0, () -> {
             app.settings.remove(Tags.FILTER);
             app.settings.remove("characters.path");
             refill.run();
@@ -235,7 +235,7 @@ final class CharactersPanel implements Shell.Panel {
         }
     }
 
-    /** {@code .rm_tag_bogus_drilldown}: the folders you're in; tap one to go back to it. */
+    /** The folders you're in; tap one to go back to it. */
     private void breadcrumbs(Flow bar, Runnable refill) {
         bar.removeAllViews();
         List<String> path = Model.strings(shell.app.settings.array("characters.path"));
@@ -256,7 +256,7 @@ final class CharactersPanel implements Shell.Panel {
         if (path.remove(tag)) shell.app.settings.put("characters.path", new JSONArray(path));
     }
 
-    /** {@code #rm_print_characters_pagination}: grid view and bulk editing. */
+    /** Grid view and bulk editing. */
     private void pagination(LinearLayout bar, Runnable refill) {
         var c = shell.c;
         App app = shell.app;
@@ -271,7 +271,7 @@ final class CharactersPanel implements Shell.Panel {
             selected.clear();
             refill.run();
         });
-        if (bulk) edit.setBackground(Ui.box(c, St.WHITE30, 5));
+        if (bulk) edit.setBackground(Ui.box(c, Fluff.WHITE30, 5));
         bar.addView(edit, Ui.margins(c, Ui.wrap(), 3, 0, 3, 0));
         if (!bulk) return;
         bar.addView(Ui.small(c, selected.size() + " selected"), Ui.margins(c, Ui.wrap(), 6, 0, 6, 0));
@@ -382,13 +382,13 @@ final class CharactersPanel implements Shell.Panel {
             int from = line.length();
             line.append("  ").append(ch.version());
             line.setSpan(new RelativeSizeSpan(0.85f), from, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            line.setSpan(new ForegroundColorSpan(St.EM), from, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            line.setSpan(new ForegroundColorSpan(Fluff.EM), from, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         head.addView(Ui.oneLine(Ui.body(c, line)), Ui.weight(1));
         if (ch.fav()) head.addView(star(), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
         text.addView(head, Ui.fill());
         if (!ch.excerpt().isBlank()) {
-            TextView description = Ui.oneLine(Ui.text(c, ch.excerpt(), St.FONT * 0.85f, St.EM));
+            TextView description = Ui.oneLine(Ui.text(c, ch.excerpt(), Fluff.FONT * 0.85f, Fluff.EM));
             text.addView(description, Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
         }
         Flow tags = new Flow(c);
@@ -428,7 +428,7 @@ final class CharactersPanel implements Shell.Panel {
         r.setGravity(grid ? Gravity.CENTER_HORIZONTAL : Gravity.CENTER_VERTICAL);
         card(r, false);
         r.setPadding(Ui.dp(c, 6), Ui.dp(c, grid ? 8 : 6), Ui.dp(c, grid ? 6 : 12), Ui.dp(c, grid ? 8 : 6));
-        TextView icon = Ui.icon(c, Icon.FOLDER, grid ? 44 : 34, t.color() != 0 ? t.color() | 0xFF000000 : St.BODY);
+        TextView icon = Ui.icon(c, Icon.FOLDER, grid ? 44 : 34, t.color() != 0 ? t.color() | 0xFF000000 : Fluff.BODY);
         r.addView(icon, grid ? new LinearLayout.LayoutParams(Ui.dp(c, 64), Ui.dp(c, 64))
                 : Ui.margins(c, new LinearLayout.LayoutParams(Ui.dp(c, 50), Ui.dp(c, 50)), 0, 0, 10, 0));
         LinearLayout text = Ui.column(c);
@@ -436,7 +436,7 @@ final class CharactersPanel implements Shell.Panel {
         if (grid) name.setGravity(Gravity.CENTER);
         text.addView(name, Ui.fill());
         TextView info = Ui.oneLine(Ui.text(c, count + " character" + (count == 1 ? "" : "s")
-                + (t.folder().equals("CLOSED") ? " (closed folder)" : ""), St.FONT * 0.85f, St.EM));
+                + (t.folder().equals("CLOSED") ? " (closed folder)" : ""), Fluff.FONT * 0.85f, Fluff.EM));
         if (grid) info.setGravity(Gravity.CENTER);
         text.addView(info, Ui.fill());
         r.addView(text, grid ? Ui.margins(c, Ui.fill(), 0, 4, 0, 0) : Ui.weight(1));
@@ -452,14 +452,14 @@ final class CharactersPanel implements Shell.Panel {
 
     /** The rounded box every list row and grid tile sits in; brighter when selected. */
     private void card(View v, boolean on) {
-        v.setBackground(Ui.box(shell.c, on ? St.WHITE30 : St.BLACK30, 10));
+        v.setBackground(Ui.box(shell.c, on ? Fluff.WHITE30 : Fluff.BLACK30, 10));
     }
 
     /** The favorite's star, with room for its glow and the glyph's overhang. */
     private TextView star() {
-        TextView t = Ui.icon(shell.c, Icon.STAR, 13, St.GOLDEN);
+        TextView t = Ui.icon(shell.c, Icon.STAR, 13, Fluff.GOLDEN);
         int glow = Ui.dp(shell.c, 2);
-        t.setShadowLayer(glow, 0, 0, St.SHADOW);
+        t.setShadowLayer(glow, 0, 0, Fluff.SHADOW);
         t.setPadding(glow, glow, glow, glow);
         return t;
     }
@@ -485,7 +485,7 @@ final class CharactersPanel implements Shell.Panel {
     }
 
     /**
-     * The card editor as SillyTavern shows it. An existing character saves itself as you type; a new
+     * The card editor. An existing character saves itself as you type; a new
      * one is a draft until the create button (user with a check).
      */
     private View editor(Settings card, String avatar) {
@@ -496,7 +496,7 @@ final class CharactersPanel implements Shell.Panel {
         if (creating) {
             f.input("name", "Name this character");
         } else {
-            f.add(Ui.oneLine(Ui.bold(Ui.text(c, card.string("name", ""), 19, St.BODY))));
+            f.add(Ui.oneLine(Ui.bold(Ui.text(c, card.string("name", ""), 19, Fluff.BODY))));
         }
         TextView tokens = Ui.small(c, COUNTING);
         tokens.setGravity(Gravity.END);
@@ -505,7 +505,7 @@ final class CharactersPanel implements Shell.Panel {
         LinearLayout head = Ui.row(c);
         head.setGravity(Gravity.TOP);
         Avatar picture = new Avatar(c, avatar, 64);
-        // As in SillyTavern, the avatar is the button that changes it, once the character exists.
+        // The avatar is the button that changes it, once the character exists.
         if (!creating) {
             String[] showing = {avatar};
             Ui.clickable(picture, () -> Cropper.avatarMenu(shell, picture, "character", id, showing[0], key -> {
@@ -515,18 +515,17 @@ final class CharactersPanel implements Shell.Panel {
         }
         head.addView(picture, Ui.margins(c, Ui.wrap(), 4, 4, 10, 0));
         LinearLayout side = Ui.column(c);
-        // Right-aligned and wrapping, as SillyTavern's .form_create_bottom_buttons_block.
         Flow buttons = new Flow(c, true);
         if (creating) button(buttons, Icon.LEFT_LONG, () -> show(false));
         TextView star = button(buttons, Icon.STAR, null);
-        star.setTextColor(card.flag("fav", false) ? St.GOLDEN : St.BODY);
+        star.setTextColor(card.flag("fav", false) ? Fluff.GOLDEN : Fluff.BODY);
         Ui.clickable(star, () -> {
             card.put("fav", !card.flag("fav", false));
-            star.setTextColor(card.flag("fav", false) ? St.GOLDEN : St.BODY);
+            star.setTextColor(card.flag("fav", false) ? Fluff.GOLDEN : Fluff.BODY);
         });
         button(buttons, Icon.BOOK, () -> Popups.advancedDefinitions(shell, card));
         TextView world = button(buttons, Icon.GLOBE, () -> Popups.linkLorebook(shell, card));
-        world.setTextColor(card.number("world", 0) != 0 ? St.GOLDEN : St.BODY);
+        world.setTextColor(card.number("world", 0) != 0 ? Fluff.GOLDEN : Fluff.BODY);
         if (creating) {
             button(buttons, Icon.USER_CHECK, () -> create(card));
         } else {
@@ -539,7 +538,7 @@ final class CharactersPanel implements Shell.Panel {
                         shell.app.deleteCharacter(id);
                         show(false);
                     }));
-            delete.setBackground(Ui.box(c, St.CRIMSON70, 5));
+            delete.setBackground(Ui.box(c, Fluff.CRIMSON70, 5));
         }
         side.addView(buttons, Ui.fill());
         side.addView(more(card, creating), Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
@@ -666,7 +665,7 @@ final class CharactersPanel implements Shell.Panel {
         return more;
     }
 
-    /** {@code #tags_div}: "Search / Create tags" with matches to pick, the tag list button, the card's tags. */
+    /** "Search / Create tags" with matches to pick, the tag list button, the card's tags. */
     private void tags(Form f, Settings card) {
         var c = shell.c;
         App app = shell.app;
@@ -730,7 +729,7 @@ final class CharactersPanel implements Shell.Panel {
                 }));
             }
             if (all.getChildCount() == 0) all.addView(Ui.text(c, "No other tags yet: type one to create it.",
-                    St.FONT, St.EM));
+                    Fluff.FONT, Fluff.EM));
             shell.root.show(Popups.frame(shell, "Add Tags", all), true);
         });
         input.addTextChangedListener(Ui.onText(t -> fill[0].run()));
@@ -748,15 +747,15 @@ final class CharactersPanel implements Shell.Panel {
         Runnable[] fill = new Runnable[1];
         fill[0] = () -> {
             body.removeAllViews();
-            if (shell.app.personas.isEmpty()) body.addView(Ui.text(c, "No personas yet.", St.FONT, St.EM));
+            if (shell.app.personas.isEmpty()) body.addView(Ui.text(c, "No personas yet.", Fluff.FONT, Fluff.EM));
             for (Model.Persona p : shell.app.personas) {
                 boolean on = p.characters().contains(character);
                 LinearLayout r = Ui.row(c);
                 r.setPadding(Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 6));
-                r.setBackground(Ui.box(c, on ? St.WHITE30 : St.BLACK30, 10));
+                r.setBackground(Ui.box(c, on ? Fluff.WHITE30 : Fluff.BLACK30, 10));
                 r.addView(new Avatar(c, shell.app.userAvatar(), 32), Ui.margins(c, Ui.wrap(), 0, 0, 8, 0));
                 r.addView(Ui.oneLine(Ui.body(c, p.name())), Ui.weight(1));
-                r.addView(Ui.icon(c, on ? Icon.LOCK : Icon.UNLOCK, 14, on ? St.GOLDEN : St.BODY));
+                r.addView(Ui.icon(c, on ? Icon.LOCK : Icon.UNLOCK, 14, on ? Fluff.GOLDEN : Fluff.BODY));
                 Ui.clickable(r, () -> {
                     shell.app.connectPersona(p.id(), character, !on);
                     fill[0].run();

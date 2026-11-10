@@ -12,7 +12,7 @@ import java.util.Deque;
 
 /**
  * The app's root: content plus a stack of layers above it for popups, lists and menus. Layers are
- * in-window views (as SillyTavern's popups are in-page), so they share the window's FLAG_SECURE.
+ * in-window views, so they share the window's FLAG_SECURE.
  */
 final class Overlay extends FrameLayout {
     private record Layer(Frame frame, View content, boolean popup) {}

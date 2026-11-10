@@ -1,6 +1,6 @@
 package org.leantavern;
 
-/** Font Awesome 6 (solid) glyphs, named as in SillyTavern's markup ({@code fa-sliders} is {@link #SLIDERS}). */
+/** Font Awesome 6 (solid) glyphs, named after their Font Awesome names ({@code fa-sliders} is {@link #SLIDERS}). */
 final class Icon {
     private Icon() {}
 

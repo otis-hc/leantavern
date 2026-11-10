@@ -14,11 +14,11 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * SillyTavern's avatar cropper: a 2:3 box dragged and pinched over a preview of the image. The core
+ * The avatar cropper: a 2:3 box dragged and pinched over a preview of the image. The core
  * cuts the box from the full image and scales it to 512×768.
  */
 final class Cropper extends View {
-    /** Width over height, as SillyTavern's 512×768 avatars. */
+    /** Width over height, as 512×768 avatars. */
     private static final float ASPECT = 2f / 3f;
     private static final int AVATAR_WIDTH = 512;
     /** The smallest box, in preview pixels. */

@@ -26,7 +26,7 @@ const STORED_SIDE: u32 = 4096;
 const THUMB_SIDE: u32 = 256;
 /// The most [`pixels`] hands out on its longer side.
 pub(crate) const VIEW_SIDE: u32 = 2048;
-/// `SillyTavern`'s avatar size.
+/// The avatar size of character cards.
 const AVATAR: (u32, u32) = (512, 768);
 
 thread_local! {

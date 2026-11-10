@@ -1,5 +1,5 @@
-//! Turns a character, persona, lore and chat history into chat completion messages the way
-//! `SillyTavern`'s Chat Completion prompt manager does: the enabled prompts in the user's order,
+//! Turns a character, persona, lore and chat history into chat completion messages:
+//! the enabled prompts in the user's order,
 //! each its own message, with the chat history where `chatHistory` stands and the at-depth
 //! insertions (lore, persona, Character's Note) inside it.
 
@@ -15,7 +15,7 @@ pub(crate) const DEFAULT_CONTINUE_NUDGE: &str =
     "[Pick up your last message where it stopped. Don't repeat what's already there.]";
 /// Where the chat goes in the order.
 pub(crate) const CHAT_HISTORY: &str = "chatHistory";
-/// `SillyTavern`'s default order, and whether each prompt starts enabled.
+/// The default order, and whether each prompt starts enabled.
 pub(crate) const DEFAULT_ORDER: [(&str, bool); 12] = [
     ("main", true),
     ("worldInfoBefore", true),
@@ -408,7 +408,7 @@ fn history(
     history
 }
 
-/// Example dialogue split into `<START>` blocks, as `SillyTavern` reads it.
+/// Example dialogue split into `<START>` blocks.
 fn example_blocks(text: &str) -> Vec<String> {
     let text = text.trim();
     if text.is_empty() || text == "<START>" {

@@ -20,12 +20,12 @@ final class About {
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         col.addView(new Logo(c, 72), Ui.margins(c, Ui.wrap(), 0, 8, 0, 12));
         TextView name = centered(Ui.bold(Ui.body(c, "LeanTavern")));
-        name.setTextSize(St.FONT * 1.3f);
+        name.setTextSize(Fluff.FONT * 1.3f);
         col.addView(name, Ui.wrap());
-        col.addView(centered(Ui.text(c, version(c), St.FONT * 0.85f, St.EM)), Ui.wrap());
+        col.addView(centered(Ui.text(c, version(c), Fluff.FONT * 0.85f, Fluff.EM)), Ui.wrap());
         col.addView(centered(Ui.body(c, "© 2026 Hacer-Bark")), Ui.margins(c, Ui.wrap(), 0, 10, 0, 0));
-        col.addView(centered(Ui.text(c, "Free software under the 0BSD license.\nNot affiliated with SillyTavern.",
-                St.FONT * 0.85f, St.EM)), Ui.margins(c, Ui.wrap(), 0, 10, 0, 12));
+        col.addView(centered(Ui.text(c, "Free software under the 0BSD license.",
+                Fluff.FONT * 0.85f, Fluff.EM)), Ui.margins(c, Ui.wrap(), 0, 10, 0, 12));
         col.addView(Ui.menuButton(c, Icon.SCALE_BALANCED, "License & Credits", () -> credits(shell)), Ui.buttonMargins(c));
         shell.root.show(Popups.frame(shell, "About", col), true);
     }
@@ -39,7 +39,7 @@ final class About {
         } catch (IOException e) {
             text = "The credits are missing from this build.";
         }
-        TextView t = Ui.text(c, text, St.FONT * 0.75f, St.BODY);
+        TextView t = Ui.text(c, text, Fluff.FONT * 0.75f, Fluff.BODY);
         t.setTextIsSelectable(true);
         t.setTextClassifier(TextClassifier.NO_OP);
         shell.root.show(Popups.frame(shell, "License & Credits", t), false);

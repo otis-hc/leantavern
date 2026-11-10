@@ -39,7 +39,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         Quiet.install();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        St.loadFonts(this);
+        Fluff.loadFonts(this);
         host = new FrameLayout(this) {
             // Nothing on screen goes to the assistant (long-press home) or an autofill service.
             @Override
@@ -52,7 +52,7 @@ public final class MainActivity extends Activity {
         host.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         // Somewhere for the focus to go when a field lets go of it.
         host.setFocusableInTouchMode(true);
-        host.setBackgroundColor(St.BLUR_TINT);
+        host.setBackgroundColor(Fluff.BLUR_TINT);
         // Edge-to-edge (enforced from Android 15): keep content clear of bars, cutouts and keyboard.
         host.setOnApplyWindowInsetsListener((v, insets) -> {
             int types = WindowInsets.Type.systemBars() | WindowInsets.Type.ime() | WindowInsets.Type.displayCutout();

@@ -9,7 +9,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 
 /**
- * SillyTavern's range input: a thin light track and a dark round thumb with a light ring, brighter
+ * A range slider: a thin light track and a dark round thumb with a light ring, brighter
  * while held. A sideways drag moves it; a vertical one scrolls the page instead.
  */
 final class Slider extends View {

@@ -17,7 +17,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** SillyTavern's building blocks ({@code .menu_button}, {@code .text_pole}, headers) on platform views. */
+/** The UI's building blocks (menu buttons, text fields, headers) on platform views. */
 final class Ui {
     private Ui() {}
 
@@ -32,31 +32,31 @@ final class Ui {
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
-        t.setTypeface(St.font(false, false));
+        t.setTypeface(Fluff.font(false, false));
         t.setIncludeFontPadding(false);
         t.setLineSpacing(0, 1.15f);
         return t;
     }
 
     static TextView body(Context c, CharSequence s) {
-        return text(c, s, St.FONT, St.BODY);
+        return text(c, s, Fluff.FONT, Fluff.BODY);
     }
 
     static TextView small(Context c, CharSequence s) {
-        return text(c, s, St.FONT * 0.85f, St.BODY);
+        return text(c, s, Fluff.FONT * 0.85f, Fluff.BODY);
     }
 
     static TextView bold(TextView t) {
-        t.setTypeface(St.font(true, false));
+        t.setTypeface(Fluff.font(true, false));
         return t;
     }
 
     static TextView h3(Context c, CharSequence s) {
-        return bold(text(c, s, 19, St.BODY));
+        return bold(text(c, s, 19, Fluff.BODY));
     }
 
     static TextView h4(Context c, CharSequence s) {
-        TextView t = bold(text(c, s, St.FONT, St.BODY));
+        TextView t = bold(text(c, s, Fluff.FONT, Fluff.BODY));
         t.setPadding(0, dp(c, 5), 0, dp(c, 3));
         return t;
     }
@@ -70,7 +70,7 @@ final class Ui {
     static TextView icon(Context c, char glyph, float sp, int color) {
         TextView t = new TextView(c);
         t.setText(Markup.icon(glyph));
-        t.setTypeface(St.icons());
+        t.setTypeface(Fluff.icons());
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
         t.setGravity(Gravity.CENTER);
@@ -87,9 +87,9 @@ final class Ui {
         return icon;
     }
 
-    /** A {@code .right_menu_button}: a bare, half-transparent icon. */
+    /** A bare, half-transparent icon button. */
     static TextView iconButton(Context c, char glyph, float sp, Runnable onClick) {
-        TextView t = icon(c, glyph, sp, St.BODY);
+        TextView t = icon(c, glyph, sp, Fluff.BODY);
         t.setAlpha(0.5f);
         t.setPadding(dp(c, 3), dp(c, 3), dp(c, 3), dp(c, 3));
         clickable(t, onClick);
@@ -134,7 +134,7 @@ final class Ui {
 
     static View divider(Context c) {
         View v = new View(c);
-        v.setBackgroundColor(St.BORDER);
+        v.setBackgroundColor(Fluff.BORDER);
         v.setLayoutParams(new LinearLayout.LayoutParams(-1, Math.max(1, dp(c, 1))));
         return v;
     }
@@ -145,16 +145,16 @@ final class Ui {
         GradientDrawable d = new GradientDrawable();
         d.setColor(fill);
         d.setCornerRadius(dp(c, radiusDp));
-        d.setStroke(Math.max(1, dp(c, 1)), St.BORDER);
+        d.setStroke(Math.max(1, dp(c, 1)), Fluff.BORDER);
         return d;
     }
 
-    /** {@code .standoutHeader}: the dark gradient bar with a hint of the quote color at its edge. */
+    /** The dark gradient bar with a hint of the quote color at its edge. */
     static GradientDrawable standout(Context c) {
         GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TR_BL,
-                new int[] {St.QUOTE & 0x55FFFFFF, St.BLACK70, St.BLACK70, St.GREY30A, St.WHITE30});
+                new int[] {Fluff.QUOTE & 0x55FFFFFF, Fluff.BLACK70, Fluff.BLACK70, Fluff.GREY30A, Fluff.WHITE30});
         d.setCornerRadius(dp(c, 10));
-        d.setStroke(Math.max(1, dp(c, 1)), St.BORDER);
+        d.setStroke(Math.max(1, dp(c, 1)), Fluff.BORDER);
         return d;
     }
 
@@ -189,23 +189,23 @@ final class Ui {
 
     // --- Controls ---
 
-    /** A row of a popup menu: icon and label, half-transparent as SillyTavern's {@code #options}. */
+    /** A row of a popup menu: icon and label, half-transparent. */
     static LinearLayout menuItem(Context c, char glyph, CharSequence label, Runnable onClick) {
         LinearLayout item = row(c);
         item.setPadding(dp(c, 8), dp(c, 8), dp(c, 14), dp(c, 8));
-        item.addView(icon(c, glyph, St.FONT * 1.1f, St.BODY), new LinearLayout.LayoutParams(dp(c, 20), -2));
-        item.addView(text(c, label, St.FONT * 1.05f, St.BODY), margins(c, wrap(), 10, 0, 0, 0));
+        item.addView(icon(c, glyph, Fluff.FONT * 1.1f, Fluff.BODY), new LinearLayout.LayoutParams(dp(c, 20), -2));
+        item.addView(text(c, label, Fluff.FONT * 1.05f, Fluff.BODY), margins(c, wrap(), 10, 0, 0, 0));
         return clickable(item, onClick);
     }
 
-    /** {@code .menu_button} with a label, an icon, or both. */
+    /** A menu button with a label, an icon, or both. */
     static TextView menuButton(Context c, char glyph, CharSequence label, Runnable onClick) {
-        TextView t = text(c, label == null ? "" : label, St.FONT, St.BODY);
+        TextView t = text(c, label == null ? "" : label, Fluff.FONT, Fluff.BODY);
         if (glyph != 0) {
             CharSequence icon = Markup.icon(glyph);
             t.setText(label == null ? icon : TextUtils.concat(icon, "  ", label));
         }
-        t.setBackground(box(c, St.BLUR_TINT, 5));
+        t.setBackground(box(c, Fluff.BLUR_TINT, 5));
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(c, 6), dp(c, 4), dp(c, 6), dp(c, 4));
         t.setMinWidth(dp(c, label == null ? 30 : 0));
@@ -217,15 +217,15 @@ final class Ui {
         return margins(c, wrap(), 0, 5, 5, 5);
     }
 
-    /** {@code .text_pole}. */
+    /** A text field. */
     static EditText textPole(Context c, CharSequence hint, int minLines) {
         EditText e = new EditText(c);
-        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, St.FONT);
-        e.setTypeface(St.font(false, false));
-        e.setTextColor(St.BODY);
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, Fluff.FONT);
+        e.setTypeface(Fluff.font(false, false));
+        e.setTextColor(Fluff.BODY);
         e.setHintTextColor(0x80DCDCD2);
         e.setHint(hint);
-        e.setBackground(box(c, St.BLACK30, 5));
+        e.setBackground(box(c, Fluff.BLACK30, 5));
         e.setPadding(dp(c, 5), dp(c, 3), dp(c, 5), dp(c, 3));
         e.setIncludeFontPadding(false);
         e.setMinHeight(0);

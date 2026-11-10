@@ -70,7 +70,7 @@ final class ImageViewer {
         Ui.clickable(prompt, () -> prompt.setMaxLines(prompt.getMaxLines() == 3 ? 30 : 3));
         info.addView(prompt, Ui.fill());
         meta = Ui.small(c, "");
-        meta.setTextColor(St.EM);
+        meta.setTextColor(Fluff.EM);
         info.addView(meta, Ui.margins(c, Ui.fill(), 0, 2, 0, 6));
         Flow actions = new Flow(c, false);
         star = action(actions, Icon.STAR, null, this::toggleFav);
@@ -86,7 +86,7 @@ final class ImageViewer {
         Ui.clickable(avatar, () -> avatar(avatar));
         action(actions, Icon.DOWNLOAD, null, () -> shell.app.images.png(current().id(),
                 png -> ((MainActivity) c).documents.saveImage(png)));
-        action(actions, Icon.TRASH, null, this::delete).setBackground(Ui.box(c, St.CRIMSON70, 5));
+        action(actions, Icon.TRASH, null, this::delete).setBackground(Ui.box(c, Fluff.CRIMSON70, 5));
         info.addView(actions, Ui.fill());
         col.addView(info, Ui.fill());
         shell.root.showFull(col);
@@ -112,7 +112,7 @@ final class ImageViewer {
             details += "\nAs the server rewrote it: " + image.revisedPrompt();
         }
         meta.setText(details);
-        star.setTextColor(image.fav() ? St.GOLDEN : St.BODY);
+        star.setTextColor(image.fav() ? Fluff.GOLDEN : Fluff.BODY);
         int load = ++loading;
         zoom.setImage(null);
         shell.app.images.full(image.id(), b -> {
@@ -128,7 +128,7 @@ final class ImageViewer {
         Model.Image image = current().withFav(!current().fav());
         images.set(at, image);
         shell.app.images.fav(image.id(), image.fav());
-        star.setTextColor(image.fav() ? St.GOLDEN : St.BODY);
+        star.setTextColor(image.fav() ? Fluff.GOLDEN : Fluff.BODY);
         changed.run();
     }
 

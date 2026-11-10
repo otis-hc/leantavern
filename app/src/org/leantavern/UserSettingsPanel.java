@@ -9,7 +9,7 @@ import org.leantavern.App.Security.Protection;
 
 /**
  * "User Settings" (user-gear icon): security, interface, characters, diagnostics and about. Only settings
- * the app acts on are shown; SillyTavern's others come back as they're built.
+ * the app acts on are shown; others come as they're built.
  */
 final class UserSettingsPanel implements Shell.Panel {
     private final View view;

@@ -40,22 +40,22 @@ final class LockScreen {
         FrameLayout page = new FrameLayout(c);
         LinearLayout col = centered(c);
         boolean failed = problem != null;
-        col.addView(Ui.icon(c, failed ? Icon.TRIANGLE_EXCLAMATION : Icon.LOCK, 44, failed ? St.QUOTE : St.BODY),
+        col.addView(Ui.icon(c, failed ? Icon.TRIANGLE_EXCLAMATION : Icon.LOCK, 44, failed ? Fluff.QUOTE : Fluff.BODY),
                 Ui.margins(c, Ui.wrap(), 0, 0, 0, 18));
         col.addView(centeredText(Ui.h3(c, failed ? "Couldn't open your data" : "LeanTavern is locked")),
                 Ui.margins(c, Ui.fill(), 0, 0, 0, failed ? 8 : 28));
         if (failed) {
-            col.addView(centeredText(Ui.text(c, problem, St.FONT * 0.9f, St.EM)), Ui.margins(c, Ui.fill(), 0, 0, 0, 28));
+            col.addView(centeredText(Ui.text(c, problem, Fluff.FONT * 0.9f, Fluff.EM)), Ui.margins(c, Ui.fill(), 0, 0, 0, 28));
         }
         TextView button = Ui.menuButton(c, failed ? Icon.REPEAT : Icon.UNLOCK,
                 failed ? "Try again" : "Unlock", unlock);
-        button.setTextSize(St.FONT * 1.1f);
+        button.setTextSize(Fluff.FONT * 1.1f);
         button.setMinWidth(Ui.dp(c, 200));
         button.setMinHeight(Ui.dp(c, 48));
         col.addView(button, Ui.wrap());
         page.addView(col, Ui.frame(-1, -2, Gravity.CENTER));
 
-        TextView cant = Ui.text(c, "Can't unlock?", St.FONT * 0.85f, St.EM);
+        TextView cant = Ui.text(c, "Can't unlock?", Fluff.FONT * 0.85f, Fluff.EM);
         cant.setPadding(Ui.dp(c, 16), Ui.dp(c, 12), Ui.dp(c, 16), Ui.dp(c, 12));
         Ui.clickable(cant, () -> show(screen, erasePage(c, () -> show(screen, page), erase)));
         page.addView(cant, Ui.margins(c, Ui.frame(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL), 0, 0, 0, 16));
@@ -70,10 +70,11 @@ final class LockScreen {
         page.addView(backButton, Ui.margins(c, Ui.frame(-2, -2, Gravity.TOP | Gravity.START), 12, 12, 0, 0));
 
         LinearLayout col = centered(c);
-        col.addView(Ui.icon(c, Icon.TRIANGLE_EXCLAMATION, 40, St.RED_WARNING), Ui.margins(c, Ui.wrap(), 0, 0, 0, 16));
+        col.addView(Ui.icon(c, Icon.TRIANGLE_EXCLAMATION, 40, Fluff.RED_WARNING),
+                Ui.margins(c, Ui.wrap(), 0, 0, 0, 16));
         col.addView(centeredText(Ui.h3(c, "Erase all data?")), Ui.margins(c, Ui.fill(), 0, 0, 0, 10));
-        col.addView(centeredText(Ui.text(c, "Deletes every character, chat, setting and API key. No undo.", St.FONT * 0.9f, St.BODY)), Ui.margins(c, Ui.fill(), 0, 0, 0, 20));
-        col.addView(Ui.text(c, "Type " + ERASE_WORD + " to confirm:", St.FONT * 0.85f, St.EM),
+        col.addView(centeredText(Ui.text(c, "Deletes every character, chat, setting and API key. No undo.", Fluff.FONT * 0.9f, Fluff.BODY)), Ui.margins(c, Ui.fill(), 0, 0, 0, 20));
+        col.addView(Ui.text(c, "Type " + ERASE_WORD + " to confirm:", Fluff.FONT * 0.85f, Fluff.EM),
                 Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
         EditText word = Ui.textPole(c, ERASE_WORD, 1);
         word.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
@@ -81,7 +82,7 @@ final class LockScreen {
         word.setGravity(Gravity.CENTER);
         col.addView(word, Ui.margins(c, Ui.fill(), 0, 0, 0, 16));
         TextView confirm = Ui.menuButton(c, Icon.TRASH_CAN, "Erase everything", null);
-        confirm.setBackground(Ui.box(c, St.CRIMSON70, 5));
+        confirm.setBackground(Ui.box(c, Fluff.CRIMSON70, 5));
         confirm.setMinHeight(Ui.dp(c, 44));
         armed(confirm, false);
         word.addTextChangedListener(Ui.onText(t -> armed(confirm, t.trim().equalsIgnoreCase(ERASE_WORD))));

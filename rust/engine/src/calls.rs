@@ -195,6 +195,14 @@ fn messages(store: &Store, method: &str, args: &Value) -> Result<Value> {
             }
             m
         }
+        "messages.delete_swipe" => {
+            let a: SwipeTo = arg(args)?;
+            let mut m = store.message(a.id)?;
+            if !m.remove_swipe(a.swipe_id) {
+                return Err(Error::Invalid("no other swipe".into()));
+            }
+            m
+        }
         "messages.hide" => {
             let a: Hide = arg(args)?;
             let mut m = store.message(a.id)?;
@@ -311,7 +319,7 @@ fn sync_greetings(store: &Store, character_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// A branch of the chat up to `message_id`, named as `SillyTavern` does: "<chat> - Branch #<n>",
+/// A branch of the chat up to `message_id`, named "<chat> - Branch #<n>",
 /// the first free `n`, with any earlier branch suffix taken off.
 fn branch_chat(store: &Store, message_id: i64) -> Result<i64> {
     let chat_id = store.message(message_id)?.chat_id;

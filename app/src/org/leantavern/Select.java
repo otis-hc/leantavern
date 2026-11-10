@@ -27,10 +27,10 @@ final class Select extends FrameLayout {
         label.setPadding(Ui.dp(c, 6), Ui.dp(c, 4), Ui.dp(c, 22), Ui.dp(c, 4));
         label.setMinHeight(Ui.dp(c, 28));
         addView(label, new LayoutParams(-1, -2));
-        TextView caret = Ui.icon(c, Icon.CARET_DOWN, 11, St.BODY);
+        TextView caret = Ui.icon(c, Icon.CARET_DOWN, 11, Fluff.BODY);
         caret.setAlpha(0.7f);
         addView(caret, Ui.frame(Ui.dp(c, 22), -1, Gravity.END | Gravity.CENTER_VERTICAL));
-        setBackground(Ui.box(c, St.BLACK30, 5));
+        setBackground(Ui.box(c, Fluff.BLACK30, 5));
         Ui.clickable(this, this::open);
         select(selected, false);
     }
@@ -73,7 +73,7 @@ final class Select extends FrameLayout {
             int index = i;
             TextView item = Ui.body(c, options.get(i));
             item.setPadding(Ui.dp(c, 8), Ui.dp(c, 8), Ui.dp(c, 8), Ui.dp(c, 8));
-            if (i == selected) item.setBackgroundColor(St.WHITE30);
+            if (i == selected) item.setBackgroundColor(Fluff.WHITE30);
             Ui.clickable(item, () -> {
                 overlay.dismiss();
                 select(index, true);
@@ -83,7 +83,7 @@ final class Select extends FrameLayout {
         ScrollView scroll = new ScrollView(c);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(list);
-        scroll.setBackground(Ui.box(c, St.BLUR_TINT, 5));
+        scroll.setBackground(Ui.box(c, Fluff.BLUR_TINT, 5));
         // Highlighted first and last rows keep the rounded corners.
         scroll.setClipToOutline(true);
         overlay.showUnder(scroll, this);

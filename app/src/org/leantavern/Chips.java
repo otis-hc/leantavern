@@ -34,7 +34,7 @@ final class Chips extends Flow {
         this.labels = labels;
         this.chosen = new ArrayList<>(chosen);
         this.placeholder = placeholder;
-        setBackground(Ui.box(c, St.BLACK30, 5));
+        setBackground(Ui.box(c, Fluff.BLACK30, 5));
         setPadding(Ui.dp(c, 4), Ui.dp(c, 4), Ui.dp(c, 4), Ui.dp(c, 4));
         if (labels == null) {
             input = Ui.textPole(c, placeholder, 1);
@@ -116,9 +116,9 @@ final class Chips extends Flow {
     private View chip(String value) {
         Context c = getContext();
         LinearLayout chip = Ui.row(c);
-        chip.setBackground(Ui.box(c, St.BLUR_TINT, 5));
+        chip.setBackground(Ui.box(c, Fluff.BLUR_TINT, 5));
         chip.setPadding(0, 0, Ui.dp(c, 6), 0);
-        TextView remove = Ui.icon(c, Icon.XMARK, St.FONT * 0.75f, St.BODY);
+        TextView remove = Ui.icon(c, Icon.XMARK, Fluff.FONT * 0.75f, Fluff.BODY);
         remove.setAlpha(0.7f);
         remove.setPadding(Ui.dp(c, 6), Ui.dp(c, 3), Ui.dp(c, 5), Ui.dp(c, 3));
         Ui.clickable(remove, () -> {
@@ -126,7 +126,7 @@ final class Chips extends Flow {
             changed();
         });
         chip.addView(remove);
-        chip.addView(Ui.text(c, label(value), St.FONT * 0.9f, St.BODY));
+        chip.addView(Ui.text(c, label(value), Fluff.FONT * 0.9f, Fluff.BODY));
         return chip;
     }
 
@@ -147,7 +147,7 @@ final class Chips extends Flow {
             list.addView(item, Ui.fill());
         }
         if (list.getChildCount() == 0) {
-            TextView none = Ui.text(c, values.isEmpty() ? "No options" : "Everything is chosen", St.FONT, St.EM);
+            TextView none = Ui.text(c, values.isEmpty() ? "No options" : "Everything is chosen", Fluff.FONT, Fluff.EM);
             none.setGravity(Gravity.CENTER);
             none.setPadding(Ui.dp(c, 8), Ui.dp(c, 8), Ui.dp(c, 8), Ui.dp(c, 8));
             list.addView(none, Ui.fill());
@@ -155,7 +155,7 @@ final class Chips extends Flow {
         ScrollView scroll = new ScrollView(c);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(list);
-        scroll.setBackground(Ui.box(c, St.BLUR_TINT, 5));
+        scroll.setBackground(Ui.box(c, Fluff.BLUR_TINT, 5));
         scroll.setClipToOutline(true);
         overlay.showUnder(scroll, this);
     }

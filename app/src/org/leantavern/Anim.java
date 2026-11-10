@@ -13,13 +13,13 @@ import java.util.WeakHashMap;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 
-/** SillyTavern's animations and timings ({@code --animation-duration} and its multiples). */
+/** Animation timings: a base duration and its multiples. */
 final class Anim {
     private Anim() {}
 
     static final long FAST = 125;
     static final long DRAWER = 250;
-    /** Between SillyTavern's fast (125ms) and slow (375ms) popups. */
+    /** Between fast (125ms) and slow (375ms) popups. */
     static final long POPUP = 200;
     /** A message swiped off the screen, or the next one sliding in. */
     static final long SWIPE = 200;

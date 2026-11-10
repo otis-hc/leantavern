@@ -12,7 +12,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * {@code .mes_reasoning_details}: the model's reasoning, under a header that opens and closes it and
+ * The model's reasoning, under a header that opens and closes it and
  * says how long it took ("Thinking..." while it's being written).
  */
 final class Thoughts extends LinearLayout {
@@ -40,15 +40,15 @@ final class Thoughts extends LinearLayout {
         super(c);
         setOrientation(VERTICAL);
         this.open = open;
-        title = Ui.oneLine(Ui.text(c, "", St.FONT * 0.9f, St.BODY));
-        title.setBackground(Ui.box(c, St.GREY30, 5));
+        title = Ui.oneLine(Ui.text(c, "", Fluff.FONT * 0.9f, Fluff.BODY));
+        title.setBackground(Ui.box(c, Fluff.GREY30, 5));
         title.setPadding(Ui.dp(c, 14), Ui.dp(c, 7), Ui.dp(c, 14), Ui.dp(c, 7));
         addView(title, Ui.wrap());
 
         LinearLayout row = Ui.row(c);
         row.setGravity(Gravity.TOP);
         View bar = new View(c);
-        bar.setBackgroundColor(St.EM);
+        bar.setBackgroundColor(Fluff.EM);
         row.addView(bar, new LinearLayout.LayoutParams(Ui.dp(c, 2), -1));
         text = textView(c);
         row.addView(text, Ui.margins(c, Ui.weight(1), 12, 5, 0, 5));
@@ -69,7 +69,7 @@ final class Thoughts extends LinearLayout {
 
     /** The reasoning's text view, as its rendered text is measured for. */
     static TextView textView(Context c) {
-        TextView t = Ui.text(c, "", St.FONT * 0.9f, St.EM);
+        TextView t = Ui.text(c, "", Fluff.FONT * 0.9f, Fluff.EM);
         t.setLineSpacing(0, 1.13f);
         return t;
     }

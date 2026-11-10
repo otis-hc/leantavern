@@ -1,4 +1,4 @@
-//! World Info activation, as `SillyTavern`'s `checkWorldInfo`: entries whose keys appear in the
+//! World Info activation: entries whose keys appear in the
 //! latest messages (or that are constant, sticky, or forced by a decorator) activate, recursively
 //! when enabled, within the token budget, one per inclusion group; then they're sorted into the
 //! prompt positions. Timed effects (sticky, cooldown) live with the chat.
@@ -13,9 +13,9 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
-/// `SillyTavern`'s cap on how many messages are scanned.
+/// The cap on how many messages are scanned.
 const MAX_SCAN_DEPTH: usize = 1000;
-/// Where `SillyTavern` puts its Author's Note by default, and the entries around it.
+/// Where the Author's Note goes by default, and the entries around it.
 const AUTHORS_NOTE_DEPTH: usize = 4;
 /// A key regex may not compile to more than this (a hostile lorebook can't exhaust memory).
 const REGEX_SIZE: usize = 1 << 20;
@@ -521,7 +521,7 @@ fn decorators(content: &str) -> (Option<bool>, &str) {
     (force, rest)
 }
 
-/// A `/pattern/flags` key, as `SillyTavern` reads them; `None` for plain text.
+/// A `/pattern/flags` key; `None` for plain text.
 fn pattern(key: &str) -> Option<Regex> {
     let body = key.strip_prefix('/')?;
     let (pattern, flags) = body.rsplit_once('/')?;

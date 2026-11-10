@@ -9,7 +9,7 @@ import android.graphics.RectF;
 import android.view.View;
 
 /**
- * SillyTavern's checkbox: a light square with a dark tick that scales in from its corner; or, as a
+ * A checkbox: a light square with a dark tick that scales in from its corner; or, as a
  * radio button, a light circle with a dark dot that scales in from its center.
  */
 final class Check extends View {
@@ -37,7 +37,7 @@ final class Check extends View {
         this.round = round;
         this.checked = checked;
         tickScale = checked ? 1 : 0;
-        size = Ui.dp(c, St.FONT);
+        size = Ui.dp(c, Fluff.FONT);
         setOnClickListener(v -> setChecked(!this.checked, true));
     }
 
@@ -74,12 +74,12 @@ final class Check extends View {
         float stroke = Math.max(1, Ui.dp(getContext(), 1));
         box.set(stroke / 2, stroke / 2, size - stroke / 2, size - stroke / 2);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(St.BODY);
+        paint.setColor(Fluff.BODY);
         if (round) r = size / 2f;
         canvas.drawRoundRect(box, r, r, paint);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(stroke);
-        paint.setColor(St.BORDER);
+        paint.setColor(Fluff.BORDER);
         canvas.drawRoundRect(box, r, r, paint);
         if (round && tickScale > 0) {
             paint.setStyle(Paint.Style.FILL);

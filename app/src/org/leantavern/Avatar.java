@@ -16,7 +16,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * A round, center-cropped avatar with SillyTavern's thin dark border. Without an image, a drawn
+ * A round, center-cropped avatar with a thin dark border. Without an image, a drawn
  * silhouette on the user's or the character's color. {@code db:} keys are avatars in the core,
  * shown from their pixels ({@link Images#avatar}); the others are bundled assets.
  */
@@ -105,7 +105,7 @@ final class Avatar extends View {
         canvas.restore();
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(Math.max(1, Ui.dp(getContext(), 1)));
-        paint.setColor(St.BORDER);
+        paint.setColor(Fluff.BORDER);
         canvas.drawCircle(r, r, r - paint.getStrokeWidth() / 2, paint);
         paint.setStyle(Paint.Style.FILL);
     }

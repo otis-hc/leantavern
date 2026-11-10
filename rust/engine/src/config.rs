@@ -182,7 +182,7 @@ pub(crate) fn backend_for(store: &Store, id: &str) -> Result<Backend> {
     })
 }
 
-/// `key: value` lines (`SillyTavern` takes YAML here; this is its flat form). `#` starts a comment.
+/// `key: value` lines (a flat form of YAML). `#` starts a comment.
 pub(crate) fn lines(text: &str) -> impl Iterator<Item = (&str, &str)> {
     text.lines()
         .filter(|l| !l.trim_start().starts_with('#'))

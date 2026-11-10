@@ -118,7 +118,7 @@ pub(crate) enum Effort {
 }
 
 impl Effort {
-    /// `reasoning_effort` for OpenAI-compatible servers, as `SillyTavern` maps it.
+    /// `reasoning_effort` for OpenAI-compatible servers.
     const fn openai(self) -> &'static str {
         match self {
             Self::Minimum | Self::Low => "low",

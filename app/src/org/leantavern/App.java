@@ -45,7 +45,7 @@ final class App {
     private static final long BACKGROUND_POLL_MS = 1000;
     /** After a stop, taps on the send button meant for the stop one don't ask for a new reply. */
     private static final long STOP_COOLDOWN_MS = 800;
-    /** Messages loaded at a time, as SillyTavern's "# Messages to Load". */
+    /** Messages loaded at a time. */
     private static final int PAGE = 100;
 
     final Core core;
@@ -496,7 +496,7 @@ final class App {
             return;
         }
         if (next >= last.swipes().size()) {
-            // A greeting alone cycles through the card's greetings, as SillyTavern's does.
+            // A greeting alone cycles through the card's greetings.
             if (onlyGreeting()) {
                 next = 0;
             } else {
@@ -541,6 +541,10 @@ final class App {
 
     void deleteMessage(long id) {
         call("messages.delete", args("id", id), m -> reloadChat());
+    }
+
+    void deleteSwipe(long id, int swipeId) {
+        call("messages.delete_swipe", args("id", id, "swipe_id", swipeId), m -> reloadChat());
     }
 
     /** Hidden messages stay in the chat but are left out of the prompt. */
@@ -972,7 +976,7 @@ final class App {
         });
     }
 
-    /** Selects a chat's locked persona, else the character's, else the default (as SillyTavern). */
+    /** Selects a chat's locked persona, else the character's, else the default. */
     private void selectPersonaForChat(long chat, JSONObject found) {
         if (chat != chatId) return;
         String source = found.optString("source");

@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * "Worlds/Lorebooks" (atlas icon), as SillyTavern's {@code #WorldInfo}: the books active in every chat,
+ * "Worlds/Lorebooks" (atlas icon): the books active in every chat,
  * the activation settings, and the editor of one book's entries with search, sorting and pages.
  * Rarely used actions sit in "⋯" menus, so the bars stay readable on a phone.
  */
@@ -151,7 +151,7 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
             summary = app.lorebooks.isEmpty() ? "No lorebooks yet: create or import one."
                     : "Pick a lorebook to see and edit its entries.";
         }
-        bookBar.addView(Ui.text(c, summary, St.FONT * 0.85f, St.EM), Ui.margins(c, Ui.fill(), 2, 2, 0, 2));
+        bookBar.addView(Ui.text(c, summary, Fluff.FONT * 0.85f, Fluff.EM), Ui.margins(c, Ui.fill(), 2, 2, 0, 2));
     }
 
     private List<Popups.Item> bookActions() {
@@ -202,7 +202,7 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
                 ((MainActivity) shell.c).documents.save(book.name() + ".json", "application/json", data));
     }
 
-    /** SillyTavern's free name: "name (1)", "name (2)", ... */
+    /** A free name: "name (1)", "name (2)", ... */
     private String freeName(String base) {
         base = base.replaceAll("\\s*\\(\\d+\\)$", "");
         for (int i = 1; ; i++) {
@@ -336,7 +336,7 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         }
         if (all.isEmpty()) {
             TextView none = Ui.text(c, loaded.isEmpty() ? "No entries yet: add one with New Entry."
-                    : "No entries match \"" + search.trim() + "\".", St.FONT * 0.9f, St.EM);
+                    : "No entries match \"" + search.trim() + "\".", Fluff.FONT * 0.9f, Fluff.EM);
             none.setGravity(Gravity.CENTER);
             list.addView(none, Ui.margins(c, Ui.fill(), 0, 12, 0, 12));
         }
@@ -344,7 +344,7 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         if (all.size() > Integer.parseInt(PAGE_SIZES.get(0))) buildPager(all.size(), pages);
     }
 
-    /** "‹ 1-25 of 120 ›" and the page size, as SillyTavern's pagination. */
+    /** "‹ 1-25 of 120 ›" and the page size. */
     private void buildPager(int total, int pages) {
         var c = shell.c;
         LinearLayout r = Ui.row(c);

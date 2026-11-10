@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * One World Info entry as SillyTavern's {@code .world_entry}: a header with its switch, title, strategy,
+ * One World Info entry: a header with its switch, title, strategy,
  * position, depth, order and trigger chance, and a line of its keywords; folded under it, the content
  * and the rest of its settings in sections (built when first opened). Every change is saved shortly
  * after it's made.
@@ -79,23 +79,23 @@ final class LoreEntry {
         });
 
         LinearLayout card = Ui.column(c);
-        card.setBackground(Ui.box(c, St.BLACK30, 10));
+        card.setBackground(Ui.box(c, Fluff.BLACK30, 10));
         card.setPadding(Ui.dp(c, 6), Ui.dp(c, 4), Ui.dp(c, 6), Ui.dp(c, 5));
         LinearLayout header = Ui.row(c);
-        grip = Ui.text(c, "☰", St.FONT * 1.1f, St.BODY);
+        grip = Ui.text(c, "☰", Fluff.FONT * 1.1f, Fluff.BODY);
         grip.setPadding(0, Ui.dp(c, 4), Ui.dp(c, 6), Ui.dp(c, 4));
         header.addView(grip);
-        chevron = Ui.roomy(Ui.icon(c, Icon.CIRCLE_CHEVRON_DOWN, 18, St.BODY));
+        chevron = Ui.roomy(Ui.icon(c, Icon.CIRCLE_CHEVRON_DOWN, 18, Fluff.BODY));
         chevron.setAlpha(0.75f);
         chevron.setPadding(0, Ui.dp(c, 4), Ui.dp(c, 4), Ui.dp(c, 4));
         Ui.clickable(chevron, () -> setOpen(!open));
         header.addView(chevron);
-        TextView kill = Ui.roomy(Ui.icon(c, Icon.TOGGLE_ON, 18, St.BODY));
+        TextView kill = Ui.roomy(Ui.icon(c, Icon.TOGGLE_ON, 18, Fluff.BODY));
         kill.setPadding(0, Ui.dp(c, 4), Ui.dp(c, 4), Ui.dp(c, 4));
         Runnable showKill = () -> {
             boolean on = entry.flag("enabled", true);
             kill.setText(String.valueOf(on ? Icon.TOGGLE_ON : Icon.TOGGLE_OFF));
-            kill.setTextColor(on ? St.QUOTE : St.BODY);
+            kill.setTextColor(on ? Fluff.QUOTE : Fluff.BODY);
             card.setAlpha(on ? 1f : 0.45f);
         };
         showKill.run();
@@ -124,7 +124,7 @@ final class LoreEntry {
         header.addView(more, Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
         card.addView(header, Ui.fill());
         card.addView(placement(), Ui.margins(c, Ui.fill(), 0, 4, 0, 0));
-        summary = Ui.oneLine(Ui.text(c, "", St.FONT * 0.8f, St.EM));
+        summary = Ui.oneLine(Ui.text(c, "", Fluff.FONT * 0.8f, Fluff.EM));
         card.addView(summary, Ui.margins(c, Ui.fill(), 2, 5, 2, 1));
         summarize();
         body = Ui.column(c);
@@ -156,7 +156,7 @@ final class LoreEntry {
 
     // --- Header ---
 
-    /** {@code .WIEnteryHeaderControls}: position, depth, order and trigger chance. */
+    /** Position, depth, order and trigger chance. */
     private View placement() {
         LinearLayout controls = Ui.row(c);
         controls.setGravity(Gravity.BOTTOM);
@@ -196,12 +196,12 @@ final class LoreEntry {
     private void summarize() {
         summary.setVisibility(open ? View.GONE : View.VISIBLE);
         List<String> keys = Model.strings(entry.array("keys"));
-        summary.setTextColor(St.EM);
+        summary.setTextColor(Fluff.EM);
         if (entry.flag("constant", false)) {
             summary.setText("Always in the prompt");
         } else if (keys.isEmpty()) {
             summary.setText("No keywords yet: it never triggers");
-            summary.setTextColor(St.QUOTE);
+            summary.setTextColor(Fluff.QUOTE);
         } else {
             List<String> filter = Model.strings(entry.array("secondary_keys"));
             summary.setText("Keys: " + String.join(", ", keys) + (filter.isEmpty() ? ""
@@ -234,7 +234,7 @@ final class LoreEntry {
         b.add(heading("Optional Filter", sized(logic, 104)), Ui.margins(c, Ui.fill(), 0, 8, 0, 3));
         b.add(keys("secondary_keys", "Also needed (or not) with the keywords"));
 
-        tokens = Ui.text(c, "counting... · UID " + id(), St.FONT * 0.8f, St.EM);
+        tokens = Ui.text(c, "counting... · UID " + id(), Fluff.FONT * 0.8f, Fluff.EM);
         b.add(heading("Content", tokens), Ui.margins(c, Ui.fill(), 0, 8, 0, 0));
         EditText content = Ui.textPole(c, "The text the AI gets when this entry triggers", 6);
         content.setText(entry.string("content", ""));
@@ -407,7 +407,7 @@ final class LoreEntry {
     /** The ⌨️ / ✨ switch between keyword chips and a comma-separated line. */
     private View keyMode() {
         boolean plain = shell.app.settings.flag("world_info.plaintext_keys", false);
-        TextView mode = Ui.roomy(Ui.icon(c, plain ? Icon.SPARKLES : Icon.KEYBOARD, St.FONT * 0.9f, St.BODY));
+        TextView mode = Ui.roomy(Ui.icon(c, plain ? Icon.SPARKLES : Icon.KEYBOARD, Fluff.FONT * 0.9f, Fluff.BODY));
         mode.setAlpha(0.7f);
         mode.setPadding(Ui.dp(c, 6), Ui.dp(c, 2), Ui.dp(c, 2), Ui.dp(c, 2));
         Ui.clickable(mode, () -> {
@@ -440,7 +440,7 @@ final class LoreEntry {
     /** A small bold title with {@code end} on its right. */
     private View heading(String title, View... end) {
         LinearLayout r = Ui.row(c);
-        r.addView(Ui.bold(Ui.text(c, title, St.FONT * 0.85f, St.BODY)), Ui.weight(1));
+        r.addView(Ui.bold(Ui.text(c, title, Fluff.FONT * 0.85f, Fluff.BODY)), Ui.weight(1));
         for (View v : end) {
             var lp = v.getLayoutParams() instanceof LinearLayout.LayoutParams sized ? sized : Ui.wrap();
             r.addView(v, Ui.margins(c, lp, 4, 0, 0, 0));
@@ -448,10 +448,10 @@ final class LoreEntry {
         return r;
     }
 
-    /** A small title over a control ({@code .world_entry_form_control}). */
+    /** A small title over a control. */
     private View labeled(String label, View control) {
         LinearLayout col = Ui.column(c);
-        col.addView(Ui.oneLine(Ui.text(c, label, St.FONT * 0.8f, St.EM)), Ui.margins(c, Ui.fill(), 2, 0, 0, 0));
+        col.addView(Ui.oneLine(Ui.text(c, label, Fluff.FONT * 0.8f, Fluff.EM)), Ui.margins(c, Ui.fill(), 2, 0, 0, 0));
         col.addView(control, Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
         return col;
     }
@@ -521,7 +521,7 @@ final class LoreEntry {
         Check box = new Check(c, value);
         box.setListener(changed);
         r.addView(box, Ui.margins(c, Ui.wrap(), 0, 0, 6, 0));
-        r.addView(Ui.text(c, label, St.FONT * 0.85f, St.BODY), Ui.weight(1));
+        r.addView(Ui.text(c, label, Fluff.FONT * 0.85f, Fluff.BODY), Ui.weight(1));
         r.setPadding(0, Ui.dp(c, 3), Ui.dp(c, 4), Ui.dp(c, 3));
         Ui.clickable(r, () -> box.setChecked(!box.isChecked(), true));
         return r;

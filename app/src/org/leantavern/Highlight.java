@@ -38,20 +38,20 @@ final class Highlight {
 
     private static void line(String line, int offset, Sink sink) {
         if (Markup.rule(line)) {
-            sink.span(new ForegroundColorSpan(St.EM), offset, offset + line.length());
+            sink.span(new ForegroundColorSpan(Fluff.EM), offset, offset + line.length());
             return;
         }
         if (HEADING.matcher(line).matches()) {
-            sink.span(new ForegroundColorSpan(St.QUOTE), offset, offset + line.length());
+            sink.span(new ForegroundColorSpan(Fluff.QUOTE), offset, offset + line.length());
             sink.span(new StyleSpan(Typeface.BOLD), offset, offset + line.length());
             return;
         }
         Matcher marker = MARKER.matcher(line);
-        if (marker.lookingAt()) sink.span(new ForegroundColorSpan(St.QUOTE), offset, offset + marker.end());
+        if (marker.lookingAt()) sink.span(new ForegroundColorSpan(Fluff.QUOTE), offset, offset + marker.end());
         each(BOLD, line, offset, sink, () -> new StyleSpan(Typeface.BOLD));
         each(ITALIC, line, offset, sink, () -> new StyleSpan(Typeface.ITALIC));
-        each(CODE, line, offset, sink, () -> new ForegroundColorSpan(St.GOLDEN));
-        each(LINK, line, offset, sink, () -> new ForegroundColorSpan(St.UNDERLINE));
+        each(CODE, line, offset, sink, () -> new ForegroundColorSpan(Fluff.GOLDEN));
+        each(LINK, line, offset, sink, () -> new ForegroundColorSpan(Fluff.UNDERLINE));
     }
 
     private static void each(Pattern p, String line, int offset, Sink sink, java.util.function.Supplier<Object> span) {

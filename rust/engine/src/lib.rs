@@ -1,7 +1,7 @@
 //! `LeanTavern`'s core: storage, prompt building and the OpenAI-compatible client. The Android app
 //! talks to it through [`Engine::call`]: a method name and JSON arguments in, JSON out.
 //!
-//! Data is loaded when it's needed and dropped right after (`SillyTavern`'s lazy loading): the
+//! Data is loaded when it's needed and dropped right after: the
 //! character list holds summaries, a chat loads its latest page, and generation reads the card,
 //! persona, lore and history from the database for that one request.
 
@@ -610,5 +610,51 @@ mod tests {
         }
         let after: Vec<Value> = engaged.iter().map(|c| messages(c)).collect();
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn deleting_a_swipe_keeps_the_others_and_never_the_last_one() {
+        let mut rng = rand::rng();
+        let mut greetings: Vec<String> = (0..rng.random_range(2..8))
+            .map(|i| format!("{i}-{}", rng.random::<u64>()))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path(), &rng.random()).unwrap();
+        let call = |method: &str, args: Value| engine.call(method, &args.to_string());
+        let (first, alternate) = greetings.split_first().unwrap();
+        let card = json!({"name": "Sera", "first_mes": first, "alternate_greetings": alternate});
+        let id = call("characters.save", card).unwrap();
+        let chat = call("chats.create", json!({"id": id})).unwrap();
+        let greeting = || {
+            let list = call("messages.list", json!({"chat_id": chat})).unwrap();
+            let m = list.pointer("/0").unwrap();
+            let shown = m.pointer(&format!("/swipes/{}", m.get("swipe_id").unwrap())).cloned();
+            (m.clone(), shown)
+        };
+        let m = greeting().0.get("id").cloned().unwrap();
+
+        while greetings.len() > 1 {
+            let shown = rng.random_range(0..greetings.len());
+            let dropped = rng.random_range(0..greetings.len());
+            call("messages.swipe", json!({"id": m, "swipe_id": shown})).unwrap();
+            let next = |i: usize| greetings.get(i).map(|text| json!(text));
+            let expected = if shown == dropped {
+                next(dropped.saturating_add(1)).or_else(|| next(dropped.saturating_sub(1)))
+            } else {
+                next(shown)
+            };
+            call(
+                "messages.delete_swipe",
+                json!({"id": m, "swipe_id": dropped}),
+            )
+            .unwrap();
+            greetings.remove(dropped);
+
+            let (after, now_shown) = greeting();
+            assert_eq!(after.get("swipes"), Some(&json!(greetings)));
+            assert_eq!(now_shown, expected);
+        }
+        assert!(call("messages.delete_swipe", json!({"id": m, "swipe_id": 0})).is_err());
+        assert_eq!(greeting().0.get("swipes"), Some(&json!(greetings)));
     }
 }

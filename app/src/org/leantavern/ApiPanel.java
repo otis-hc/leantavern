@@ -18,8 +18,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * "API Connections" (plug icon): OpenAI-compatible servers (SillyTavern's "Custom" chat completion
- * source) saved as connection profiles, each with its own endpoint, model, extra parameters and keys,
+ * "API Connections" (plug icon): OpenAI-compatible servers saved as connection profiles, each with its own endpoint, model, extra parameters and keys,
  * optionally through an HTTP or SOCKS5 proxy. Keys go to the core's encrypted store and
  * are never shown again.
  */
@@ -80,7 +79,7 @@ final class ApiPanel implements Shell.Panel {
         s.h4("Model");
         model = s.input("model", "Model ID (optional)");
         suggestions = Ui.column(c);
-        suggestions.setBackground(Ui.box(c, St.BLUR_TINT, 5));
+        suggestions.setBackground(Ui.box(c, Fluff.BLUR_TINT, 5));
         suggestions.setVisibility(View.GONE);
         s.add(suggestions, Ui.margins(c, Ui.fill(), 0, 0, 0, 5));
         model.addTextChangedListener(Ui.onText(t -> suggest()));
@@ -94,7 +93,7 @@ final class ApiPanel implements Shell.Panel {
         Form p = new Form(c, app.settings);
         p.h4("Address");
         proxyAddress = resetting(uri(p.input("proxy.address", "socks5://127.0.0.1:9050")));
-        proxyInfo = Ui.text(c, "", St.FONT * 0.85f, St.EM);
+        proxyInfo = Ui.text(c, "", Fluff.FONT * 0.85f, Fluff.EM);
         // Hidden until the core describes the address, so it holds no blank line meanwhile.
         proxyInfo.setVisibility(View.GONE);
         p.add(proxyInfo, Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
@@ -118,7 +117,7 @@ final class ApiPanel implements Shell.Panel {
 
         f.standout("Status");
         LinearLayout state = Ui.row(c);
-        state.setBackground(Ui.box(c, St.BLACK30, 5));
+        state.setBackground(Ui.box(c, Fluff.BLACK30, 5));
         state.setPadding(Ui.dp(c, 10), Ui.dp(c, 4), Ui.dp(c, 4), Ui.dp(c, 4));
         dot = Ui.icon(c, Icon.CIRCLE, 12, 0);
         state.addView(dot, Ui.margins(c, Ui.wrap(), 0, 0, 8, 0));
@@ -142,7 +141,7 @@ final class ApiPanel implements Shell.Panel {
             build();
             return;
         }
-        dot.setTextColor(app.connecting ? St.GOLDEN : app.connected ? 0xFF58B600 : 0xFFDD0000);
+        dot.setTextColor(app.connecting ? Fluff.GOLDEN : app.connected ? 0xFF58B600 : 0xFFDD0000);
         int n = app.models.size();
         // Some servers don't list their models: that's still a working connection.
         String connected = n == 0 ? "Connected" : n == 1 ? "Connected · 1 model" : "Connected · " + n + " models";
@@ -306,18 +305,18 @@ final class ApiPanel implements Shell.Panel {
     /** Shows how the core will use the typed address, or why it can't. */
     private void describe(String address) {
         if (address.isBlank()) {
-            showInfo("No address yet.", St.EM);
+            showInfo("No address yet.", Fluff.EM);
             return;
         }
         app.describeProxy(address, d -> {
             if (!address.equals(proxyAddress.getText().toString())) return;
             if (!d.optString("error").isEmpty()) {
-                showInfo(d.optString("error"), St.RED_WARNING);
+                showInfo(d.optString("error"), Fluff.RED_WARNING);
                 return;
             }
             boolean socks = d.optString("kind").equals("SOCKS5");
             showInfo(d.optString("kind") + (d.optBoolean("guessed") ? " (from the port)" : "")
-                    + (socks ? ", DNS through the proxy" : "") + " · " + d.optString("url"), St.EM);
+                    + (socks ? ", DNS through the proxy" : "") + " · " + d.optString("url"), Fluff.EM);
         });
     }
 
@@ -355,7 +354,7 @@ final class ApiPanel implements Shell.Panel {
         }
         if (matches.size() > MAX_SUGGESTIONS) {
             TextView more = Ui.text(c, (matches.size() - MAX_SUGGESTIONS) + " more: keep typing to narrow it down",
-                    St.FONT * 0.8f, St.EM);
+                    Fluff.FONT * 0.8f, Fluff.EM);
             more.setPadding(Ui.dp(c, 8), Ui.dp(c, 4), Ui.dp(c, 8), Ui.dp(c, 6));
             suggestions.addView(more, Ui.fill());
         }
@@ -376,7 +375,7 @@ final class ApiPanel implements Shell.Panel {
         return r;
     }
 
-    /** SillyTavern's "Additional Parameters" for custom servers: anything else the server takes. */
+    /** "Additional Parameters" for custom servers: anything else the server takes. */
     private void additional() {
         Form f = new Form(shell.c, fields);
         f.note("For the connection \"" + name(profile) + "\".");

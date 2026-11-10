@@ -22,7 +22,7 @@ import java.util.function.Consumer;
 final class PromptManager {
     static final String ORDER = "openai.prompt_order";
     static final String CUSTOM = "openai.custom_prompts";
-    /** Names given to built-in prompts, by identifier, in place of SillyTavern's. */
+    /** Names given to built-in prompts, by identifier, in place of the defaults. */
     static final String NAMES = "openai.prompt_names";
     static final String DEFAULT_MAIN =
             "You are {{char}} in a fictional roleplay with {{user}}. Write {{char}}'s next message.";
@@ -34,7 +34,7 @@ final class PromptManager {
     /** A built-in prompt: its identifier (as the core knows it), name, setting with its text, default. */
     private record Builtin(String id, String name, String key, String def, boolean on) {}
 
-    /** SillyTavern's default order. Prompts without a key are markers, filled in from the chat. */
+    /** The default order. Prompts without a key are markers, filled in from the chat. */
     private static final List<Builtin> BUILTIN = List.of(
             new Builtin("main", "Main Prompt", "openai.main_prompt", DEFAULT_MAIN, true),
             new Builtin("worldInfoBefore", "World Info (before)", null, null, true),
@@ -109,7 +109,7 @@ final class PromptManager {
 
     // --- Data ---
 
-    /** The order as {identifier, enabled} pairs; SillyTavern's default until the user changes it. */
+    /** The order as {identifier, enabled} pairs; the default until the user changes it. */
     private List<JSONObject> order() {
         List<JSONObject> out = new ArrayList<>();
         JSONArray saved = settings.array(ORDER);
@@ -198,13 +198,13 @@ final class PromptManager {
         LinearLayout r = Ui.row(c);
         r.setTag(id);
         r.setPadding(Ui.dp(c, 2), Ui.dp(c, 4), Ui.dp(c, 4), Ui.dp(c, 4));
-        TextView grip = Ui.icon(c, Icon.GRIP, 16, St.BODY);
+        TextView grip = Ui.icon(c, Icon.GRIP, 16, Fluff.BODY);
         grip.setAlpha(0.6f);
         grip.setPadding(Ui.dp(c, 8), Ui.dp(c, 4), Ui.dp(c, 10), Ui.dp(c, 4));
         Drag.reorder(grip, r, rows, this::dropped);
         r.addView(grip);
         TextView name = Ui.oneLine(Ui.body(c, name(id)));
-        if (text(id) == null) name.setTypeface(St.font(false, true));
+        if (text(id) == null) name.setTypeface(Fluff.font(false, true));
         name.setAlpha(on ? 1 : 0.5f);
         r.addView(name, Ui.weight(1));
         if (custom(id) != null) r.addView(rowButton(Icon.UNLINK, () -> detach(id)));
@@ -234,7 +234,7 @@ final class PromptManager {
 
     /**
      * Tokens of every listed prompt as it would go out in the open chat's next request (markers
-     * filled from the card, persona, lore and chat), and the request's total, as SillyTavern shows.
+     * filled from the card, persona, lore and chat), and the request's total.
      */
     void recount() {
         int n = ++counting;
@@ -249,12 +249,12 @@ final class PromptManager {
             if (!error.isEmpty()) {
                 total.setText("");
                 totalNote.setText(error);
-                totalNote.setTextColor(St.RED_WARNING);
+                totalNote.setTextColor(Fluff.RED_WARNING);
                 return;
             }
             totalNote.setText(shell.app.character == null ? "No chat open: the prompts alone"
                     : "Input for the next message in this chat");
-            totalNote.setTextColor(St.BODY);
+            totalNote.setTextColor(Fluff.BODY);
             total.setText("Total Tokens: " + b.optLong("total"));
         });
     }
@@ -377,7 +377,7 @@ final class PromptManager {
         shell.root.show(Popups.frame(shell, id == null ? "New Prompt" : name(id), body), false);
     }
 
-    /** A built-in prompt's own name; blank, or SillyTavern's name, goes back to SillyTavern's. */
+    /** A built-in prompt's own name; blank, or the default name, goes back to the default. */
     private void rename(Builtin b, String name) {
         try {
             JSONObject names = new JSONObject(settings.object(NAMES).toString());

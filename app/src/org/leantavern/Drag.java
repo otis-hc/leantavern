@@ -22,7 +22,7 @@ final class Drag {
                 case MotionEvent.ACTION_DOWN -> {
                     v.getParent().requestDisallowInterceptTouchEvent(true);
                     last[0] = e.getRawY();
-                    row.setBackground(Ui.box(row.getContext(), St.WHITE30, 5));
+                    row.setBackground(Ui.box(row.getContext(), Fluff.WHITE30, 5));
                     row.setElevation(Ui.dp(row.getContext(), 4));
                 }
                 case MotionEvent.ACTION_MOVE -> {

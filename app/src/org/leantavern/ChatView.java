@@ -25,7 +25,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** {@code #chat}: the message log, in SillyTavern's flat style. */
+/** The message log, in a flat style. */
 final class ChatView extends ScrollView {
     /** Between the name and the text. */
     private static final int TEXT_GAP = 5;
@@ -70,14 +70,14 @@ final class ChatView extends ScrollView {
         Context c = shell.c;
         this.shell = shell;
         this.app = shell.app;
-        setBackgroundColor(St.CHAT_TINT);
+        setBackgroundColor(Fluff.CHAT_TINT);
         setFillViewport(true);
         setVerticalScrollBarEnabled(false);
         list = Ui.column(c);
         list.setPadding(0, 0, 0, Ui.dp(c, 10));
         addView(list, new LayoutParams(-1, -2));
-        jump = Ui.icon(c, Icon.CHEVRON_DOWN, 16, St.BODY);
-        jump.setBackground(Ui.box(c, St.GREY30, 20));
+        jump = Ui.icon(c, Icon.CHEVRON_DOWN, 16, Fluff.BODY);
+        jump.setBackground(Ui.box(c, Fluff.GREY30, 20));
         jump.setLayoutParams(new FrameLayout.LayoutParams(Ui.dp(c, 40), Ui.dp(c, 40)));
         jump.setVisibility(GONE);
         Ui.clickable(jump, () -> smoothScrollTo(0, Math.max(0, list.getBottom() - getHeight())));
@@ -297,7 +297,7 @@ final class ChatView extends ScrollView {
     private View emptyChat() {
         Context c = getContext();
         TextView t = Ui.text(c, "No messages yet. Say something to " + app.character.name() + ".",
-                St.FONT * 0.9f, St.EM);
+                Fluff.FONT * 0.9f, Fluff.EM);
         t.setGravity(Gravity.CENTER);
         t.setPadding(Ui.dp(c, 20), Ui.dp(c, 40), Ui.dp(c, 20), 0);
         return t;
@@ -411,7 +411,7 @@ final class ChatView extends ScrollView {
         if (m.swipeId() == 0) left.setVisibility(INVISIBLE);
         swipes.addView(left);
         if (m.swipes().size() > 1) {
-            TextView counter = Ui.text(c, (m.swipeId() + 1) + "/" + m.swipes().size(), 12, St.BODY);
+            TextView counter = Ui.text(c, (m.swipeId() + 1) + "/" + m.swipes().size(), 12, Fluff.BODY);
             counter.setAlpha(0.32f);
             swipes.addView(counter);
         }
@@ -662,7 +662,7 @@ final class ChatView extends ScrollView {
     }
 
     /**
-     * {@code .mes_buttons}: the ellipsis gives way to the message actions (hide or unhide, branch,
+     * The ellipsis gives way to the message actions (hide or unhide, branch,
      * copy) until a tap anywhere else; then edit.
      */
     private View mesButtons(Model.Message m) {
@@ -684,7 +684,7 @@ final class ChatView extends ScrollView {
     }
 
     private TextView mesButton(char glyph, Runnable onClick) {
-        TextView t = Ui.roomy(Ui.icon(getContext(), glyph, 16, St.BODY));
+        TextView t = Ui.roomy(Ui.icon(getContext(), glyph, 16, Fluff.BODY));
         int pad = Ui.dp(getContext(), MES_BUTTON_PAD);
         t.setPadding(pad, pad, pad, pad);
         t.setAlpha(MES_BUTTON_ALPHA);
@@ -697,7 +697,7 @@ final class ChatView extends ScrollView {
     private View openActions;
     private View openHint;
 
-    /** As SillyTavern: the ellipsis fades out, then the actions fade in. One message at a time. */
+    /** The ellipsis fades out, then the actions fade in. One message at a time. */
     private void openActions(View hint, View actions) {
         closeActions();
         openHint = hint;
@@ -772,11 +772,11 @@ final class ChatView extends ScrollView {
         return null;
     }
 
-    /** {@code .edit_textarea}: grows with its text, the keyboard up and the cursor at the end. */
+    /** The edit box: grows with its text, the keyboard up and the cursor at the end. */
     private View editor() {
         Context c = getContext();
         android.widget.EditText field = Ui.textPole(c, "", 2);
-        field.setBackground(Ui.box(c, St.BLACK50, 5));
+        field.setBackground(Ui.box(c, Fluff.BLACK50, 5));
         field.setPadding(Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5));
         field.setLineSpacing(0, 1.13f);
         field.setText(draft);
@@ -789,7 +789,7 @@ final class ChatView extends ScrollView {
         return field;
     }
 
-    /** {@code .mes_edit_buttons} under the text: move, copy and delete on the left; cancel and save on the right. */
+    /** The edit buttons under the text: move, copy and delete on the left; cancel and save on the right. */
     private View editBar(Model.Message m) {
         Context c = getContext();
         LinearLayout bar = Ui.row(c);
@@ -797,15 +797,11 @@ final class ChatView extends ScrollView {
         bar.addView(editButton(Icon.CHEVRON_UP, index > 0, () -> move(m, true)));
         bar.addView(editButton(Icon.CHEVRON_DOWN, index >= 0 && index < app.chat.size() - 1, () -> move(m, false)));
         bar.addView(editButton(Icon.COPY, true, () -> copy(draft)));
-        bar.addView(editButton(Icon.TRASH_CAN, true, () -> Popups.confirm(shell, "Delete this message?", "Delete",
-                () -> {
-                    editingId = 0;
-                    app.deleteMessage(m.id());
-                })));
+        bar.addView(editButton(Icon.TRASH_CAN, true, () -> Popups.deleteMessage(shell, m, () -> editingId = 0)));
         bar.addView(new View(c), new LinearLayout.LayoutParams(0, 0, 1));
         bar.addView(editButton(Icon.XMARK, true, this::cancel));
         TextView save = Ui.menuButton(c, Icon.CHECK, "Save", this::save);
-        save.setBackground(Ui.box(c, St.OK_GREEN70, 5));
+        save.setBackground(Ui.box(c, Fluff.OK_GREEN70, 5));
         save.setMinHeight(Ui.dp(c, 34));
         bar.addView(save);
         return bar;
@@ -813,8 +809,8 @@ final class ChatView extends ScrollView {
 
     private TextView editButton(char glyph, boolean enabled, Runnable action) {
         Context c = getContext();
-        TextView t = Ui.icon(c, glyph, St.FONT, St.BODY);
-        t.setBackground(Ui.box(c, St.BLUR_TINT, 5));
+        TextView t = Ui.icon(c, glyph, Fluff.FONT, Fluff.BODY);
+        t.setBackground(Ui.box(c, Fluff.BLUR_TINT, 5));
         int size = Ui.dp(c, 34);
         t.setAlpha(enabled ? 0.7f : 0.25f);
         t.setLayoutParams(Ui.margins(c, new LinearLayout.LayoutParams(size, size), 0, 0, 5, 0));
@@ -836,23 +832,23 @@ final class ChatView extends ScrollView {
     private LinearLayout recentList;
 
     /**
-     * {@code .welcomePanel}, then the welcome prompt: the app and its version, the latest chats of
+     * The welcome panel, then the welcome prompt: the app and its version, the latest chats of
      * any character (pinned ones first), and how to start.
      */
     private View welcome() {
         Context c = getContext();
         LinearLayout page = Ui.column(c);
         LinearLayout panel = Ui.column(c);
-        panel.setBackground(Ui.box(c, St.BOT_MES, 10));
+        panel.setBackground(Ui.box(c, Fluff.BOT_MES, 10));
         panel.setPadding(Ui.dp(c, 10), Ui.dp(c, 10), Ui.dp(c, 10), Ui.dp(c, 10));
         boolean hidden = app.settings.flag(RECENT + "hidden", false);
 
         LinearLayout title = Ui.row(c);
         title.addView(new Logo(c, 30), Ui.margins(c, Ui.wrap(), 0, 0, 10, 0));
         TextView name = Ui.bold(Ui.body(c, "LeanTavern"));
-        name.setTextSize(St.FONT * 1.3f);
+        name.setTextSize(Fluff.FONT * 1.3f);
         title.addView(name, Ui.margins(c, Ui.wrap(), 0, 0, 6, 0));
-        title.addView(Ui.text(c, version(), St.FONT * 0.8f, St.EM), Ui.weight(1));
+        title.addView(Ui.text(c, version(), Fluff.FONT * 0.8f, Fluff.EM), Ui.weight(1));
         if (hidden) {
             title.addView(headerButton(Icon.CIRCLE_CHEVRON_DOWN, () -> setRecentHidden(false)));
         } else {
@@ -863,7 +859,7 @@ final class ChatView extends ScrollView {
 
         if (!hidden) {
             TextView heading = Ui.bold(Ui.body(c, "Recent Chats"));
-            heading.setTextSize(St.FONT * 1.15f);
+            heading.setTextSize(Fluff.FONT * 1.15f);
             panel.addView(heading, Ui.margins(c, Ui.fill(), 0, 8, 0, 5));
         }
         if (!hidden) {
@@ -879,13 +875,13 @@ final class ChatView extends ScrollView {
         return page;
     }
 
-    /** SillyTavern's welcome prompt as a checklist, until there's an API and a character. */
+    /** The welcome prompt as a checklist, until there's an API and a character. */
     private View gettingStarted(boolean hasApi) {
         Context c = getContext();
         LinearLayout block = Ui.column(c);
         block.setPadding(Ui.dp(c, 10), Ui.dp(c, 10), Ui.dp(c, 10), Ui.dp(c, 10));
         TextView how = Ui.bold(Ui.body(c, "Getting started"));
-        how.setTextSize(St.FONT * 1.1f);
+        how.setTextSize(Fluff.FONT * 1.1f);
         block.addView(how, Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
         block.addView(step(1, "Connect to an API", "Any OpenAI-compatible server", hasApi, Shell.Drawer.API),
                 Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
@@ -894,9 +890,9 @@ final class ChatView extends ScrollView {
         LinearLayout privacy = Ui.row(c);
         privacy.setGravity(Gravity.TOP);
         privacy.setPadding(Ui.dp(c, 4), 0, Ui.dp(c, 4), 0);
-        TextView shield = Ui.icon(c, Icon.SHIELD_HALVED, St.FONT, St.QUOTE);
+        TextView shield = Ui.icon(c, Icon.SHIELD_HALVED, Fluff.FONT, Fluff.QUOTE);
         privacy.addView(shield, Ui.margins(c, Ui.wrap(), 0, 2, 10, 0));
-        privacy.addView(Ui.text(c, "Stays on this device, encrypted. Only your API sees chats.", St.FONT * 0.85f, St.EM), Ui.weight(1));
+        privacy.addView(Ui.text(c, "Stays on this device, encrypted. Only your API sees chats.", Fluff.FONT * 0.85f, Fluff.EM), Ui.weight(1));
         block.addView(privacy, Ui.margins(c, Ui.fill(), 0, 14, 0, 0));
         return block;
     }
@@ -905,18 +901,18 @@ final class ChatView extends ScrollView {
     private View step(int n, String label, String hint, boolean done, Shell.Drawer drawer) {
         Context c = getContext();
         LinearLayout row = Ui.row(c);
-        row.setBackground(Ui.box(c, St.BLACK30, 10));
+        row.setBackground(Ui.box(c, Fluff.BLACK30, 10));
         row.setPadding(Ui.dp(c, 10), Ui.dp(c, 8), Ui.dp(c, 10), Ui.dp(c, 8));
         int size = Ui.dp(c, 24);
         TextView mark;
         if (done) {
-            mark = Ui.icon(c, Icon.CIRCLE_CHECK, 20, St.OK_GREEN70 | 0xFF000000);
+            mark = Ui.icon(c, Icon.CIRCLE_CHECK, 20, Fluff.OK_GREEN70 | 0xFF000000);
         } else {
-            mark = Ui.bold(Ui.text(c, String.valueOf(n), St.FONT * 0.85f, St.BODY));
+            mark = Ui.bold(Ui.text(c, String.valueOf(n), Fluff.FONT * 0.85f, Fluff.BODY));
             mark.setGravity(Gravity.CENTER);
             GradientDrawable ring = new GradientDrawable();
             ring.setShape(GradientDrawable.OVAL);
-            ring.setStroke(Ui.dp(c, 1.5f), St.EM);
+            ring.setStroke(Ui.dp(c, 1.5f), Fluff.EM);
             mark.setBackground(ring);
         }
         row.addView(mark, Ui.margins(c, new LinearLayout.LayoutParams(size, size), 0, 0, 10, 0));
@@ -924,9 +920,9 @@ final class ChatView extends ScrollView {
         TextView title = Ui.body(c, label);
         if (done) title.setAlpha(0.6f);
         texts.addView(title);
-        texts.addView(Ui.text(c, hint, St.FONT * 0.8f, St.EM), Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
+        texts.addView(Ui.text(c, hint, Fluff.FONT * 0.8f, Fluff.EM), Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
         row.addView(texts, Ui.weight(1));
-        TextView go = Ui.icon(c, drawer.icon, 18, St.BODY);
+        TextView go = Ui.icon(c, drawer.icon, 18, Fluff.BODY);
         go.setAlpha(0.5f);
         row.addView(Ui.roomy(go));
         return Ui.clickable(row, () -> shell.show(drawer));
@@ -942,7 +938,7 @@ final class ChatView extends ScrollView {
     }
 
     private TextView headerButton(char glyph, Runnable action) {
-        TextView t = Ui.roomy(Ui.icon(getContext(), glyph, 18, St.BODY));
+        TextView t = Ui.roomy(Ui.icon(getContext(), glyph, 18, Fluff.BODY));
         t.setAlpha(0.7f);
         t.setPadding(Ui.dp(getContext(), 6), Ui.dp(getContext(), 4), Ui.dp(getContext(), 6), Ui.dp(getContext(), 4));
         return Ui.clickable(t, action);
@@ -973,7 +969,7 @@ final class ChatView extends ScrollView {
             LinearLayout none = Ui.row(c);
             none.setGravity(Gravity.CENTER);
             none.setPadding(Ui.dp(c, 10), Ui.dp(c, 10), Ui.dp(c, 10), Ui.dp(c, 10));
-            none.addView(Ui.icon(c, Icon.COMMENT_DOTS, St.FONT, St.BODY), Ui.margins(c, Ui.wrap(), 0, 0, 5, 0));
+            none.addView(Ui.icon(c, Icon.COMMENT_DOTS, Fluff.FONT, Fluff.BODY), Ui.margins(c, Ui.wrap(), 0, 0, 5, 0));
             none.addView(Ui.body(c, "No recent chats yet"));
             list.addView(none, Ui.fill());
             return;
@@ -1001,13 +997,13 @@ final class ChatView extends ScrollView {
         list.addView(more, lp);
     }
 
-    /** {@code .recentChat}: avatar, "Character – chat" with its menu, the last message, then counts. */
+    /** A recent chat: avatar, "Character – chat" with its menu, the last message, then counts. */
     private View recentChat(Model.Chat chat, boolean pinned) {
         Context c = getContext();
         Model.Summary who = summary(chat.characterId());
         LinearLayout row = Ui.row(c);
         row.setGravity(Gravity.TOP);
-        row.setBackground(Ui.box(c, St.BLACK30, 10));
+        row.setBackground(Ui.box(c, Fluff.BLACK30, 10));
         row.setPadding(Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 2), Ui.dp(c, 8));
         row.addView(new Avatar(c, who.avatar(), 50), Ui.margins(c, Ui.wrap(), 0, 2, 10, 0));
 
@@ -1015,7 +1011,7 @@ final class ChatView extends ScrollView {
         LinearLayout head = Ui.row(c);
         CharSequence title = TextUtils.concat(Markup.bold(who.name()), " – ", chat.title());
         head.addView(Ui.oneLine(Ui.body(c, title)), Ui.weight(1));
-        TextView more = Ui.roomy(Ui.icon(c, Icon.ELLIPSIS, 16, St.BODY));
+        TextView more = Ui.roomy(Ui.icon(c, Icon.ELLIPSIS, 16, Fluff.BODY));
         more.setAlpha(0.5f);
         more.setPadding(Ui.dp(c, 10), Ui.dp(c, 2), Ui.dp(c, 10), Ui.dp(c, 2));
         Ui.clickable(more, () -> Popups.menu(shell, more, List.of(
@@ -1030,14 +1026,14 @@ final class ChatView extends ScrollView {
         head.addView(more);
         info.addView(head, Ui.fill());
 
-        TextView last = Ui.text(c, Markup.format(excerpt(chat)), St.FONT * 0.85f, St.BODY);
+        TextView last = Ui.text(c, Markup.format(excerpt(chat)), Fluff.FONT * 0.85f, Fluff.BODY);
         last.setMaxLines(2);
         last.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(last, Ui.margins(c, Ui.fill(), 0, 2, 8, 0));
 
         CharSequence stats = TextUtils.concat(Markup.icon(Icon.COMMENT), " ", String.valueOf(chat.messages()),
                 "   ", size(chat.size()));
-        TextView meta = Ui.text(c, stats, St.FONT * 0.75f, St.EM);
+        TextView meta = Ui.text(c, stats, Fluff.FONT * 0.75f, Fluff.EM);
         if (pinned) {
             meta.setText(TextUtils.concat(Markup.icon(Icon.THUMBTACK), " Pinned   ", stats));
         }
@@ -1100,7 +1096,7 @@ final class ChatView extends ScrollView {
         }
     }
 
-    /** Bytes as SillyTavern shows file sizes. */
+    /** Bytes as a short file size. */
     private static String size(long bytes) {
         if (bytes < 1024) return bytes + " B";
         if (bytes < 1024 * 1024) return String.format(java.util.Locale.ROOT, "%.2f KB", bytes / 1024.0);

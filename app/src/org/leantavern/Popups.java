@@ -16,7 +16,7 @@ import org.json.JSONObject;
 import java.util.List;
 import java.util.function.Consumer;
 
-/** SillyTavern's popups and floating panels, shown over the page with {@link Overlay}. */
+/** Popups and floating panels, shown over the page with {@link Overlay}. */
 final class Popups {
     private Popups() {}
 
@@ -28,7 +28,7 @@ final class Popups {
     static void menu(Shell shell, View anchor, List<Item> items) {
         var c = shell.c;
         LinearLayout menu = Ui.column(c);
-        menu.setBackground(Ui.box(c, St.BLUR_TINT, 10));
+        menu.setBackground(Ui.box(c, Fluff.BLUR_TINT, 10));
         menu.setPadding(Ui.dp(c, 2), Ui.dp(c, 2), Ui.dp(c, 2), Ui.dp(c, 2));
         for (Item item : items) {
             menu.addView(Ui.menuItem(c, item.icon(), item.label(), () -> {
@@ -43,7 +43,7 @@ final class Popups {
     static View frame(Shell shell, String title, View body) {
         var c = shell.c;
         LinearLayout col = Ui.column(c);
-        col.setBackground(Ui.box(c, St.BLUR_TINT, 10));
+        col.setBackground(Ui.box(c, Fluff.BLUR_TINT, 10));
         col.setPadding(Ui.dp(c, 10), Ui.dp(c, 8), Ui.dp(c, 10), Ui.dp(c, 10));
         FrameLayout header = new FrameLayout(c);
         TextView h = Ui.h3(c, title);
@@ -60,7 +60,7 @@ final class Popups {
         return col;
     }
 
-    /** {@code #select_chat_popup}: the open character's chats, most recent first. */
+    /** The open character's chats, most recent first. */
     static void chatHistory(Shell shell) {
         var c = shell.c;
         Model.Character ch = shell.app.character;
@@ -86,7 +86,7 @@ final class Popups {
     private static View chatEntry(Shell shell, Model.Chat chat) {
         var c = shell.c;
         LinearLayout block = Ui.column(c);
-        block.setBackground(Ui.box(c, chat.id() == shell.app.chatId ? St.WHITE30 : St.BLACK30, 10));
+        block.setBackground(Ui.box(c, chat.id() == shell.app.chatId ? Fluff.WHITE30 : Fluff.BLACK30, 10));
         block.setPadding(Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 8), Ui.dp(c, 6));
         LinearLayout head = Ui.row(c);
         String name = chat.name().isEmpty() ? "Chat #" + chat.number() : chat.name();
@@ -98,7 +98,7 @@ final class Popups {
                     chatHistory(shell);
                 }))));
         block.addView(head, Ui.fill());
-        TextView preview = Ui.text(c, chat.last(), St.FONT * 0.85f, St.EM);
+        TextView preview = Ui.text(c, chat.last(), Fluff.FONT * 0.85f, Fluff.EM);
         preview.setMaxLines(2);
         block.addView(preview, Ui.fill());
         Ui.clickable(block, () -> {
@@ -109,7 +109,7 @@ final class Popups {
         return block;
     }
 
-    /** {@code #character_popup}: the card fields that don't fit the side panel, edited in {@code card}. */
+    /** The card fields that don't fit the side panel, edited in {@code card}. */
     static void advancedDefinitions(Shell shell, Settings card) {
         Form f = new Form(shell.c, card);
         f.drawer("Prompt Overrides", false, false, d -> {
@@ -217,7 +217,7 @@ final class Popups {
                 }));
                 body.addView(text, Ui.poleMargins(c));
             }
-            if (list.isEmpty()) body.addView(Ui.text(c, "No alternate greetings yet.", St.FONT, St.EM));
+            if (list.isEmpty()) body.addView(Ui.text(c, "No alternate greetings yet.", Fluff.FONT, Fluff.EM));
             LinearLayout add = Ui.row(c);
             add.setGravity(Gravity.CENTER);
             add.addView(Ui.menuButton(c, Icon.PLUS, "Add", () -> {
@@ -241,7 +241,7 @@ final class Popups {
             body.addView(pick(shell, book.name(), book.id() == current, () -> card.put("world", book.id())));
         }
         if (shell.app.lorebooks.isEmpty()) {
-            body.addView(Ui.text(c, "No lorebooks yet: create one in World Info.", St.FONT, St.EM),
+            body.addView(Ui.text(c, "No lorebooks yet: create one in World Info.", Fluff.FONT, Fluff.EM),
                     Ui.margins(c, Ui.fill(), 0, 6, 0, 0));
         }
         shell.root.show(frame(shell, "Character Lore", body), true);
@@ -251,7 +251,7 @@ final class Popups {
         var c = shell.c;
         TextView item = Ui.body(c, label);
         item.setPadding(Ui.dp(c, 10), Ui.dp(c, 8), Ui.dp(c, 10), Ui.dp(c, 8));
-        if (selected) item.setBackground(Ui.box(c, St.WHITE30, 5));
+        if (selected) item.setBackground(Ui.box(c, Fluff.WHITE30, 5));
         Ui.clickable(item, () -> {
             action.run();
             shell.root.dismiss();
@@ -261,6 +261,44 @@ final class Popups {
 
     /** A yes/no question; {@code action} runs on yes. */
     static void confirm(Shell shell, String question, String yes, Runnable action) {
+        ask(shell, question, danger(shell, yes, action));
+    }
+
+    /**
+     * Deletes the shown swipe or, confirmed once more, the whole message with all its swipes. A message
+     * with one swipe is just confirmed. {@code before} runs ahead of either deletion.
+     */
+    static void deleteMessage(Shell shell, Model.Message m, Runnable before) {
+        App app = shell.app;
+        int swipes = m.swipes().size();
+        Runnable whole = () -> {
+            before.run();
+            app.deleteMessage(m.id());
+        };
+        if (swipes < 2) {
+            confirm(shell, "Delete this message?", "Delete", whole);
+            return;
+        }
+        ask(shell, "Delete only this swipe, or the message with all " + swipes + " swipes?",
+                danger(shell, "Delete swipe", () -> {
+                    before.run();
+                    app.deleteSwipe(m.id(), m.swipeId());
+                }),
+                danger(shell, "Delete message", () -> confirm(shell,
+                        "Delete this message and all " + swipes + " of its swipes?", "Delete", whole)));
+    }
+
+    private static TextView danger(Shell shell, String label, Runnable action) {
+        TextView button = Ui.menuButton(shell.c, (char) 0, label, () -> {
+            shell.root.dismiss();
+            action.run();
+        });
+        button.setBackground(Ui.box(shell.c, Fluff.CRIMSON70, 5));
+        return button;
+    }
+
+    /** {@code question} with its {@code choices}, then Cancel. */
+    private static void ask(Shell shell, String question, TextView... choices) {
         var c = shell.c;
         LinearLayout body = Ui.column(c);
         TextView q = Ui.body(c, question);
@@ -268,12 +306,7 @@ final class Popups {
         body.addView(q, Ui.margins(c, Ui.fill(), 0, 4, 0, 10));
         LinearLayout buttons = Ui.row(c);
         buttons.setGravity(Gravity.CENTER);
-        TextView ok = Ui.menuButton(c, (char) 0, yes, () -> {
-            shell.root.dismiss();
-            action.run();
-        });
-        ok.setBackground(Ui.box(c, St.CRIMSON70, 5));
-        buttons.addView(ok, Ui.buttonMargins(c));
+        for (TextView choice : choices) buttons.addView(choice, Ui.buttonMargins(c));
         buttons.addView(Ui.menuButton(c, (char) 0, "Cancel", shell.root::dismiss), Ui.buttonMargins(c));
         body.addView(buttons, Ui.fill());
         shell.root.show(frame(shell, "Are you sure?", body), true);
@@ -283,7 +316,7 @@ final class Popups {
     static void debugLog(Shell shell) {
         var c = shell.c;
         LinearLayout body = Ui.column(c);
-        TextView view = Ui.text(c, "Loading...", St.FONT * 0.75f, St.BODY);
+        TextView view = Ui.text(c, "Loading...", Fluff.FONT * 0.75f, Fluff.BODY);
         view.setTypeface(Typeface.MONOSPACE);
         view.setTextIsSelectable(true);
         view.setTextClassifier(TextClassifier.NO_OP);
@@ -314,7 +347,6 @@ final class Popups {
 
     /**
      * Labeled one-line fields (the first one required); {@code done} gets their texts on OK.
-     * SillyTavern's input popup with custom inputs.
      */
     static void fields(Shell shell, String title, List<String> labels, List<String> values,
             Consumer<List<String>> done) {

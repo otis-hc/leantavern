@@ -1,4 +1,4 @@
-//! Import and export adapters for `SillyTavern`'s portable JSON formats.
+//! Import and export adapters for the portable JSON formats of cards, lorebooks and presets.
 
 use crate::api::Role;
 use crate::config::SETTINGS;
@@ -471,7 +471,7 @@ pub(crate) fn import_preset(store: &Store, name: &str, data: &Value) -> Result<V
             preset.insert(key.into(), value.clone());
         }
     }
-    import_sillytavern_preset(input, &mut preset);
+    import_portable_preset(input, &mut preset);
     sanitize(&mut preset);
     let mut settings = store
         .setting(SETTINGS)?
@@ -694,7 +694,7 @@ fn export_entry(entry: &LoreEntry, uid: usize) -> Value {
     output
 }
 
-fn import_sillytavern_preset(input: &Map<String, Value>, output: &mut Map<String, Value>) {
+fn import_portable_preset(input: &Map<String, Value>, output: &mut Map<String, Value>) {
     for (source, target) in [
         ("openai_max_context", "openai.max_context"),
         ("openai_max_tokens", "openai.max_tokens"),
@@ -941,7 +941,7 @@ mod tests {
     }
 
     #[test]
-    fn lorebook_round_trip_uses_sillytavern_fields_and_new_ids() {
+    fn lorebook_round_trip_uses_portable_fields_and_new_ids() {
         let (_directory, store) = store();
         let data = json!({"entries": {"42": {
             "uid": 42, "key": ["moon"], "keysecondary": ["night"],

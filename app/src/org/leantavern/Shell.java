@@ -12,11 +12,11 @@ import android.widget.TextView;
 import java.util.function.Function;
 
 /**
- * SillyTavern's page on a phone: the top bar of drawer icons, the chat ({@code #sheld}) with the send
+ * The main screen: the top bar of drawer icons, the chat with the send
  * form under it, and one drawer at a time opened over them.
  */
 final class Shell {
-    /** The top bar, left to right, as in SillyTavern. */
+    /** The top bar, left to right. */
     enum Drawer {
         AI_CONFIG(Icon.SLIDERS, AiConfigPanel::new),
         API(Icon.PLUG_EXCLAMATION, ApiPanel::new),
@@ -79,13 +79,13 @@ final class Shell {
     Shell(Context c, App app) {
         this.c = c;
         this.app = app;
-        St.loadFonts(c);
+        Fluff.loadFonts(c);
         Anim.reduced = app.settings.flag("reduced_motion", false);
         root = new Overlay(c);
-        root.setBackgroundColor(St.BLUR_TINT);
+        root.setBackgroundColor(Fluff.BLUR_TINT);
 
         LinearLayout page = Ui.column(c);
-        page.addView(topBar(), new LinearLayout.LayoutParams(-1, Ui.dp(c, St.TOP_BAR)));
+        page.addView(topBar(), new LinearLayout.LayoutParams(-1, Ui.dp(c, Fluff.TOP_BAR)));
         FrameLayout body = new FrameLayout(c);
         LinearLayout sheld = Ui.column(c);
         chat = new ChatView(this);
@@ -108,7 +108,7 @@ final class Shell {
         root.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
         toasts = Ui.column(c);
-        root.addView(toasts, Ui.margins(c, Ui.frame(-1, -2, Gravity.TOP), 10, St.TOP_BAR + 8, 10, 0));
+        root.addView(toasts, Ui.margins(c, Ui.frame(-1, -2, Gravity.TOP), 10, Fluff.TOP_BAR + 8, 10, 0));
 
         app.onChat = this::chatChanged;
         app.onCharacters = this::charactersChanged;
@@ -153,11 +153,11 @@ final class Shell {
 
     private View topBar() {
         LinearLayout bar = Ui.row(c);
-        bar.setBackgroundColor(St.BLUR_TINT);
+        bar.setBackgroundColor(Fluff.BLUR_TINT);
         for (Drawer d : Drawer.values()) {
-            TextView icon = Ui.icon(c, d.icon, 29, St.BODY);
+            TextView icon = Ui.icon(c, d.icon, 29, Fluff.BODY);
             icon.setAlpha(d.idleAlpha());
-            icon.setShadowLayer(Ui.dp(c, 2), 0, 0, St.SHADOW);
+            icon.setShadowLayer(Ui.dp(c, 2), 0, 0, Fluff.SHADOW);
             Ui.clickable(icon, () -> toggle(d));
             icons[d.ordinal()] = icon;
             bar.addView(icon, new LinearLayout.LayoutParams(0, -1, 1));
@@ -184,7 +184,7 @@ final class Shell {
             panel.shown();
         }
         FrameLayout frame = new FrameLayout(c);
-        GradientDrawable bg = Ui.box(c, St.BLUR_TINT, 0);
+        GradientDrawable bg = Ui.box(c, Fluff.BLUR_TINT, 0);
         float r = Ui.dp(c, 20);
         bg.setCornerRadii(new float[] {0, 0, 0, 0, r, r, r, r});
         frame.setBackground(bg);
@@ -229,14 +229,14 @@ final class Shell {
 
     private View sendForm() {
         LinearLayout form = Ui.row(c);
-        GradientDrawable bg = Ui.box(c, St.BLUR_TINT, 0);
+        GradientDrawable bg = Ui.box(c, Fluff.BLUR_TINT, 0);
         float r = Ui.dp(c, 10);
         bg.setCornerRadii(new float[] {0, 0, 0, 0, r, r, r, r});
         form.setBackground(bg);
         form.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView options = formButton(Icon.BARS, this::options);
-        form.addView(options, new LinearLayout.LayoutParams(Ui.dp(c, St.FORM_BLOCK), Ui.dp(c, St.FORM_BLOCK)));
+        form.addView(options, new LinearLayout.LayoutParams(Ui.dp(c, Fluff.FORM_BLOCK), Ui.dp(c, Fluff.FORM_BLOCK)));
 
         input.setBackground(null);
         input.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -257,7 +257,7 @@ final class Shell {
                 send();
             }
         });
-        form.addView(sendButton, new LinearLayout.LayoutParams(Ui.dp(c, St.FORM_BLOCK), Ui.dp(c, St.FORM_BLOCK)));
+        form.addView(sendButton, new LinearLayout.LayoutParams(Ui.dp(c, Fluff.FORM_BLOCK), Ui.dp(c, Fluff.FORM_BLOCK)));
         return form;
     }
 
@@ -268,7 +268,7 @@ final class Shell {
     }
 
     private TextView formButton(char glyph, Runnable onClick) {
-        TextView t = Ui.icon(c, glyph, 26, St.BODY);
+        TextView t = Ui.icon(c, glyph, 26, Fluff.BODY);
         t.setAlpha(0.6f);
         return Ui.clickable(t, onClick);
     }
@@ -283,10 +283,10 @@ final class Shell {
         input.setHint(app.connected ? "Type a message..." : "Connect to an API first");
     }
 
-    /** {@code #options}: the burger menu over the send form. */
+    /** The burger menu over the send form. */
     void options() {
         LinearLayout menu = Ui.column(c);
-        menu.setBackground(Ui.box(c, St.BLUR_TINT, 10));
+        menu.setBackground(Ui.box(c, Fluff.BLUR_TINT, 10));
         menu.setPadding(Ui.dp(c, 2), Ui.dp(c, 2), Ui.dp(c, 2), Ui.dp(c, 2));
         option(menu, Icon.COMMENTS, "Start new chat", app::newChat);
         option(menu, Icon.XMARK, "Close chat", app::closeChat);
@@ -296,10 +296,7 @@ final class Shell {
             option(menu, Icon.LEFT_LONG, "Back to parent chat", () -> app.openChat(parent));
         }
         option(menu, Icon.TRASH, "Delete last message", () -> {
-            if (!app.chat.isEmpty()) {
-                Model.Message last = app.chat.get(app.chat.size() - 1);
-                Popups.confirm(this, "Delete the last message?", "Delete", () -> app.deleteMessage(last.id()));
-            }
+            if (!app.chat.isEmpty()) Popups.deleteMessage(this, app.chat.get(app.chat.size() - 1), () -> {});
         });
         option(menu, Icon.REPEAT, "Regenerate", app::regenerate);
         option(menu, Icon.ARROW_RIGHT, "Continue", app::continueReply);
@@ -307,7 +304,7 @@ final class Shell {
             option(menu, Icon.PLUG, "Connection: " + app.profile().optString("name"), this::switchConnection);
         }
         // Just above the send form, which grows with the text in it.
-        int above = Math.max(form.getHeight(), Ui.dp(c, St.FORM_BLOCK)) + Ui.dp(c, 2);
+        int above = Math.max(form.getHeight(), Ui.dp(c, Fluff.FORM_BLOCK)) + Ui.dp(c, 2);
         root.showAt(menu, Gravity.START | Gravity.BOTTOM, Ui.dp(c, 2), above);
     }
 
@@ -319,7 +316,7 @@ final class Shell {
             org.json.JSONObject p = all.optJSONObject(i);
             boolean current = p == app.profile();
             android.text.SpannableString model = new android.text.SpannableString(p.optString("model").trim());
-            model.setSpan(new android.text.style.ForegroundColorSpan(St.EM), 0, model.length(), 0);
+            model.setSpan(new android.text.style.ForegroundColorSpan(Fluff.EM), 0, model.length(), 0);
             CharSequence label = android.text.TextUtils.concat(p.optString("name"), "  ", model);
             TextView item = Ui.menuButton(c, current ? Icon.CHECK : Icon.PLUG, label, () -> {
                 root.dismiss();

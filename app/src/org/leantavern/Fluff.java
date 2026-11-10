@@ -4,11 +4,11 @@ import android.content.Context;
 import android.graphics.Typeface;
 
 /**
- * SillyTavern's look: the "Dark Lite" default theme's colors and the sizes from its style.sheet,
- * where one CSS pixel on a phone is one dp. Fonts are the ones ST ships (Noto Sans, Font Awesome).
+ * The app's look: the default dark theme's colors and sizes in dp. Fonts are Noto Sans and Font
+ * Awesome.
  */
-final class St {
-    private St() {}
+final class Fluff {
+    private Fluff() {}
 
     static final int BODY = 0xFFDCDCD2;
     static final int EM = 0xFF919191;

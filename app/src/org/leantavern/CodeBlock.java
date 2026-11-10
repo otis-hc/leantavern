@@ -17,7 +17,7 @@ import java.util.function.Consumer;
 
 /**
  * A fenced code block's box inside message text: its label line on top, with the copy icon in the
- * right corner (like SillyTavern's), then the code. Spans the label line through the code's last line.
+ * right corner, then the code. Spans the label line through the code's last line.
  */
 final class CodeBlock implements LineBackgroundSpan, LeadingMarginSpan, LineHeightSpan {
     private static final float DENSITY = Resources.getSystem().getDisplayMetrics().density;
@@ -90,7 +90,7 @@ final class CodeBlock implements LineBackgroundSpan, LeadingMarginSpan, LineHeig
         boolean first = first(text, start, this), last = last(text, end, this);
         float from = first ? top + MARGIN : top, to = last ? bottom - MARGIN : bottom;
         int color = p.getColor();
-        p.setColor(St.BLACK30);
+        p.setColor(Fluff.BLACK30);
         // Rounded only at the block's own top and bottom: lines in between join up.
         RectF box = new RectF(left, first ? from : from - RADIUS, right, last ? to : to + RADIUS);
         canvas.save();
@@ -100,9 +100,9 @@ final class CodeBlock implements LineBackgroundSpan, LeadingMarginSpan, LineHeig
         if (first) {
             Typeface typeface = p.getTypeface();
             float size = p.getTextSize();
-            p.setTypeface(St.icons());
+            p.setTypeface(Fluff.icons());
             p.setTextSize(size * 0.8f);
-            p.setColor(St.EM);
+            p.setColor(Fluff.EM);
             String icon = String.valueOf(Icon.COPY);
             canvas.drawText(icon, right - PAD - p.measureText(icon), baseline, p);
             p.setTypeface(typeface);

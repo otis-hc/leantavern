@@ -23,7 +23,7 @@ final class BlockSpans {
         public void drawBackground(Canvas canvas, Paint p, int left, int right, int top, int baseline, int bottom,
                 CharSequence text, int start, int end, int lineNumber) {
             int color = p.getColor();
-            p.setColor(St.WHITE30);
+            p.setColor(Fluff.WHITE30);
             float mid = (top + bottom) / 2f;
             canvas.drawRect(left, mid - LINE / 2, right, mid + LINE / 2, p);
             p.setColor(color);
@@ -55,6 +55,6 @@ final class BlockSpans {
 
     /** A {@code > quote}: a stripe down its side. */
     static QuoteSpan quote() {
-        return new QuoteSpan(St.EM, STRIPE, QUOTE_GAP);
+        return new QuoteSpan(Fluff.EM, STRIPE, QUOTE_GAP);
     }
 }

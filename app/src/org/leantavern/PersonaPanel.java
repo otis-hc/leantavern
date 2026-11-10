@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * "Persona Management" (smiley icon), as SillyTavern lays it out: the persona list, the current
+ * "Persona Management" (smiley icon): the persona list, the current
  * persona (description and where it goes, lore, connections) and the global persona settings.
  */
 final class PersonaPanel implements Shell.Panel {
@@ -110,7 +110,8 @@ final class PersonaPanel implements Shell.Panel {
         shown.sort((a, b) -> a.name().compareToIgnoreCase(b.name()));
         if (app.settings.string("persona.sort", "A-Z").equals("Z-A")) java.util.Collections.reverse(shown);
         if (app.personas.isEmpty()) {
-            list.addView(Ui.text(shell.c, "No personas yet: you're \"User\" until you create one.", St.FONT, St.EM));
+            list.addView(Ui.text(shell.c, "No personas yet: you're \"User\" until you create one.", Fluff.FONT,
+                    Fluff.EM));
             return;
         }
         Model.Persona selected = app.persona();
@@ -138,7 +139,7 @@ final class PersonaPanel implements Shell.Panel {
         var c = shell.c;
         LinearLayout r = Ui.row(c);
         r.setPadding(Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 12), Ui.dp(c, 6));
-        r.setBackground(Ui.box(c, selected ? St.WHITE30 : St.BLACK30, 10));
+        r.setBackground(Ui.box(c, selected ? Fluff.WHITE30 : Fluff.BLACK30, 10));
         r.addView(new Avatar(c, p.avatar(), 46), Ui.margins(c, Ui.wrap(), 0, 0, 10, 0));
         LinearLayout text = Ui.column(c);
         LinearLayout head = Ui.row(c);
@@ -148,14 +149,14 @@ final class PersonaPanel implements Shell.Panel {
             int from = line.length();
             line.append("  ").append(p.title());
             line.setSpan(new RelativeSizeSpan(0.85f), from, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            line.setSpan(new ForegroundColorSpan(St.EM), from, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            line.setSpan(new ForegroundColorSpan(Fluff.EM), from, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         head.addView(Ui.oneLine(Ui.body(c, line)), Ui.weight(1));
         LinearLayout marks = badges(p, false);
         if (marks.getChildCount() > 0) head.addView(marks, Ui.margins(c, Ui.wrap(), 6, 0, 0, 0));
         text.addView(head, Ui.fill());
         TextView description = Ui.oneLine(Ui.text(c, p.description().isEmpty() ? "[No description]" : p.description(),
-                St.FONT * 0.85f, St.EM));
+                Fluff.FONT * 0.85f, Fluff.EM));
         text.addView(description, Ui.fill());
         r.addView(text, Ui.weight(1));
         Ui.clickable(r, () -> shell.app.selectPersona(p.id()));
@@ -166,7 +167,7 @@ final class PersonaPanel implements Shell.Panel {
     private View tile(Model.Persona p, boolean selected) {
         var c = shell.c;
         FrameLayout tile = new FrameLayout(c);
-        tile.setBackground(Ui.box(c, selected ? St.WHITE30 : St.BLACK30, 10));
+        tile.setBackground(Ui.box(c, selected ? Fluff.WHITE30 : Fluff.BLACK30, 10));
         LinearLayout col = Ui.column(c);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         col.setPadding(Ui.dp(c, 6), Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 8));
@@ -193,9 +194,9 @@ final class PersonaPanel implements Shell.Panel {
     }
 
     private void badge(LinearLayout row, char icon) {
-        TextView t = Ui.icon(shell.c, icon, 12, St.GOLDEN);
+        TextView t = Ui.icon(shell.c, icon, 12, Fluff.GOLDEN);
         int glow = Ui.dp(shell.c, 2);
-        t.setShadowLayer(glow, 0, 0, St.SHADOW);
+        t.setShadowLayer(glow, 0, 0, Fluff.SHADOW);
         // Room for the glow and the glyph's overhang, which the text's own width leaves out.
         t.setPadding(glow, glow, glow, glow);
         int gap = 0;
@@ -209,7 +210,7 @@ final class PersonaPanel implements Shell.Panel {
         current.removeAllViews();
         Model.Persona p = shell.app.persona();
         if (p == null) {
-            if (!shell.app.personas.isEmpty()) current.addView(Ui.text(shell.c, "Tap a persona to use it.", St.FONT, St.EM));
+            if (!shell.app.personas.isEmpty()) current.addView(Ui.text(shell.c, "Tap a persona to use it.", Fluff.FONT, Fluff.EM));
             return;
         }
         Form f = new Form(shell.c, shell.app.settings);
@@ -224,7 +225,7 @@ final class PersonaPanel implements Shell.Panel {
         App app = shell.app;
         var c = f.c;
         LinearLayout r = Ui.row(c);
-        r.addView(Ui.oneLine(Ui.bold(Ui.text(c, p.name(), 17, St.BODY))), Ui.weight(1));
+        r.addView(Ui.oneLine(Ui.bold(Ui.text(c, p.name(), 17, Fluff.BODY))), Ui.weight(1));
         button(r, Icon.PENCIL, () -> Popups.fields(shell, "Rename Persona", List.of(
                 NAME_AND_TITLE.get(0), NAME_AND_TITLE.get(1)), List.of(p.name(), p.title()),
                 v -> app.savePersona(latest(p).with("name", v.get(0)).with("title", v.get(1)), false)));
@@ -238,7 +239,7 @@ final class PersonaPanel implements Shell.Panel {
         });
         TextView picture = button(r, Icon.IMAGE, null);
         Ui.clickable(picture, () -> Cropper.avatarMenu(shell, picture, "persona", p.id(), p.avatar(), key -> {}));
-        button(r, Icon.GLOBE, () -> lorebook(p)).setTextColor(p.lorebook() != 0 ? St.GOLDEN : St.BODY);
+        button(r, Icon.GLOBE, () -> lorebook(p)).setTextColor(p.lorebook() != 0 ? Fluff.GOLDEN : Fluff.BODY);
         button(r, Icon.CLONE, () -> app.savePersona(latest(p).with("id", 0), true));
         button(r, Icon.FILE_EXPORT, () -> exportPersona(p, "json"));
         button(r, Icon.PANORAMA, () -> exportPersona(p, "png"));
@@ -249,7 +250,7 @@ final class PersonaPanel implements Shell.Panel {
             }
             Popups.confirm(shell, "Delete the persona " + p.name() + "?", "Delete", () -> app.deletePersona(p.id()));
         });
-        delete.setBackground(Ui.box(c, St.CRIMSON70, 5));
+        delete.setBackground(Ui.box(c, Fluff.CRIMSON70, 5));
         f.add(r, Ui.margins(c, Ui.fill(), 0, 4, 0, 4));
     }
 
@@ -380,7 +381,7 @@ final class PersonaPanel implements Shell.Panel {
 
     private void connection(LinearLayout r, char icon, String label, boolean on, Runnable action) {
         TextView b = Ui.menuButton(shell.c, icon, label, action);
-        if (on) b.setBackground(Ui.box(shell.c, St.WHITE30, 5));
+        if (on) b.setBackground(Ui.box(shell.c, Fluff.WHITE30, 5));
         r.addView(b, Ui.buttonMargins(shell.c));
     }
 
@@ -389,8 +390,8 @@ final class PersonaPanel implements Shell.Panel {
     private void lorebook(Model.Persona p) {
         var c = shell.c;
         LinearLayout body = Ui.column(c);
-        body.addView(Ui.text(c, "Active in every chat while this persona is selected.", St.FONT * 0.85f,
-                St.EM), Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
+        body.addView(Ui.text(c, "Active in every chat while this persona is selected.", Fluff.FONT * 0.85f,
+                Fluff.EM), Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
         List<String> names = new ArrayList<>(List.of("--- None ---"));
         int selected = 0;
         for (int i = 0; i < shell.app.lorebooks.size(); i++) {

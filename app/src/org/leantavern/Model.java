@@ -7,7 +7,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 
-/** What the core stores, as the UI sees it. JSON field names match the Rust side (and SillyTavern's). */
+/** What the core stores, as the UI sees it. JSON field names match the Rust side. */
 final class Model {
     private Model() {}
 

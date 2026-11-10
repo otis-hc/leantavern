@@ -229,9 +229,11 @@ impl Engine {
         };
         let id = args.get("id").and_then(Value::as_i64).unwrap_or(0);
         let touched = match method {
-            "messages.delete" | "messages.edit" | "messages.hide" | "messages.swipe" => {
-                reply != 0 && id == reply
-            }
+            "messages.delete"
+            | "messages.delete_swipe"
+            | "messages.edit"
+            | "messages.hide"
+            | "messages.swipe" => reply != 0 && id == reply,
             // Its neighbour can be the reply.
             "messages.move" => self.store().message(id).is_ok_and(|m| m.chat_id == chat_id),
             "chats.delete" => id == chat_id,
