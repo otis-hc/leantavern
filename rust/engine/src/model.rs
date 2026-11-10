@@ -125,7 +125,10 @@ pub(crate) struct Message {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) thought_ms: Vec<u64>,
     /// What the extensions keep on each swipe, by the same index.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "ext::read_marks"
+    )]
     pub(crate) marks: Vec<ext::Mark>,
 }
 

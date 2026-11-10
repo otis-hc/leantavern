@@ -298,18 +298,18 @@ impl Engine {
     }
 
     /// Refuses the extensions' writes to a chat while a reply is written in it: they change its
-    /// messages, which the reply's next save would write over.
+    /// messages, which the reply's next save would write over. The self scan waits for any reply.
     pub(crate) fn refuse_under_reply(&self, method: &str, args: &Value) -> Result<()> {
         if !matches!(
             method,
-            "ext.memory" | "ext.summary.set" | "ext.summary.reset"
+            "ext.memory" | "ext.summary.set" | "ext.summary.reset" | "store.scan"
         ) {
             return Ok(());
         }
         let chat_id = args.get("chat_id").and_then(Value::as_i64).unwrap_or(0);
         let busy = lock(&self.job)
             .as_ref()
-            .is_some_and(|j| !j.finished && j.chat_id == chat_id);
+            .is_some_and(|j| !j.finished && (method == "store.scan" || j.chat_id == chat_id));
         if busy {
             return Err(Error::Invalid("wait for the reply to finish".into()));
         }

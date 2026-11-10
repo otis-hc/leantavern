@@ -5,6 +5,7 @@ import android.view.View;
 import java.util.List;
 import java.util.function.BiConsumer;
 
+import org.json.JSONObject;
 import org.leantavern.App.Security.Protection;
 
 /**
@@ -36,9 +37,33 @@ final class UserSettingsPanel implements Shell.Panel {
                 "In memory only. Wiped when turned off.");
         f.buttons(Ui.menuButton(f.c, Icon.LIST_UL, "View Debug Log", () -> Popups.debugLog(shell)),
                 Ui.menuButton(f.c, Icon.REPEAT, "Reload Chat", shell.app::reloadChat));
+        f.buttons(Ui.menuButton(f.c, Icon.SHIELD_HALVED, "Self Scan", () -> selfScan(shell)));
+        f.note("Deletes what can't be read or belongs to nothing, then shrinks the data.");
         f.standout("About");
         f.buttons(Ui.menuButton(f.c, Icon.CIRCLE_INFO, "About LeanTavern", () -> About.show(shell)));
         view = f.scroll();
+    }
+
+    /** What can't be read is gone for good: it can't be brought back, and isn't kept to try. */
+    private static void selfScan(Shell shell) {
+        App app = shell.app;
+        Popups.confirm(shell, "Scan your data? Records that can't be read, and leftovers of deleted ones, "
+                + "are deleted for good. Everything that reads is kept.", "Scan", () -> {
+                    shell.info("Scanning…");
+                    app.run(() -> new JSONObject(app.core.call("store.scan", "")), r -> {
+                        long changed = r.optLong("removed") + r.optLong("repaired");
+                        String size = ImagesPanel.size(r.optLong("bytes_before")) + " → "
+                                + ImagesPanel.size(r.optLong("bytes_after"));
+                        shell.info(changed == 0 ? "Nothing broken found. " + size
+                                : "Removed " + r.optLong("removed") + ", repaired " + r.optLong("repaired")
+                                        + ". " + size);
+                        if (changed == 0) return;
+                        app.loadCharacters();
+                        app.loadPersonas();
+                        app.loadLorebooks();
+                        app.reloadChat();
+                    });
+                });
     }
 
     /** Where the keys live, and whether opening the data needs a fingerprint, face or the screen lock (or only the first two). */

@@ -456,7 +456,7 @@ final class ImagesPanel implements Shell.Panel {
         return tile;
     }
 
-    private static String size(long bytes) {
+    static String size(long bytes) {
         if (bytes < 1 << 20) return Math.max(1, bytes >> 10) + " KB";
         if (bytes < 1L << 30) return (bytes >> 20) + " MB";
         return String.format(Locale.ROOT, "%.1f GB", bytes / (double) (1L << 30));

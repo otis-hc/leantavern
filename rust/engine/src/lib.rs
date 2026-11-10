@@ -297,6 +297,7 @@ impl Engine {
                 self.log.clear();
                 Ok(Value::Null)
             }
+            "store.scan" => self.scan(),
             "settings.set" => {
                 let result = calls::handle(&self.store(), method, &args)?;
                 if args.get("key").and_then(Value::as_str) == Some(config::SETTINGS) {
@@ -311,6 +312,14 @@ impl Engine {
                 calls::handle(&self.store(), method, &args)
             }
         }
+    }
+
+    /// The self scan, never under a reply: it goes through every chat.
+    fn scan(&self) -> Result<Value> {
+        self.refuse_under_reply("store.scan", &Value::Null)?;
+        let scan = self.store().scan()?;
+        self.log.write("event", || format!("self scan: {scan:?}"));
+        Ok(json!(scan))
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {

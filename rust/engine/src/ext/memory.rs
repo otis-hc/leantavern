@@ -10,7 +10,7 @@
 
 use crate::api::ToolCall;
 use crate::model::Message;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::fmt::Write;
 
@@ -32,6 +32,27 @@ pub(crate) struct Change {
     pub(crate) turns: Option<u64>,
     #[serde(default)]
     pub(crate) by: By,
+}
+
+impl Change {
+    /// Whether [`Memory::apply`] could have made it.
+    fn is_valid(&self) -> bool {
+        let text_ok = self
+            .text
+            .as_deref()
+            .is_none_or(|t| !t.trim().is_empty() && t.chars().count() <= MAX_NOTE);
+        self.id > 0 && text_ok && (self.action != Action::Add || self.text.is_some())
+    }
+}
+
+/// A swipe's changes, each that reads as one [`Memory::apply`] could have made: the rest are
+/// dropped, and the message they're on is kept.
+pub(crate) fn valid_changes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Change>, D::Error> {
+    Ok(Vec::<Value>::deserialize(d)?
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<Change>(v).ok())
+        .filter(Change::is_valid)
+        .collect())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

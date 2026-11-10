@@ -76,7 +76,10 @@ pub(crate) struct State {
 #[serde(default)]
 pub(crate) struct Mark {
     /// The changes to the notes made on this swipe, in order.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "memory::valid_changes"
+    )]
     pub(crate) changes: Vec<memory::Change>,
     /// The curator has read the chat up to here.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -84,6 +87,16 @@ pub(crate) struct Mark {
     /// The running summary as of this message: it covers this one and all before it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) summary: String,
+}
+
+/// A message's marks, by swipe: one that doesn't read is left empty, keeping the rest in place.
+pub(crate) fn read_marks<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<Mark>, D::Error> {
+    Ok(Vec::<Value>::deserialize(d)?
+        .into_iter()
+        .map(|v| serde_json::from_value(v).unwrap_or_default())
+        .collect())
 }
 
 /// `ext.summary.*`.

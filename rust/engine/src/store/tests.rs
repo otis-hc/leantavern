@@ -1,6 +1,7 @@
 use super::*;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
+use serde_json::json;
 
 fn random_text(rng: &mut impl rand::Rng, len: usize) -> String {
     (0..len)
@@ -209,4 +210,203 @@ fn records_are_stored_packed() {
         "{stored} of {}",
         text.len()
     );
+}
+
+fn random_bytes(rng: &mut impl rand::Rng) -> Vec<u8> {
+    (0..rng.random_range(1..200))
+        .map(|_| rng.random())
+        .collect()
+}
+
+/// What the app can see of the store, to compare before and after a scan.
+fn snapshot(store: &Store) -> String {
+    let mut out = serde_json::to_string(&store.characters().unwrap()).unwrap();
+    for c in store.characters().unwrap() {
+        out += &serde_json::to_string(&store.character(c.id).unwrap()).unwrap();
+        for chat in store.chats(c.id).unwrap() {
+            out += &serde_json::to_string(&chat).unwrap();
+            out +=
+                &serde_json::to_string(&store.messages(chat.id, usize::MAX, 0).unwrap()).unwrap();
+            out += &serde_json::to_string(&store.extensions(chat.id).unwrap()).unwrap();
+        }
+    }
+    out += &serde_json::to_string(&store.personas().unwrap()).unwrap();
+    for book in store.lorebooks().unwrap() {
+        out += &serde_json::to_string(&store.entries(book.id).unwrap()).unwrap();
+    }
+    out += &serde_json::to_string(&store.images(0, "", false, usize::MAX).unwrap()).unwrap();
+    out
+}
+
+#[test]
+fn broken_records_are_dropped_on_sight_and_deleted() {
+    let mut rng = rand::rng();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("t.tdb"), &rng.random()).unwrap();
+    let character_id = store.save_character(&Character::default()).unwrap();
+    let chat_id = store.create_chat(character_id, "").unwrap();
+    let message = |text: String| Message {
+        chat_id,
+        swipes: vec![text],
+        ..Default::default()
+    };
+    let kept = store
+        .save_message(&message(random_text(&mut rng, 40)))
+        .unwrap();
+    let broken = store.save_message(&message(String::new())).unwrap();
+    let note = random_text(&mut rng, 30);
+    let noted = json!({
+        "chat_id": chat_id,
+        "swipes": [random_text(&mut rng, 40)],
+        "marks": [{"changes": [
+            {"action": "add", "id": 1, "text": note},
+            {"action": "explode", "id": 2},
+            {"action": "add", "id": 3, "text": "x".repeat(401)},
+        ]}, 7],
+    });
+    let raw = |id: i64, data: &[u8]| {
+        store
+            .write(|tx| Ok(tx.open(MESSAGES.items)?.insert((chat_id, id), data)?))
+            .unwrap();
+    };
+    raw(broken, &random_bytes(&mut rng));
+    let noted_id = store.save_message(&message(String::new())).unwrap();
+    raw(noted_id, &pack(&noted.to_string()).unwrap());
+
+    let ids: Vec<i64> = store
+        .messages(chat_id, usize::MAX, 0)
+        .unwrap()
+        .iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(ids, [kept, noted_id]);
+    let marks = store.message(noted_id).unwrap().marks;
+    let texts: Vec<_> = marks
+        .iter()
+        .flat_map(|k| &k.changes)
+        .map(|c| c.text.as_deref())
+        .collect();
+    assert_eq!(texts, [Some(note.as_str())]);
+    assert_eq!(marks.len(), 2);
+    assert!(store.message(broken).is_err());
+    let gone = store
+        .read(|tx| Ok(tx.open(MESSAGES.parents)?.contains_key(broken)?))
+        .unwrap();
+    assert!(!gone);
+}
+
+/// A few characters with a few chats each, every chat with messages and a summary; returns the
+/// messages' ids.
+fn random_chats(store: &Store, rng: &mut impl rand::Rng) -> Vec<i64> {
+    let mut message_ids = Vec::new();
+    for _ in 0..rng.random_range(1..4) {
+        let character_id = store
+            .save_character(&Character {
+                name: random_text(rng, 10),
+                tags: vec![random_text(rng, 5)],
+                ..Default::default()
+            })
+            .unwrap();
+        for _ in 0..rng.random_range(1..4) {
+            let chat_id = store.create_chat(character_id, "").unwrap();
+            for _ in 0..rng.random_range(1..10) {
+                let m = Message {
+                    chat_id,
+                    is_user: rng.random(),
+                    swipes: vec![random_text(rng, 80)],
+                    ..Default::default()
+                };
+                message_ids.push(store.save_message(&m).unwrap());
+            }
+            let state = ext::State {
+                summary: random_text(rng, 30),
+                notice: String::new(),
+            };
+            store.set_extensions(chat_id, &state).unwrap();
+        }
+    }
+    message_ids
+}
+
+#[test]
+fn a_scan_removes_only_what_is_broken_or_stray() {
+    let mut rng = rand::rng();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("t.tdb"), &rng.random()).unwrap();
+    let message_ids = random_chats(&store, &mut rng);
+    let persona = store
+        .save_persona(&Persona {
+            name: random_text(&mut rng, 10),
+            ..Default::default()
+        })
+        .unwrap();
+    let book = store.save_lorebook(0, &random_text(&mut rng, 10)).unwrap();
+    for _ in 0..rng.random_range(1..5) {
+        let entry = LoreEntry {
+            book_id: book,
+            content: random_text(&mut rng, 60),
+            ..Default::default()
+        };
+        store.save_entry(&entry).unwrap();
+    }
+    let image = Clean {
+        png: random_bytes(&mut rng),
+        thumb: random_bytes(&mut rng),
+        width: 1,
+        height: 1,
+    };
+    let info = ImageInfo {
+        prompt: random_text(&mut rng, 20),
+        ..Default::default()
+    };
+    store.add_image(&info, &image).unwrap();
+    store
+        .set_avatar(Owner::Persona, persona, Some(&image))
+        .unwrap();
+    let sound = snapshot(&store);
+
+    // One of each kind of junk, all written past the store's own checks.
+    let gone = rng.random_range(1000..2000);
+    let junk = random_bytes(&mut rng);
+    let message = *message_ids.choose(&mut rng).unwrap();
+    let chat = store.message(message).unwrap().chat_id;
+    // Repaired, it's the record as it was stored.
+    let stored = store
+        .read(|tx| {
+            unpack(
+                tx.open(MESSAGES.items)?
+                    .get_ref((chat, message))?
+                    .unwrap()
+                    .value()?,
+            )
+        })
+        .unwrap();
+    let mut padded: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    padded
+        .as_object_mut()
+        .unwrap()
+        .insert("unknown".into(), json!(random_text(&mut rng, 10)));
+    store
+        .write(|tx| {
+            tx.open(TableDef::<i64, [u8]>::new("left_over"))?
+                .insert(1, junk.as_slice())?;
+            tx.open(SETTINGS)?.insert("junk", junk.as_slice())?;
+            tx.open(PERSONAS)?.insert(gone, junk.as_slice())?;
+            tx.open(CHARACTER_THUMBS)?.insert(gone, junk.as_slice())?;
+            tx.open(CHAT_EXTENSIONS)?.insert(gone, junk.as_slice())?;
+            tx.open(IMAGE_THUMBS)?.insert(gone, junk.as_slice())?;
+            tx.open(MESSAGES.items)?
+                .insert((gone, gone), pack_json(&Message::default())?.as_slice())?;
+            tx.open(ENTRIES.parents)?.insert(gone, book)?;
+            tx.open(MESSAGES.items)?
+                .insert((chat, message), pack(&padded.to_string())?.as_slice())?;
+            Ok(())
+        })
+        .unwrap();
+
+    let scan = store.scan().unwrap();
+    assert_eq!((scan.removed, scan.repaired), (8, 1));
+    assert_eq!(snapshot(&store), sound);
+    let again = store.scan().unwrap();
+    assert_eq!((again.removed, again.repaired), (0, 0));
 }

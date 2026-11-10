@@ -102,6 +102,30 @@ const ENTRIES: Children = Children {
     parents: TableDef::new("lore_entry_books"),
 };
 
+/// Every table the app keeps: [`Store::scan`] deletes any other.
+const TABLES: [&str; 20] = [
+    META.name(),
+    SETTINGS.name(),
+    SECRETS.name(),
+    CHARACTERS.name(),
+    CHARACTER_DATA.name(),
+    CHARACTER_AVATARS.name(),
+    CHARACTER_THUMBS.name(),
+    CHATS.name(),
+    PERSONAS.name(),
+    PERSONA_AVATARS.name(),
+    PERSONA_THUMBS.name(),
+    LOREBOOKS.name(),
+    IMAGES.name(),
+    IMAGE_FILES.name(),
+    IMAGE_THUMBS.name(),
+    CHAT_EXTENSIONS.name(),
+    MESSAGES.items.name(),
+    MESSAGES.parents.name(),
+    ENTRIES.items.name(),
+    ENTRIES.parents.name(),
+];
+
 /// Whose avatar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -139,8 +163,29 @@ struct Open {
     failed: Cell<bool>,
 }
 
+/// A record that doesn't read: nothing can bring it back, so it goes with what needs it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Broken {
+    Setting(String),
+    /// The card: its chats and avatar go with it.
+    Character(i64),
+    Persona(i64),
+    Extensions(i64),
+    Message {
+        chat: i64,
+        id: i64,
+    },
+    Entry {
+        book: i64,
+        id: i64,
+    },
+    Image(i64),
+}
+
 pub(crate) struct Store {
     open: RefCell<Option<Open>>,
+    /// Found while reading, removed once no transaction is open.
+    broken: RefCell<BTreeSet<Broken>>,
     db: Db,
 }
 
@@ -153,6 +198,7 @@ impl Store {
         };
         let store = Self {
             open: RefCell::new(None),
+            broken: RefCell::default(),
             db: Db::open(path, options)?,
         };
         store.write(|tx| {
@@ -199,14 +245,15 @@ impl Store {
             .borrow_mut()
             .take()
             .ok_or_else(|| Error::Invalid("the transaction went missing".into()))?;
-        let value = result?;
-        if open.failed.get() {
-            return Err(Error::Invalid(
+        let committed = match result {
+            Ok(_) if open.failed.get() => Err(Error::Invalid(
                 "a step of the change failed: nothing was saved".into(),
-            ));
-        }
-        open.tx.commit()?;
-        Ok(value)
+            )),
+            Ok(value) => open.tx.commit().map(|()| value).map_err(Error::from),
+            Err(e) => Err(e),
+        };
+        self.purge();
+        committed
     }
 
     /// Runs `f` on [`Self::atomic`]'s transaction, or commits it on its own.
@@ -221,6 +268,7 @@ impl Store {
         let tx = self.db.begin_write()?;
         let value = f(&tx)?;
         tx.commit()?;
+        self.purge();
         Ok(value)
     }
 
@@ -229,14 +277,97 @@ impl Store {
         if let Some(open) = self.open.borrow().as_ref() {
             return f(&open.tx);
         }
-        f(&self.db.begin_write()?)
+        let value = f(&self.db.begin_write()?);
+        self.purge();
+        value
+    }
+
+    /// Removes the broken records found, in a transaction of their own; kept for the next try
+    /// if that fails.
+    fn purge(&self) {
+        if self.open.borrow().is_some() || self.broken.borrow().is_empty() {
+            return;
+        }
+        let broken = self.broken.take();
+        let purged = self.db.begin_write().map_err(Error::from).and_then(|tx| {
+            broken.iter().try_for_each(|b| remove_broken(&tx, b))?;
+            Ok(tx.commit()?)
+        });
+        if purged.is_err() {
+            self.broken.borrow_mut().extend(broken);
+        }
+    }
+
+    /// The packed record in `frame`, or `None`, noting it `broken`, when it isn't one.
+    fn decoded<T: DeserializeOwned>(
+        &self,
+        frame: &[u8],
+        broken: impl FnOnce() -> Broken,
+    ) -> Option<T> {
+        let item = decode(frame);
+        if item.is_none() {
+            self.broken.borrow_mut().insert(broken());
+        }
+        item
+    }
+
+    /// The packed record under `key`, with its id set from the key.
+    fn record<K, T>(
+        &self,
+        table: &TableMut<'_, K, [u8]>,
+        key: K,
+        broken: Broken,
+    ) -> Result<Option<T>>
+    where
+        K: tachyon_db::Key + tachyon_db::AsValue<K> + Copy + IdOf,
+        T: DeserializeOwned + HasId,
+    {
+        let Some(entry) = table.get_ref(key)? else {
+            return Ok(None);
+        };
+        let mut item: Option<T> = self.decoded(entry.value()?, || broken);
+        if let Some(item) = &mut item {
+            item.set_id(key.id());
+        }
+        Ok(item)
+    }
+
+    /// The packed JSON under `key`, or the default when there's none.
+    fn record_or_default<T: DeserializeOwned + Default>(
+        &self,
+        table: &TableMut<'_, i64, [u8]>,
+        key: i64,
+        broken: Broken,
+    ) -> Result<T> {
+        Ok(match table.get_ref(key)? {
+            Some(entry) => self.decoded(entry.value()?, || broken).unwrap_or_default(),
+            None => T::default(),
+        })
+    }
+
+    /// Every packed record in the table that reads, ids set.
+    fn records<T: DeserializeOwned + HasId>(
+        &self,
+        table: &TableMut<'_, i64, [u8]>,
+        broken: fn(i64) -> Broken,
+    ) -> Result<Vec<T>> {
+        let mut list = Vec::new();
+        for entry in table.iter().refs() {
+            let entry = entry?;
+            let id = entry.key()?;
+            if let Some(mut item) = self.decoded::<T>(entry.value()?, || broken(id)) {
+                item.set_id(id);
+                list.push(item);
+            }
+        }
+        Ok(list)
     }
 
     // --- Settings and secrets ---
 
     pub(crate) fn setting(&self, key: &str) -> Result<Option<serde_json::Value>> {
         self.read(|tx| match tx.open(SETTINGS)?.get_ref(key)? {
-            Some(raw) => Ok(Some(serde_json::from_str(&unpack(raw.value()?)?)?)),
+            Some(raw) => Ok(self.decoded(raw.value()?, || Broken::Setting(key.to_owned()))),
             None => Ok(None),
         })
     }
@@ -300,19 +431,13 @@ impl Store {
     }
 
     pub(crate) fn character(&self, id: i64) -> Result<Character> {
-        self.read(|tx| record(&tx.open(CHARACTER_DATA)?, id))?
+        self.read(|tx| self.record(&tx.open(CHARACTER_DATA)?, id, Broken::Character(id)))?
             .ok_or_else(|| Error::Invalid(format!("no character {id}")))
     }
 
     /// Inserts when `id` is 0, otherwise replaces; returns the id.
     pub(crate) fn save_character(&self, c: &Character) -> Result<i64> {
-        let row = CharacterRow {
-            name: c.name.clone(),
-            fav: c.fav,
-            version: c.version.clone(),
-            excerpt: c.creator_notes.chars().take(EXCERPT_CHARS).collect(),
-            tags: c.tags.clone(),
-        };
+        let row = CharacterRow::of(c);
         let data = pack_json(c)?;
         self.write(|tx| {
             let mut characters = tx.open(CHARACTERS)?;
@@ -336,7 +461,8 @@ impl Store {
 
     /// Renames a tag on every character (`to` `None`: takes it off them); returns how many changed.
     pub(crate) fn retag(&self, from: &str, to: Option<&str>) -> Result<usize> {
-        let all: Vec<Character> = self.read(|tx| records(&tx.open(CHARACTER_DATA)?))?;
+        let all: Vec<Character> =
+            self.read(|tx| self.records(&tx.open(CHARACTER_DATA)?, Broken::Character))?;
         self.atomic(|| {
             let mut changed = 0_usize;
             for mut c in all {
@@ -358,26 +484,14 @@ impl Store {
 
     /// Deletes the character with its chats and avatar.
     pub(crate) fn delete_character(&self, id: i64) -> Result<()> {
-        self.write(|tx| {
-            let chats: Vec<i64> = chat_rows(tx)?
-                .into_iter()
-                .filter(|(_, row)| row.character_id == id)
-                .map(|(chat, _)| chat)
-                .collect();
-            for chat in chats {
-                remove_chat(tx, chat)?;
-            }
-            tx.open(CHARACTERS)?.remove(id)?;
-            tx.open(CHARACTER_DATA)?.remove(id)?;
-            remove_avatar(tx, Owner::Character, id)
-        })
+        self.write(|tx| remove_character(tx, id))
     }
 
     // --- Chats and messages ---
 
     /// The character's chats, most recently used first.
     pub(crate) fn chats(&self, character_id: i64) -> Result<Vec<Chat>> {
-        self.read(|tx| chat_list(tx, |_, row| row.character_id == character_id))
+        self.read(|tx| self.chat_list(tx, |_, row| row.character_id == character_id))
     }
 
     /// The most recently used chats of any character, `max` of them, plus the `pinned` ones.
@@ -391,7 +505,7 @@ impl Store {
                 .map(|(id, _)| *id)
                 .chain(pinned.iter().copied())
                 .collect();
-            chat_list(tx, |id, _| keep.contains(&id))
+            self.chat_list(tx, |id, _| keep.contains(&id))
         })
     }
 
@@ -423,7 +537,13 @@ impl Store {
 
     /// The extensions' state for the chat; a chat without one starts from the default.
     pub(crate) fn extensions(&self, chat_id: i64) -> Result<ext::State> {
-        self.read(|tx| record_or_default(&tx.open(CHAT_EXTENSIONS)?, chat_id))
+        self.read(|tx| {
+            self.record_or_default(
+                &tx.open(CHAT_EXTENSIONS)?,
+                chat_id,
+                Broken::Extensions(chat_id),
+            )
+        })
     }
 
     pub(crate) fn set_extensions(&self, chat_id: i64, state: &ext::State) -> Result<()> {
@@ -522,7 +642,11 @@ impl Store {
                 put_child(tx, MESSAGES, branch, 0, &data)?;
             }
             // What the extensions keep on messages came with them; only the chat's own goes over.
-            let state: ext::State = record_or_default(&tx.open(CHAT_EXTENSIONS)?, chat_id)?;
+            let state: ext::State = self.record_or_default(
+                &tx.open(CHAT_EXTENSIONS)?,
+                chat_id,
+                Broken::Extensions(chat_id),
+            )?;
             let kept = ext::State {
                 summary: state.summary,
                 notice: String::new(),
@@ -562,9 +686,13 @@ impl Store {
                 .take(limit)
             {
                 let entry = entry?;
-                let mut m: Message = serde_json::from_str(&unpack(entry.value()?)?)?;
-                (m.chat_id, m.id) = entry.key()?;
-                list.push(m);
+                let (chat, id) = entry.key()?;
+                if let Some(mut m) =
+                    self.decoded::<Message>(entry.value()?, || Broken::Message { chat, id })
+                {
+                    (m.chat_id, m.id) = (chat, id);
+                    list.push(m);
+                }
             }
             list.reverse();
             Ok(list)
@@ -576,7 +704,11 @@ impl Store {
             let Some(chat_id) = tx.open(MESSAGES.parents)?.get(id)? else {
                 return Ok(None);
             };
-            let mut m: Option<Message> = record(&tx.open(MESSAGES.items)?, (chat_id, id))?;
+            let mut m: Option<Message> = self.record(
+                &tx.open(MESSAGES.items)?,
+                (chat_id, id),
+                Broken::Message { chat: chat_id, id },
+            )?;
             if let Some(m) = &mut m {
                 (m.chat_id, m.id) = (chat_id, id);
             }
@@ -708,13 +840,14 @@ impl Store {
     // --- Personas ---
 
     pub(crate) fn personas(&self) -> Result<Vec<Persona>> {
-        let mut list: Vec<Persona> = self.read(|tx| records(&tx.open(PERSONAS)?))?;
+        let mut list: Vec<Persona> =
+            self.read(|tx| self.records(&tx.open(PERSONAS)?, Broken::Persona))?;
         list.sort_by_cached_key(|p| p.name.to_ascii_lowercase());
         Ok(list)
     }
 
     pub(crate) fn persona(&self, id: i64) -> Result<Option<Persona>> {
-        self.read(|tx| record(&tx.open(PERSONAS)?, id))
+        self.read(|tx| self.record(&tx.open(PERSONAS)?, id, Broken::Persona(id)))
     }
 
     pub(crate) fn save_persona(&self, p: &Persona) -> Result<i64> {
@@ -730,12 +863,10 @@ impl Store {
     /// Refuses to delete the last persona: there's always one to speak as.
     pub(crate) fn delete_persona(&self, id: i64) -> Result<()> {
         self.write(|tx| {
-            let mut personas = tx.open(PERSONAS)?;
-            if personas.len() <= 1 {
+            if tx.open(PERSONAS)?.len() <= 1 {
                 return Err(Error::Invalid("you need at least one persona".into()));
             }
-            personas.remove(id)?;
-            remove_avatar(tx, Owner::Persona, id)
+            remove_persona(tx, id)
         })
     }
 
@@ -817,7 +948,9 @@ impl Store {
                 if fav_only && !row.fav {
                     continue;
                 }
-                let info: ImageInfo = serde_json::from_str(&unpack(&row.info)?)?;
+                let Some(info) = self.decoded::<ImageInfo>(&row.info, || Broken::Image(id)) else {
+                    continue;
+                };
                 if info.prompt.to_ascii_lowercase().contains(&query) {
                     list.push(ImageEntry {
                         id,
@@ -851,19 +984,7 @@ impl Store {
     }
 
     pub(crate) fn delete_images(&self, ids: &[i64]) -> Result<()> {
-        self.write(|tx| {
-            let (mut images, mut files, mut thumbs) = (
-                tx.open(IMAGES)?,
-                tx.open(IMAGE_FILES)?,
-                tx.open(IMAGE_THUMBS)?,
-            );
-            for &id in ids {
-                images.remove(id)?;
-                files.remove(id)?;
-                thumbs.remove(id)?;
-            }
-            Ok(())
-        })
+        self.write(|tx| ids.iter().try_for_each(|&id| remove_image(tx, id)))
     }
 
     /// How many images there are, and the bytes they take.
@@ -945,9 +1066,13 @@ impl Store {
             let mut list = Vec::new();
             for entry in entries.range(of(book_id)).refs() {
                 let entry = entry?;
-                let mut e: LoreEntry = serde_json::from_str(&unpack(entry.value()?)?)?;
-                (e.book_id, e.id) = entry.key()?;
-                list.push(e);
+                let (book, id) = entry.key()?;
+                if let Some(mut e) =
+                    self.decoded::<LoreEntry>(entry.value()?, || Broken::Entry { book, id })
+                {
+                    (e.book_id, e.id) = (book, id);
+                    list.push(e);
+                }
             }
             Ok(list)
         })
@@ -975,6 +1100,50 @@ impl Store {
     }
 
     // --- Helpers ---
+
+    /// The chats `keep` picks, most recently used first, each numbered by when it was started among
+    /// its character's chats.
+    fn chat_list(&self, tx: &WriteTxn, keep: impl Fn(i64, &ChatRow) -> bool) -> Result<Vec<Chat>> {
+        let messages = tx.open(MESSAGES.items)?;
+        let mut numbers: HashMap<i64, i64> = HashMap::new();
+        let mut chats = Vec::new();
+        for (id, row) in chat_rows(tx)? {
+            let started = numbers.entry(row.character_id).or_default();
+            *started = started.saturating_add(1);
+            if !keep(id, &row) {
+                continue;
+            }
+            let (mut count, mut bytes) = (0_u64, 0_u64);
+            for entry in messages.range(of(id)).refs() {
+                count = count.saturating_add(1);
+                bytes = bytes.saturating_add(entry?.value_len());
+            }
+            let last = match messages.range(of(id)).refs().next_back().transpose()? {
+                Some(entry) => {
+                    let (chat, message) = entry.key()?;
+                    let broken = || Broken::Message { chat, id: message };
+                    self.decoded::<Message>(entry.value()?, broken)
+                        .map(|m| m.text().chars().take(EXCERPT_CHARS).collect())
+                        .unwrap_or_default()
+                }
+                None => String::new(),
+            };
+            chats.push((
+                row.used,
+                Chat {
+                    id,
+                    character_id: row.character_id,
+                    name: row.name,
+                    number: *started,
+                    messages: size(count),
+                    size: size(bytes),
+                    last,
+                },
+            ));
+        }
+        chats.sort_by_key(|(used, _)| Reverse(*used));
+        Ok(chats.into_iter().map(|(_, chat)| chat).collect())
+    }
 
     fn chat_row(&self, id: i64) -> Result<ChatRow> {
         self.read(|tx| tx.open(CHATS)?.get(id).map_err(Error::from))?
@@ -1023,47 +1192,6 @@ fn chat_rows(tx: &WriteTxn) -> Result<Vec<(i64, ChatRow)>> {
     Ok(tx.open(CHATS)?.iter().collect::<tachyon_db::Result<_>>()?)
 }
 
-/// The chats `keep` picks, most recently used first, each numbered by when it was started among
-/// its character's chats.
-fn chat_list(tx: &WriteTxn, keep: impl Fn(i64, &ChatRow) -> bool) -> Result<Vec<Chat>> {
-    let messages = tx.open(MESSAGES.items)?;
-    let mut numbers: HashMap<i64, i64> = HashMap::new();
-    let mut chats = Vec::new();
-    for (id, row) in chat_rows(tx)? {
-        let started = numbers.entry(row.character_id).or_default();
-        *started = started.saturating_add(1);
-        if !keep(id, &row) {
-            continue;
-        }
-        let (mut count, mut bytes) = (0_u64, 0_u64);
-        for entry in messages.range(of(id)).refs() {
-            count = count.saturating_add(1);
-            bytes = bytes.saturating_add(entry?.value_len());
-        }
-        let last = match messages.range(of(id)).refs().next_back().transpose()? {
-            Some(entry) => {
-                let m: Message = serde_json::from_str(&unpack(entry.value()?)?)?;
-                m.text().chars().take(EXCERPT_CHARS).collect()
-            }
-            None => String::new(),
-        };
-        chats.push((
-            row.used,
-            Chat {
-                id,
-                character_id: row.character_id,
-                name: row.name,
-                number: *started,
-                messages: size(count),
-                size: size(bytes),
-                last,
-            },
-        ));
-    }
-    chats.sort_by_key(|(used, _)| Reverse(*used));
-    Ok(chats.into_iter().map(|(_, chat)| chat).collect())
-}
-
 /// The recency counter after every chat's.
 fn next_used(chats: &TableMut<'_, i64, ChatRow>) -> Result<i64> {
     let mut used = 0_i64;
@@ -1090,6 +1218,72 @@ fn unmark(tx: &WriteTxn, id: i64) -> Result<()> {
     if let Some(mut row) = chats.get(id)? {
         row.pristine = false;
         chats.insert(id, &row)?;
+    }
+    Ok(())
+}
+
+impl CharacterRow {
+    fn of(c: &Character) -> Self {
+        Self {
+            name: c.name.clone(),
+            fav: c.fav,
+            version: c.version.clone(),
+            excerpt: c.creator_notes.chars().take(EXCERPT_CHARS).collect(),
+            tags: c.tags.clone(),
+        }
+    }
+}
+
+/// The character with its chats and avatar.
+fn remove_character(tx: &WriteTxn, id: i64) -> Result<()> {
+    let chats: Vec<i64> = chat_rows(tx)?
+        .into_iter()
+        .filter(|(_, row)| row.character_id == id)
+        .map(|(chat, _)| chat)
+        .collect();
+    for chat in chats {
+        remove_chat(tx, chat)?;
+    }
+    tx.open(CHARACTERS)?.remove(id)?;
+    tx.open(CHARACTER_DATA)?.remove(id)?;
+    remove_avatar(tx, Owner::Character, id)
+}
+
+fn remove_persona(tx: &WriteTxn, id: i64) -> Result<()> {
+    tx.open(PERSONAS)?.remove(id)?;
+    remove_avatar(tx, Owner::Persona, id)
+}
+
+fn remove_image(tx: &WriteTxn, id: i64) -> Result<()> {
+    tx.open(IMAGES)?.remove(id)?;
+    tx.open(IMAGE_FILES)?.remove(id)?;
+    tx.open(IMAGE_THUMBS)?.remove(id)?;
+    Ok(())
+}
+
+fn remove_broken(tx: &WriteTxn, broken: &Broken) -> Result<()> {
+    match *broken {
+        Broken::Setting(ref key) => {
+            tx.open(SETTINGS)?.remove(key.as_str())?;
+        }
+        Broken::Character(id) => remove_character(tx, id)?,
+        Broken::Persona(id) => remove_persona(tx, id)?,
+        Broken::Extensions(id) => {
+            tx.open(CHAT_EXTENSIONS)?.remove(id)?;
+        }
+        Broken::Message { chat, id } => remove_exact(tx, MESSAGES, chat, id)?,
+        Broken::Entry { book, id } => remove_exact(tx, ENTRIES, book, id)?,
+        Broken::Image(id) => remove_image(tx, id)?,
+    }
+    Ok(())
+}
+
+/// Removes the record at `(parent, id)`, and its index only if that points there.
+fn remove_exact(tx: &WriteTxn, table: Children, parent: i64, id: i64) -> Result<()> {
+    tx.open(table.items)?.remove((parent, id))?;
+    let mut parents = tx.open(table.parents)?;
+    if parents.get(id)? == Some(parent) {
+        parents.remove(id)?;
     }
     Ok(())
 }
@@ -1162,43 +1356,10 @@ fn remove_children(tx: &WriteTxn, table: Children, parent: i64) -> Result<()> {
     Ok(())
 }
 
-/// The packed record under `key`, with its id set from the key.
-fn record<K, T>(table: &TableMut<'_, K, [u8]>, key: K) -> Result<Option<T>>
-where
-    K: tachyon_db::Key + tachyon_db::AsValue<K> + Copy + IdOf,
-    T: DeserializeOwned + HasId,
-{
-    let Some(entry) = table.get_ref(key)? else {
-        return Ok(None);
-    };
-    let mut item: T = serde_json::from_str(&unpack(entry.value()?)?)?;
-    item.set_id(key.id());
-    Ok(Some(item))
-}
-
-/// The packed JSON under `key`, or the default when there's none.
-fn record_or_default<T: DeserializeOwned + Default>(
-    table: &TableMut<'_, i64, [u8]>,
-    key: i64,
-) -> Result<T> {
-    match table.get_ref(key)? {
-        Some(entry) => Ok(serde_json::from_str(&unpack(entry.value()?)?)?),
-        None => Ok(T::default()),
-    }
-}
-
-/// Every packed record in the table, ids set.
-fn records<T: DeserializeOwned + HasId>(table: &TableMut<'_, i64, [u8]>) -> Result<Vec<T>> {
-    table
-        .iter()
-        .refs()
-        .map(|entry| {
-            let entry = entry?;
-            let mut item: T = serde_json::from_str(&unpack(entry.value()?)?)?;
-            item.set_id(entry.key()?);
-            Ok(item)
-        })
-        .collect()
+/// The packed JSON record in `frame`, or `None` when it isn't one. Only ever given bytes already
+/// read: whatever fails here is the record's own.
+fn decode<T: DeserializeOwned>(frame: &[u8]) -> Option<T> {
+    serde_json::from_str(&unpack(frame).ok()?).ok()
 }
 
 fn pack_json(item: &impl Serialize) -> Result<Zeroizing<Vec<u8>>> {
@@ -1260,6 +1421,8 @@ macro_rules! has_id {
 }
 
 has_id!(Character, Message, Persona, LoreEntry);
+
+mod scan;
 
 #[cfg(test)]
 mod tests;
