@@ -364,6 +364,8 @@ final class ApiPanel implements Shell.Panel {
     private static EditText passwordField(android.content.Context c) {
         EditText e = Ui.textPole(c, "", 1);
         e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        // A password input type resets the typeface to monospace.
+        e.setTypeface(Fluff.font(false, false));
         return e;
     }
 

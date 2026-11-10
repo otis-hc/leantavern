@@ -25,6 +25,7 @@ pub(crate) fn handle(store: &Store, method: &str, args: &Value) -> Result<Value>
         "personas" => personas(store, method, args),
         "lorebooks" | "lore" => lore(store, method, args),
         "images" | "avatar" => images(store, method, args),
+        "ext" | "dice" => crate::ext::handle(store, method, args),
         _ => Err(unknown(method)),
     }
 }

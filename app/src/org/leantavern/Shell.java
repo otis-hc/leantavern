@@ -21,12 +21,11 @@ final class Shell {
         AI_CONFIG(Icon.SLIDERS, AiConfigPanel::new),
         API(Icon.PLUG_EXCLAMATION, ApiPanel::new),
         FORMATTING(Icon.FONT, s -> new PlannedPanel(s, "AI Response Formatting",
-                "Not supported yet.")),
+                "Context and instruct templates for Text Completion APIs. Chat Completion works without them.")),
         WORLD_INFO(Icon.BOOK_ATLAS, WorldInfoPanel::new),
         USER_SETTINGS(Icon.USER_GEAR, UserSettingsPanel::new),
         IMAGES(Icon.PANORAMA, ImagesPanel::new),
-        EXTENSIONS(Icon.CUBES, s -> new PlannedPanel(s, "Extensions",
-                "Not supported yet. They'll be built in: no third-party code.")),
+        EXTENSIONS(Icon.CUBES, ExtensionsPanel::new),
         PERSONA(Icon.FACE_SMILE, PersonaPanel::new),
         CHARACTERS(Icon.ADDRESS_CARD, CharactersPanel::new);
 
@@ -35,7 +34,7 @@ final class Shell {
 
         /** Unbuilt features keep their place in the bar, dimmer than the rest. */
         float idleAlpha() {
-            return this == FORMATTING || this == EXTENSIONS ? 0.12f : 0.3f;
+            return this == FORMATTING ? 0.12f : 0.3f;
         }
 
         Drawer(char icon, Function<Shell, Panel> make) {
@@ -86,7 +85,6 @@ final class Shell {
 
         LinearLayout page = Ui.column(c);
         page.addView(topBar(), new LinearLayout.LayoutParams(-1, Ui.dp(c, Fluff.TOP_BAR)));
-        FrameLayout body = new FrameLayout(c);
         LinearLayout sheld = Ui.column(c);
         chat = new ChatView(this);
         FrameLayout chatFrame = new FrameLayout(c);
@@ -95,16 +93,16 @@ final class Shell {
         jumpAt.gravity = Gravity.BOTTOM | Gravity.END;
         jumpAt.setMargins(0, 0, Ui.dp(c, 12), Ui.dp(c, 12));
         chatFrame.addView(chat.jump, jumpAt);
+        // Drawers open over the chat only, ending where the send form starts.
+        drawerLayer = new FrameLayout(c);
+        chatFrame.addView(drawerLayer, new FrameLayout.LayoutParams(-1, -1));
         sheld.addView(chatFrame, new LinearLayout.LayoutParams(-1, 0, 1));
         input = Ui.textPole(c, "", 1);
         form = sendForm();
         form.setVisibility(app.character != null ? View.VISIBLE : View.GONE);
         updateHint();
         sheld.addView(form, Ui.margins(c, Ui.fill(), 0, 1, 0, 0));
-        body.addView(sheld, new FrameLayout.LayoutParams(-1, -1));
-        drawerLayer = new FrameLayout(c);
-        body.addView(drawerLayer, new FrameLayout.LayoutParams(-1, -1));
-        page.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        page.addView(sheld, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
         toasts = Ui.column(c);
@@ -273,6 +271,14 @@ final class Shell {
         return Ui.clickable(t, onClick);
     }
 
+    /** Adds {@code text} to the message being written, on a line of its own. */
+    void insert(String text) {
+        String now = input.getText().toString();
+        String joined = now.isBlank() ? text : now.stripTrailing() + "\n" + text;
+        input.setText(joined);
+        input.setSelection(joined.length());
+    }
+
     private void send() {
         String text = input.getText().toString().trim();
         input.setText("");
@@ -300,6 +306,9 @@ final class Shell {
         });
         option(menu, Icon.REPEAT, "Regenerate", app::regenerate);
         option(menu, Icon.ARROW_RIGHT, "Continue", app::continueReply);
+        if (app.settings.flag(Dice.ENABLED, false)) {
+            option(menu, Icon.DICE_D20, "Roll " + Dice.name(app.settings), () -> Dice.show(this));
+        }
         if (app.profiles().length() > 1) {
             option(menu, Icon.PLUG, "Connection: " + app.profile().optString("name"), this::switchConnection);
         }
@@ -358,6 +367,7 @@ final class Shell {
             // Its pin menu names the open character.
             refreshAiConfig();
         }
+        if (open == Drawer.EXTENSIONS && panels[Drawer.EXTENSIONS.ordinal()] instanceof ExtensionsPanel p) p.shown();
     }
 
     private void updateSendButton() {

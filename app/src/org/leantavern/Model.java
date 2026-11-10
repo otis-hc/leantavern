@@ -44,11 +44,11 @@ final class Model {
 
     /**
      * One message (no timestamp); {@code swipes} are its alternative replies and {@code swipeId} the
-     * one shown. {@code reasoning} is each swipe's, by the same index.
+     * one shown. {@code reasoning} is each swipe's, {@code thoughtMs} how long it took (0 or missing:
+     * unknown) and {@code notes} its changes to the private notes, all by the same index.
      */
-    /** {@code thoughtMs}: how long each swipe's reasoning took, by the same index (0 or missing: unknown). */
     record Message(long id, String name, boolean isUser, boolean isSystem, List<String> swipes, int swipeId,
-            List<String> reasoning, List<Long> thoughtMs) {
+            List<String> reasoning, List<Long> thoughtMs, List<List<NoteChange>> notes) {
         String text() {
             return swipeId < swipes.size() ? swipes.get(swipeId) : "";
         }
@@ -61,18 +61,46 @@ final class Model {
             return swipeId < thoughtMs.size() ? thoughtMs.get(swipeId) : 0;
         }
 
+        List<NoteChange> noteChanges() {
+            return swipeId < notes.size() ? notes.get(swipeId) : List.of();
+        }
+
         /** The same message showing another swipe. */
         Message withSwipe(int id) {
-            return new Message(this.id, name, isUser, isSystem, swipes, id, reasoning, thoughtMs);
+            return new Message(this.id, name, isUser, isSystem, swipes, id, reasoning, thoughtMs, notes);
         }
 
         static Message of(JSONObject o) {
             JSONArray thought = o.optJSONArray("thought_ms");
             List<Long> ms = new ArrayList<>();
             for (int i = 0; thought != null && i < thought.length(); i++) ms.add(thought.optLong(i));
+            JSONArray marks = o.optJSONArray("marks");
+            List<List<NoteChange>> notes = new ArrayList<>();
+            for (int i = 0; marks != null && i < marks.length(); i++) {
+                JSONObject mark = marks.optJSONObject(i);
+                notes.add(NoteChange.list(mark == null ? null : mark.optJSONArray("changes")));
+            }
             return new Message(o.optLong("id"), o.optString("name"), o.optBoolean("is_user"),
                     o.optBoolean("is_system"), strings(o.optJSONArray("swipes")), o.optInt("swipe_id"),
-                    strings(o.optJSONArray("reasoning")), ms);
+                    strings(o.optJSONArray("reasoning")), ms, notes);
+        }
+    }
+
+    /**
+     * A change to the chat's private notes: {@code action} add, update or remove; {@code text}
+     * empty when it kept the old one; {@code turns} 0 when none was given; {@code by} reply, curator
+     * or user.
+     */
+    record NoteChange(String action, long id, String text, long turns, String by) {
+        static List<NoteChange> list(JSONArray a) {
+            List<NoteChange> out = new ArrayList<>();
+            for (int i = 0; a != null && i < a.length(); i++) {
+                JSONObject c = a.optJSONObject(i);
+                if (c == null) continue;
+                out.add(new NoteChange(c.optString("action"), c.optLong("id"), c.optString("text"),
+                        c.optLong("turns"), c.optString("by", "reply")));
+            }
+            return out;
         }
     }
 

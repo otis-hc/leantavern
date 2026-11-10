@@ -2,6 +2,7 @@
 //! portable formats, so cards, chats and worlds import without renaming.
 
 use crate::api::Role;
+use crate::ext;
 use serde::{Deserialize, Serialize};
 
 /// A character card (V2 `data` fields). The avatar image lives in the store, not here.
@@ -123,11 +124,31 @@ pub(crate) struct Message {
     pub(crate) reasoning: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) thought_ms: Vec<u64>,
+    /// What the extensions keep on each swipe, by the same index.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) marks: Vec<ext::Mark>,
 }
 
 impl Message {
     pub(crate) fn text(&self) -> &str {
         self.swipes.get(self.swipe_id).map_or("", String::as_str)
+    }
+
+    /// The shown swipe's mark, if it has one.
+    pub(crate) fn mark(&self) -> Option<&ext::Mark> {
+        self.marks.get(self.swipe_id)
+    }
+
+    /// The mark of swipe `index`, made when it has none; `None` for a swipe it doesn't have.
+    pub(crate) fn mark_mut(&mut self, index: usize) -> Option<&mut ext::Mark> {
+        if index >= self.swipes.len() {
+            return None;
+        }
+        if self.marks.len() <= index {
+            self.marks
+                .resize(index.saturating_add(1), ext::Mark::default());
+        }
+        self.marks.get_mut(index)
     }
 
     pub(crate) fn push_swipe(&mut self, text: String) {
@@ -147,6 +168,9 @@ impl Message {
         }
         if index < self.thought_ms.len() {
             self.thought_ms.remove(index);
+        }
+        if index < self.marks.len() {
+            self.marks.remove(index);
         }
         if self.swipe_id > index {
             self.swipe_id = self.swipe_id.saturating_sub(1);

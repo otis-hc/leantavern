@@ -12,6 +12,7 @@ mod api;
 mod calls;
 mod config;
 mod error;
+mod ext;
 mod generation;
 mod http;
 mod images;
@@ -58,6 +59,8 @@ pub struct Engine {
     closing: watch::Sender<bool>,
     /// Bumped whenever the reply in flight changes: a waiting poll wakes.
     progress: watch::Sender<()>,
+    /// Held while the extensions work in the background.
+    busy: Arc<ext::Busy>,
 }
 
 /// Shows nothing of the data the engine holds.
@@ -93,6 +96,7 @@ impl Engine {
             log: Arc::new(log::Log::new(debug)),
             closing,
             progress: watch::channel(()).0,
+            busy: Arc::default(),
         };
         Ok(engine)
     }
@@ -271,6 +275,19 @@ impl Engine {
                 &self.store(),
                 args.get("chat_id").and_then(Value::as_i64).unwrap_or(0)
             )?)),
+            "ext.summarize" => {
+                let _claim = self.busy.claim().ok_or_else(|| {
+                    Error::Invalid("the extensions are still working: try again in a moment".into())
+                })?;
+                let chat_id = calls::arg::<ChatOnly>(&args)?.chat_id;
+                let changed =
+                    self.until_closing(ext::summarize(&self.store, &self.log, chat_id, true))?;
+                let mut out = calls::handle(&self.store(), "ext.state", &args)?;
+                if let Some(o) = out.as_object_mut() {
+                    o.insert("result".into(), json!(changed));
+                }
+                Ok(out)
+            }
             "generate.stop" => {
                 self.stop();
                 Ok(Value::Null)
@@ -289,6 +306,7 @@ impl Engine {
                 Ok(result)
             }
             _ => {
+                self.refuse_under_reply(method, &args)?;
                 self.stop_if_touched(method, &args);
                 calls::handle(&self.store(), method, &args)
             }
@@ -328,6 +346,11 @@ struct SetAvatar {
     #[serde(default)]
     image: i64,
     crop: picture::Crop,
+}
+
+#[derive(Deserialize)]
+struct ChatOnly {
+    chat_id: i64,
 }
 
 /// A connection profile (empty: the selected one), and whether to list only its image models.
@@ -517,6 +540,299 @@ mod tests {
         }
     }
 
+    /// Answers one request after another with `replies` (whole JSON completions); returns each
+    /// request's body.
+    fn serve_all(
+        listener: TcpListener,
+        replies: Vec<Value>,
+    ) -> std::thread::JoinHandle<Vec<Value>> {
+        std::thread::spawn(move || {
+            replies
+                .into_iter()
+                .map(|reply| {
+                    let (stream, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut head = String::new();
+                    while !head.ends_with("\r\n\r\n") {
+                        reader.read_line(&mut head).unwrap();
+                    }
+                    let length: u64 = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse().unwrap())
+                        })
+                        .unwrap();
+                    let mut body = Vec::new();
+                    reader.take(length).read_to_end(&mut body).unwrap();
+                    let reply = reply.to_string();
+                    let mut stream = stream;
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                         connection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .unwrap();
+                    serde_json::from_slice(&body).unwrap()
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn a_reply_that_only_remembers_is_asked_again_and_the_note_comes_back() {
+        let mut rng = rand::rng();
+        let mut word = || -> String {
+            (0..rng.random_range(5..30))
+                .map(|_| rng.random_range('a'..='z'))
+                .collect()
+        };
+        let (fact, reply, next) = (word(), word(), word());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let remember = json!({"action": "add", "text": fact}).to_string();
+        let calls = json!([{"id": "c1", "type": "function", "function": {"name": "memory", "arguments": remember}}]);
+        let whole =
+            |message: Value| json!({"choices": [{"message": message, "finish_reason": "stop"}]});
+        let server = serve_all(
+            listener,
+            vec![
+                whole(json!({"content": null, "tool_calls": calls})),
+                whole(json!({"content": reply})),
+                whole(json!({"content": next})),
+            ],
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path(), &rng.random()).unwrap();
+        let call = |method: &str, args: Value| engine.call(method, &args.to_string()).unwrap();
+        call(
+            "settings.set",
+            json!({"key": "settings", "value": {
+                "api.profiles": [{"id": "a1", "url": format!("http://127.0.0.1:{port}/v1")}],
+                "openai.stream": false,
+                "ext.memory.enabled": true,
+                "ext.memory.mode": "Tools in replies",
+            }}),
+        );
+        let character = call("characters.save", json!({"name": "Sera"}));
+        let chat = call("chats.open", json!({"id": character}));
+        let finish = || loop {
+            let state = call("generate.poll", json!({"wait_ms": 20}));
+            if state.get("running") == Some(&json!(false)) {
+                assert_eq!(state.get("error"), Some(&Value::Null));
+                break;
+            }
+        };
+        for _ in 0..2 {
+            call("messages.send", json!({"chat_id": chat, "text": "hello"}));
+            call("generate.start", json!({"chat_id": chat, "mode": "new"}));
+            finish();
+        }
+
+        let bodies = server.join().unwrap();
+        let [first, again, later] = bodies.as_slice() else {
+            panic!("{} requests", bodies.len());
+        };
+        assert_eq!(
+            first.pointer("/tools/0/function/name"),
+            Some(&json!("memory"))
+        );
+        let sent = again.get("messages").and_then(Value::as_array).unwrap();
+        let [.., asked, answered] = sent.as_slice() else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(asked.pointer("/tool_calls/0/id"), Some(&json!("c1")));
+        assert_eq!(asked.get("content"), None);
+        assert_eq!(
+            answered,
+            &json!({"role": "tool", "tool_call_id": "c1", "content": "Added note 1."})
+        );
+        let notes = format!("[Private memory notes: only you see these, never User]\n#1 {fact}");
+        let shown = later.get("messages").and_then(Value::as_array).unwrap();
+        assert!(
+            shown
+                .iter()
+                .any(|m| m.get("content") == Some(&json!(notes))),
+            "{shown:?}"
+        );
+        let (texts, _) = texts(&engine, &chat);
+        assert_eq!(texts, ["hello", reply.as_str(), "hello", next.as_str()]);
+        let listed = call("messages.list", json!({"chat_id": chat}));
+        let ids: Vec<&Value> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| &m["id"])
+            .collect();
+
+        // The note belongs to the reply that made it: a branch cut above it has none, a branch
+        // through it has it, and deleting the reply takes it away.
+        let notes_in = |chat: &Value| {
+            let state = call("ext.state", json!({"chat_id": chat}));
+            state
+                .pointer("/state/memory/notes")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        let [asking, noting, ..] = ids.as_slice() else {
+            panic!("{ids:?}");
+        };
+        assert_eq!(notes_in(&call("chats.branch", json!({"id": asking}))), 0);
+        assert_eq!(notes_in(&call("chats.branch", json!({"id": noting}))), 1);
+        call("messages.delete", json!({"id": noting}));
+        assert_eq!(notes_in(&chat), 0);
+    }
+
+    #[test]
+    fn a_summary_stands_in_for_the_messages_it_covers() {
+        let mut rng = rand::rng();
+        let mut word = || -> String {
+            (0..rng.random_range(5..30))
+                .map(|_| rng.random_range('a'..='z'))
+                .collect()
+        };
+        let summary = word();
+        let said: Vec<String> = (0..rand::rng().random_range(3..12))
+            .map(|_| word())
+            .collect();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let whole = |content: &str| json!({"choices": [{"message": {"content": content}}]});
+        let server = serve_all(
+            listener,
+            vec![whole(&format!("<think>hm</think> {summary}")), whole("ok")],
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path(), &rand::rng().random()).unwrap();
+        let call = |method: &str, args: Value| engine.call(method, &args.to_string()).unwrap();
+        call(
+            "settings.set",
+            json!({"key": "settings", "value": {
+                "api.profiles": [{"id": "a1", "url": format!("http://127.0.0.1:{port}/v1")}],
+                "openai.stream": false,
+                "ext.summary.enabled": true,
+                "ext.summary.keep": 2,
+            }}),
+        );
+        let character = call("characters.save", json!({"name": "Sera"}));
+        let chat = call("chats.open", json!({"id": character}));
+        for text in &said {
+            call("messages.send", json!({"chat_id": chat, "text": text}));
+        }
+
+        let done = call("ext.summarize", json!({"chat_id": chat}));
+        assert_eq!(done.get("result"), Some(&json!(true)));
+        assert_eq!(done.pointer("/state/summary/text"), Some(&json!(summary)));
+        call("generate.start", json!({"chat_id": chat, "mode": "new"}));
+        while call("generate.poll", json!({"wait_ms": 20})).get("running") != Some(&json!(false)) {}
+
+        let bodies = server.join().unwrap();
+        let [asked, replied] = bodies.as_slice() else {
+            panic!("{} requests", bodies.len());
+        };
+        let folded = asked
+            .pointer("/messages/1/content")
+            .and_then(Value::as_str)
+            .unwrap();
+        let (older, newest) = said.split_at(said.len() - 2);
+        assert!(older.iter().all(|t| folded.contains(t.as_str())));
+        assert!(newest.iter().all(|t| !folded.contains(t.as_str())));
+        let sent: Vec<&str> = replied
+            .get("messages")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(|m| m.get("content").and_then(Value::as_str))
+            .collect();
+        let at = sent
+            .iter()
+            .position(|m| *m == format!("[Summary of the story so far: {summary}]"))
+            .unwrap();
+        assert_eq!(sent.get(at + 1..).unwrap(), newest);
+
+        // Rewinding the chat past the message the summary was kept on takes the summary with it.
+        let state = call("ext.state", json!({"chat_id": chat}));
+        let through = state.pointer("/state/summary/through").unwrap().clone();
+        call("messages.delete", json!({"id": through}));
+        let state = call("ext.state", json!({"chat_id": chat}));
+        assert_eq!(state.pointer("/state/summary/text"), Some(&json!("")));
+    }
+
+    #[test]
+    fn the_curators_notes_go_with_the_swipe_it_read() {
+        let mut rng = rand::rng();
+        let mut word = || -> String {
+            (0..rng.random_range(5..30))
+                .map(|_| rng.random_range('a'..='z'))
+                .collect()
+        };
+        let (fact, reply, other) = (word(), word(), word());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let remember = json!({"action": "add", "text": fact}).to_string();
+        let calls = json!([{"id": "c1", "type": "function", "function": {"name": "memory", "arguments": remember}}]);
+        let whole =
+            |message: Value| json!({"choices": [{"message": message, "finish_reason": "stop"}]});
+        let server = serve_all(
+            listener,
+            vec![
+                whole(json!({"content": reply})),
+                whole(json!({"content": null, "tool_calls": calls})),
+                whole(json!({"content": other})),
+            ],
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path(), &rand::rng().random()).unwrap();
+        let call = |method: &str, args: Value| engine.call(method, &args.to_string()).unwrap();
+        call(
+            "settings.set",
+            json!({"key": "settings", "value": {
+                "api.profiles": [{"id": "a1", "url": format!("http://127.0.0.1:{port}/v1")}],
+                "openai.stream": false,
+                "ext.memory.enabled": true,
+                "ext.memory.every": 1,
+            }}),
+        );
+        let character = call("characters.save", json!({"name": "Sera"}));
+        let chat = call("chats.open", json!({"id": character}));
+        let notes = || {
+            let state = call("ext.state", json!({"chat_id": chat}));
+            state.pointer("/state/memory/notes").unwrap().clone()
+        };
+        let reply_with = |mode: &str| {
+            call("generate.start", json!({"chat_id": chat, "mode": mode}));
+            while call("generate.poll", json!({"wait_ms": 20})).get("running")
+                != Some(&json!(false))
+            {}
+        };
+
+        call("messages.send", json!({"chat_id": chat, "text": "hello"}));
+        reply_with("new");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while notes().as_array().unwrap().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the curator never wrote"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(notes().pointer("/0/text"), Some(&json!(fact)));
+        let (_, noting) = texts(&engine, &chat);
+
+        // Another version of the reply hasn't the note; going back to the first brings it back.
+        reply_with("swipe");
+        assert_eq!(notes(), json!([]));
+        call("messages.swipe", json!({"id": noting, "swipe_id": 0}));
+        assert_eq!(notes().pointer("/0/text"), Some(&json!(fact)));
+        // The swipe's own curator pass may or may not run (one background job at a time): either
+        // way, the first three requests are the ones that count.
+        assert_eq!(server.join().unwrap().len(), 3);
+    }
+
     #[test]
     fn a_reply_deleted_while_it_streams_stays_deleted() {
         let mut rng = rand::rng();
@@ -628,7 +944,9 @@ mod tests {
         let greeting = || {
             let list = call("messages.list", json!({"chat_id": chat})).unwrap();
             let m = list.pointer("/0").unwrap();
-            let shown = m.pointer(&format!("/swipes/{}", m.get("swipe_id").unwrap())).cloned();
+            let shown = m
+                .pointer(&format!("/swipes/{}", m.get("swipe_id").unwrap()))
+                .cloned();
             (m.clone(), shown)
         };
         let m = greeting().0.get("id").cloned().unwrap();

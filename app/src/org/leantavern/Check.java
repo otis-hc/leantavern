@@ -63,6 +63,10 @@ final class Check extends View {
         listener = l;
     }
 
+    Listener listener() {
+        return listener;
+    }
+
     @Override
     protected void onMeasure(int w, int h) {
         setMeasuredDimension(size, size);

@@ -27,11 +27,11 @@ import java.util.Set;
 final class ImagesPanel implements Shell.Panel {
     private static final List<String> SIZES =
             List.of("", "1024x1024", "1024x1536", "1536x1024", "512x512", "768x1024", "1024x768");
-    private static final List<String> SIZE_LABELS = List.of("Server default", "1024×1024", "1024×1536 (portrait)",
+    private static final List<String> SIZE_LABELS = List.of("Default", "1024×1024", "1024×1536 (portrait)",
             "1536×1024 (landscape)", "512×512", "768×1024 (portrait)", "1024×768 (landscape)");
     private static final List<String> QUALITIES = List.of("", "low", "medium", "high", "standard", "hd");
     private static final List<String> QUALITY_LABELS =
-            List.of("Server default", "Low", "Medium", "High", "Standard", "HD");
+            List.of("Default", "Low", "Medium", "High", "Standard", "HD");
     private static final List<String> COUNTS = List.of("1", "2", "3", "4");
     /** What "From chat" can describe: the core's subject and its button. */
     private static final String[][] SUBJECTS = {
@@ -81,7 +81,7 @@ final class ImagesPanel implements Shell.Panel {
         view = Ui.column(c);
         view.addView(Ui.h3(c, "Image Generation"), Ui.fill());
         LinearLayout tabs = Ui.row(c);
-        generateTab = Ui.menuButton(c, Icon.SPARKLES, "Generate", () -> tab(true));
+        generateTab = Ui.menuButton(c, Icon.PANORAMA, "Create", () -> tab(true));
         galleryTab = Ui.menuButton(c, Icon.IMAGES, "Gallery", () -> tab(false));
         tabs.addView(generateTab, Ui.buttonMargins(c));
         tabs.addView(galleryTab, Ui.buttonMargins(c));

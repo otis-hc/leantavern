@@ -1,6 +1,7 @@
 package org.leantavern;
 
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
@@ -139,7 +140,7 @@ final class PersonaPanel implements Shell.Panel {
         var c = shell.c;
         LinearLayout r = Ui.row(c);
         r.setPadding(Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 12), Ui.dp(c, 6));
-        r.setBackground(Ui.box(c, selected ? Fluff.WHITE30 : Fluff.BLACK30, 10));
+        r.setBackground(selected ? selectedBox(c) : Ui.box(c, Fluff.BLACK30, 10));
         r.addView(new Avatar(c, p.avatar(), 46), Ui.margins(c, Ui.wrap(), 0, 0, 10, 0));
         LinearLayout text = Ui.column(c);
         LinearLayout head = Ui.row(c);
@@ -163,11 +164,18 @@ final class PersonaPanel implements Shell.Panel {
         return r;
     }
 
+    /** A faint fill with a bright outline, so the grey description stays readable on it. */
+    private static GradientDrawable selectedBox(android.content.Context c) {
+        GradientDrawable d = Ui.box(c, 0x1AFFFFFF, 10);
+        d.setStroke(Math.max(1, Ui.dp(c, 1)), 0xB3FFFFFF);
+        return d;
+    }
+
     /** Grid view: avatar and name, with the badges stacked in the tile's corner beside the avatar. */
     private View tile(Model.Persona p, boolean selected) {
         var c = shell.c;
         FrameLayout tile = new FrameLayout(c);
-        tile.setBackground(Ui.box(c, selected ? Fluff.WHITE30 : Fluff.BLACK30, 10));
+        tile.setBackground(selected ? selectedBox(c) : Ui.box(c, Fluff.BLACK30, 10));
         LinearLayout col = Ui.column(c);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         col.setPadding(Ui.dp(c, 6), Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 8));

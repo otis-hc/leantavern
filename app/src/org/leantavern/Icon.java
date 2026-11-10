@@ -87,6 +87,9 @@ final class Icon {
     static final char TRASH_CAN = '\uf2ed';
     static final char KEYBOARD = '\uf11c';
     static final char SPARKLES = '\ue2ca';
+    static final char DICE_D20 = '\uf6cf';
+    static final char BRAIN = '\uf5dc';
+    static final char SCROLL = '\uf70e';
     static final char COPY = '\uf0c5';
     static final char ELLIPSIS = '\uf141';
     static final char CODE_BRANCH = '\uf126';

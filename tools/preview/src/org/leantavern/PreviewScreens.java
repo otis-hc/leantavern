@@ -110,17 +110,21 @@ public final class PreviewScreens {
             app.chatId = 1;
             List<Model.Message> chat = new ArrayList<>();
             if (screen.equals("chat-markdown")) {
-                chat.add(new Model.Message(1, "Marlo", false, false, List.of(MARKDOWN), 0, List.of(), List.of()));
+                chat.add(new Model.Message(1, "Marlo", false, false, List.of(MARKDOWN), 0, List.of(), List.of(), List.of()));
             } else if (screen.equals("chat-greeting")) {
                 chat.add(new Model.Message(1, "Marlo", false, false, List.of(GREETING,
-                        "*Marlo looks up from the ledger.* \"Late for travelers. Room or a meal?\""), 1, List.of(), List.of()));
+                        "*Marlo looks up from the ledger.* \"Late for travelers. Room or a meal?\""), 1, List.of(), List.of(), List.of()));
             } else {
-                chat.add(new Model.Message(1, "Marlo", false, false, List.of(GREETING), 0, List.of(), List.of()));
+                chat.add(new Model.Message(1, "Marlo", false, false, List.of(GREETING), 0, List.of(), List.of(), List.of()));
                 chat.add(new Model.Message(2, "User", true, false,
-                        List.of("\"Thanks. Is there a room for the night?\" *I shake the rain off my coat.*"), 0, List.of(), List.of()));
+                        List.of("\"Thanks. Is there a room for the night?\" *I shake the rain off my coat.*"), 0, List.of(), List.of(), List.of()));
                 chat.add(new Model.Message(3, "Marlo", false, false, List.of("...",
                         "\"Last one upstairs, with a window over the river.\" *He sets a brass key beside your bowl.* "
-                                + "\"Eat first. The stairs creak, but the bed doesn't.\"", "..."), 1, List.of(), List.of()));
+                                + "\"Eat first. The stairs creak, but the bed doesn't.\"", "..."), 1, List.of(), List.of(),
+                        List.of(List.of(), List.of(
+                                new Model.NoteChange("add", 1, "The room upstairs was the missing courier's.", 0, "reply"),
+                                new Model.NoteChange("add", 2, "Marlo is watching the river for someone.", 3, "reply"),
+                                new Model.NoteChange("remove", 1, "", 0, "curator")))));
             }
             app.chat = chat;
             app.onChat.run();

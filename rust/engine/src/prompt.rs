@@ -52,6 +52,8 @@ pub(crate) struct Input<'a> {
     pub(crate) continue_postfix: &'a str,
     pub(crate) context_tokens: usize,
     pub(crate) reply_tokens: usize,
+    /// Messages the extensions place at a depth, as they are (no macros).
+    pub(crate) inserts: &'a [(usize, ChatMessage)],
 }
 
 /// "Character Names Behavior": when message contents start with the speaker's name.
@@ -338,6 +340,7 @@ fn depth_insertions(
         out.extend(filled(p.role, &p.description, fill).map(|m| (p.depth, m)));
     }
     out.extend(filled(note.role, &note.prompt, fill).map(|m| (note.depth, m)));
+    out.extend(input.inserts.iter().cloned());
     out
 }
 
@@ -562,6 +565,7 @@ mod tests {
             continue_postfix: "",
             context_tokens: 1000,
             reply_tokens: 200,
+            inserts: &[],
         };
         let out = build(&input).unwrap();
 

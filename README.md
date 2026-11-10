@@ -13,6 +13,24 @@ interface is drawn with plain Android views.
 - **Encrypted at rest**, with the key held by the Android Keystore
 - **0BSD**: use it for anything, no conditions
 
+## Extensions
+
+Built in, with no third-party code (the cubes icon):
+
+- **Summarize**: every few messages, the older ones are folded into a running summary that the
+  prompt carries in their place. The newest messages are always sent as they are.
+- **D&D Dice**: *Roll dice* in the message box's menu rolls 1–4 dice from the app's cryptographic
+  generator. Optionally, every request carries a fresh roll (`[Random roll: 7/20]`) for the AI to
+  use when an outcome comes down to chance.
+- **AI Memory**: short private notes the model keeps for itself (secrets, plans, what you haven't
+  learned yet), each shown in every prompt until it's removed or its turns run out. A note belongs
+  to the message that made it: delete or swipe that message, or branch the chat above it, and the
+  note goes too. A reply's notes are in its thinking block, closed by default. By default a small separate request (the curator) edits them
+  after replies, so its cost doesn't grow with the chat. Alternatively, the chat's own model gets
+  the `memory` tool.
+
+Summaries and the curator can use a cheaper connection (Extensions → Background Connection).
+
 ## Building
 
 The APK is built from the plain Android SDK and NDK tools, without Gradle:

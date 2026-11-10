@@ -324,12 +324,14 @@ final class ChatView extends ScrollView {
         App.Live live = app.live();
         liveSaved = app.liveId();
         boolean thoughts = !m.thoughts().isEmpty();
-        if (thoughts && liveBox.getVisibility() != VISIBLE) {
+        boolean inner = thoughts || !m.noteChanges().isEmpty();
+        if (inner && liveBox.getVisibility() != VISIBLE) {
             liveBox.setVisibility(VISIBLE);
             Anim.fadeIn(liveBox, Anim.FAST);
-        } else if (!thoughts) {
+        } else if (!inner) {
             liveBox.setVisibility(GONE);
         }
+        liveBox.setNotes(m.noteChanges(), thoughts || live.thinking());
         liveBox.setState(live.thinking(), m.thoughtTime(), live.heading());
         liveBox.setLive(live.tidy(), live.shownThoughts());
         if (m.text().isEmpty()) {
@@ -384,7 +386,8 @@ final class ChatView extends ScrollView {
             row.addView(block, Ui.weight(1));
             return row;
         }
-        Thoughts box = live || !m.thoughts().isEmpty() ? thoughts(m, live) : null;
+        boolean inner = !m.thoughts().isEmpty() || !m.noteChanges().isEmpty();
+        Thoughts box = live || inner ? thoughts(m, live) : null;
         if (box != null) block.addView(box, Ui.margins(c, Ui.fill(), 0, TEXT_GAP, 6, 0));
         block.addView(text, Ui.margins(c, Ui.fill(), 0, TEXT_GAP, 6, 0));
         if (live) bindLive(m, text, box);
@@ -622,7 +625,7 @@ final class ChatView extends ScrollView {
         if (next < m.swipes().size()) return message(m.withSwipe(next), true, true);
         if (app.onlyGreeting()) return message(m.withSwipe(0), true, true);
         Model.Message writing = new Model.Message(0, m.name(), false, false,
-                List.of("*" + m.name() + " is writing...*"), 0, List.of(), List.of());
+                List.of("*" + m.name() + " is writing...*"), 0, List.of(), List.of(), List.of());
         return message(writing, true, true);
     }
 
@@ -640,6 +643,7 @@ final class ChatView extends ScrollView {
             follow = false;
         });
         if (!live) {
+            box.setNotes(m.noteChanges(), !m.thoughts().isEmpty());
             box.setState(false, m.thoughtTime(), "");
             Markup.show(box.text, renderer.thoughts(m.thoughts()));
         }

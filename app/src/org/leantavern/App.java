@@ -568,7 +568,7 @@ final class App {
         generatingChat = chatId;
         editsAtStart = chatEdits;
         String tidy = Thoughts.tidy(continued());
-        live = new Live("", "", 0, "", "", 0, tidy, "", render.render(continuedText(), false), null, false, 0);
+        live = new Live("", "", 0, "", "", 0, tidy, "", render.render(continuedText(), false), null, false, 0, List.of());
         onTail.run();
         flushSettings();
         call("generate.start", args("chat_id", chatId, "mode", mode), r -> poll(), this::generationEnded);
@@ -708,8 +708,8 @@ final class App {
      */
     record Live(String text, String received, long textEnd, String reasoning, String reasoningReceived,
             long reasoningEnd, String tidy, String heading, CharSequence shownText, CharSequence shownThoughts,
-            boolean thinking, long thoughtMs) {
-        static final Live NONE = new Live("", "", 0, "", "", 0, "", "", "", "", false, 0);
+            boolean thinking, long thoughtMs, List<Model.NoteChange> notes) {
+        static final Live NONE = new Live("", "", 0, "", "", 0, "", "", "", "", false, 0, List.of());
         /**
          * Each poll reveals this share of the text not yet shown: bursts from the provider ease in
          * over a few polls instead of landing at once.
@@ -722,20 +722,21 @@ final class App {
             int textFrom = state.optLong("text_at") == 0 ? 0 : text.length();
             int reasoningFrom = state.optLong("reasoning_at") == 0 ? 0 : reasoning.length();
             return step(got, textFrom, reGot, reasoningFrom, state.optLong("text_end"), state.optLong("reasoning_end"),
-                    state.optBoolean("thinking"), state.optLong("thought_ms"), r, beforeText, beforeThoughts,
+                    state.optBoolean("thinking"), state.optLong("thought_ms"),
+                    Model.NoteChange.list(state.optJSONArray("changes")), r, beforeText, beforeThoughts,
                     thoughtsOpen);
         }
 
         /** More of what's already received, with no poll. */
         Live revealed(Render r, String beforeText, String beforeThoughts, boolean thoughtsOpen) {
             return step(received, text.length(), reasoningReceived, reasoning.length(), textEnd, reasoningEnd,
-                    thinking, thoughtMs, r, beforeText, beforeThoughts, thoughtsOpen);
+                    thinking, thoughtMs, notes, r, beforeText, beforeThoughts, thoughtsOpen);
         }
 
         /** The reply waits for its reasoning to be all shown, so the two never ease in at once. */
         private Live step(String got, int textFrom, String reGot, int reasoningFrom, long textEnd, long reasoningEnd,
-                boolean thinking, long thoughtMs, Render r, String beforeText, String beforeThoughts,
-                boolean thoughtsOpen) {
+                boolean thinking, long thoughtMs, List<Model.NoteChange> notes, Render r, String beforeText,
+                String beforeThoughts, boolean thoughtsOpen) {
             String re = reGot.substring(0, revealEnd(reGot, reasoningFrom));
             String t = got.substring(0, re.length() < reGot.length() ? textFrom : revealEnd(got, textFrom));
             CharSequence shown = t.equals(text) ? shownText : r.render(beforeText + t, false);
@@ -748,7 +749,7 @@ final class App {
             }
             if (thoughts == null && thoughtsOpen && !tidied.isEmpty()) thoughts = r.render(tidied, true);
             return new Live(t, got, textEnd, re, reGot, reasoningEnd, tidied, head, shown, thoughts, thinking,
-                    thoughtMs);
+                    thoughtMs, notes);
         }
 
         boolean caughtUp() {
@@ -803,8 +804,10 @@ final class App {
         String thoughts = continued() + live.reasoning();
         long thoughtMs = (continuing() ? base.thoughtTime() : 0) + live.thoughtMs();
         // A new reply keeps id 0 while it's written, so its open reasoning stays open.
+        List<Model.NoteChange> notes = new ArrayList<>(continuing() ? base.noteChanges() : List.of());
+        notes.addAll(live.notes());
         return new Model.Message(base != null ? base.id() : 0, character.name(), false, false,
-                List.of(text), 0, List.of(thoughts), List.of(thoughtMs));
+                List.of(text), 0, List.of(thoughts), List.of(thoughtMs), List.of(notes));
     }
 
     /** The reply being written, as last polled. */

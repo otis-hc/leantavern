@@ -4,6 +4,7 @@
 //! would tell about them. No clock time is stored anywhere: recency is a counter (`ChatRow::used`).
 
 use crate::error::{Error, Result};
+use crate::ext;
 use crate::model::{
     Character, CharacterSummary, Chat, ImageEntry, ImageInfo, LoreEntry, Lorebook, Message, Persona,
 };
@@ -81,6 +82,8 @@ const LOREBOOKS: TableDef<i64, str> = TableDef::new("lorebooks");
 const IMAGES: TableDef<i64, ImageRow> = TableDef::new("images");
 const IMAGE_FILES: TableDef<i64, [u8]> = TableDef::new("image_files");
 const IMAGE_THUMBS: TableDef<i64, [u8]> = TableDef::new("image_thumbs");
+/// Chat id -> the built-in extensions' state for it (packed [`ext::State`]).
+const CHAT_EXTENSIONS: TableDef<i64, [u8]> = TableDef::new("chat_extensions");
 
 /// Records kept by their parent, so a parent's records are one range: `(parent, id) -> packed
 /// record`, and `id -> parent` to find one by id alone.
@@ -418,6 +421,22 @@ impl Store {
         self.update_chat(chat_id, |row| row.timed = timed)
     }
 
+    /// The extensions' state for the chat; a chat without one starts from the default.
+    pub(crate) fn extensions(&self, chat_id: i64) -> Result<ext::State> {
+        self.read(|tx| record_or_default(&tx.open(CHAT_EXTENSIONS)?, chat_id))
+    }
+
+    pub(crate) fn set_extensions(&self, chat_id: i64, state: &ext::State) -> Result<()> {
+        let data = pack_json(state)?;
+        self.write(|tx| {
+            if !tx.open(CHATS)?.contains_key(chat_id)? {
+                return Err(Error::Invalid(format!("no chat {chat_id}")));
+            }
+            tx.open(CHAT_EXTENSIONS)?.insert(chat_id, data.as_slice())?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn latest_chat(&self, character_id: i64) -> Result<Option<i64>> {
         self.read(|tx| {
             Ok(chat_rows(tx)?
@@ -501,6 +520,16 @@ impl Store {
                 .collect::<tachyon_db::Result<_>>()?;
             for data in copied {
                 put_child(tx, MESSAGES, branch, 0, &data)?;
+            }
+            // What the extensions keep on messages came with them; only the chat's own goes over.
+            let state: ext::State = record_or_default(&tx.open(CHAT_EXTENSIONS)?, chat_id)?;
+            let kept = ext::State {
+                summary: state.summary,
+                notice: String::new(),
+            };
+            if kept != ext::State::default() {
+                tx.open(CHAT_EXTENSIONS)?
+                    .insert(branch, pack_json(&kept)?.as_slice())?;
             }
             Ok(branch)
         })
@@ -1067,6 +1096,7 @@ fn unmark(tx: &WriteTxn, id: i64) -> Result<()> {
 
 fn remove_chat(tx: &WriteTxn, id: i64) -> Result<()> {
     remove_children(tx, MESSAGES, id)?;
+    tx.open(CHAT_EXTENSIONS)?.remove(id)?;
     tx.open(CHATS)?.remove(id)?;
     Ok(())
 }
@@ -1144,6 +1174,17 @@ where
     let mut item: T = serde_json::from_str(&unpack(entry.value()?)?)?;
     item.set_id(key.id());
     Ok(Some(item))
+}
+
+/// The packed JSON under `key`, or the default when there's none.
+fn record_or_default<T: DeserializeOwned + Default>(
+    table: &TableMut<'_, i64, [u8]>,
+    key: i64,
+) -> Result<T> {
+    match table.get_ref(key)? {
+        Some(entry) => Ok(serde_json::from_str(&unpack(entry.value()?)?)?),
+        None => Ok(T::default()),
+    }
 }
 
 /// Every packed record in the table, ids set.
