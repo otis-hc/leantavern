@@ -25,6 +25,7 @@ use crate::log::Log;
 use crate::model::Message;
 use crate::store::Store;
 use crate::{calls, generation, lock, prompt};
+use glomar::zeroize::Zeroizing;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -32,7 +33,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::block_in_place;
-use zeroize::Zeroizing;
 
 /// How long one background request may take.
 const SIDE_TIME: Duration = Duration::from_mins(5);

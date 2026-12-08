@@ -12,12 +12,12 @@ use crate::log::Log;
 use crate::model::{Character, LoreEntry, Message, Persona, Source};
 use crate::store::Store;
 use crate::{Engine, ext, lock, prompt, world};
+use glomar::zeroize::Zeroizing;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use zeroize::Zeroizing;
 
 /// The most messages a prompt reads back.
 pub(crate) const HISTORY: usize = 1000;

@@ -10,6 +10,7 @@ use crate::model::{
 };
 use crate::picture::Clean;
 use crate::world::Timed;
+use glomar::zeroize::Zeroizing;
 use ruzstd::decoding::StreamingDecoder;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use serde::Serialize;
@@ -23,7 +24,6 @@ use std::path::Path;
 use tachyon_db::{
     Db, Encryption, EncryptionKey, Options, Provider, TableDef, TableMut, Value, WriteTxn, record,
 };
-use zeroize::Zeroizing;
 
 /// Length of the database key: 256 bits, used raw by tachyon-db.
 pub const KEY_BYTES: usize = 32;
@@ -863,7 +863,7 @@ impl Store {
     /// Refuses to delete the last persona: there's always one to speak as.
     pub(crate) fn delete_persona(&self, id: i64) -> Result<()> {
         self.write(|tx| {
-            if tx.open(PERSONAS)?.len() <= 1 {
+            if tx.open(PERSONAS)?.len()? <= 1 {
                 return Err(Error::Invalid("you need at least one persona".into()));
             }
             remove_persona(tx, id)
@@ -996,7 +996,7 @@ impl Store {
                     bytes = bytes.saturating_add(entry?.value_len());
                 }
             }
-            Ok((size(tx.open(IMAGES)?.len()), size(bytes)))
+            Ok((size(tx.open(IMAGES)?.len()?), size(bytes)))
         })
     }
 
@@ -1123,8 +1123,7 @@ impl Store {
                     let (chat, message) = entry.key()?;
                     let broken = || Broken::Message { chat, id: message };
                     self.decoded::<Message>(entry.value()?, broken)
-                        .map(|m| m.text().chars().take(EXCERPT_CHARS).collect())
-                        .unwrap_or_default()
+                        .map_or_default(|m| m.text().chars().take(EXCERPT_CHARS).collect())
                 }
                 None => String::new(),
             };

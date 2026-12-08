@@ -314,74 +314,84 @@ fn import_character_book(book: Option<&Value>) -> Result<Vec<LoreEntry>> {
                 .ok_or_else(|| Error::Invalid("character lore entry must be an object".into()))?;
             let extensions = source.get("extensions").and_then(Value::as_object);
             let mut converted = Map::new();
-            for (from, to) in [
-                ("keys", "key"),
-                ("secondary_keys", "keysecondary"),
-                ("comment", "comment"),
-                ("content", "content"),
-                ("constant", "constant"),
-                ("selective", "selective"),
-                ("insertion_order", "order"),
-                ("enabled", "enabled"),
+            for (fields, from) in [
+                (&BOOK_FIELDS[..], Some(source)),
+                (&BOOK_EXTENSIONS, extensions),
             ] {
-                if let Some(value) = source.get(from) {
-                    converted.insert(to.into(), value.clone());
+                for (book, lore) in fields {
+                    if let Some(value) = from.and_then(|object| object.get(*book)) {
+                        converted.insert((*lore).into(), value.clone());
+                    }
                 }
             }
             if let Some(enabled) = source.get("enabled").and_then(Value::as_bool) {
                 converted.insert("disable".into(), json!(!enabled));
-            }
-            if let Some(extensions) = extensions {
-                for (from, to) in [
-                    ("position", "position"),
-                    ("depth", "depth"),
-                    ("role", "role"),
-                    ("probability", "probability"),
-                    ("scan_depth", "scanDepth"),
-                    ("case_sensitive", "caseSensitive"),
-                    ("match_whole_words", "matchWholeWords"),
-                    ("display_index", "displayIndex"),
-                ] {
-                    if let Some(value) = extensions.get(from) {
-                        converted.insert(to.into(), value.clone());
-                    }
-                }
             }
             import_entry(&Value::Object(converted))
         })
         .collect()
 }
 
+/// A `character_book` entry's fields, by the lorebook field each one is: the card's name first.
+const BOOK_FIELDS: [(&str, &str); 7] = [
+    ("keys", "key"),
+    ("secondary_keys", "keysecondary"),
+    ("comment", "comment"),
+    ("content", "content"),
+    ("constant", "constant"),
+    ("selective", "selective"),
+    ("insertion_order", "order"),
+];
+
+/// The entry's `extensions`, named as `SillyTavern` reads and writes them.
+const BOOK_EXTENSIONS: [(&str, &str); 28] = [
+    ("position", "position"),
+    ("depth", "depth"),
+    ("role", "role"),
+    ("probability", "probability"),
+    ("scan_depth", "scanDepth"),
+    ("case_sensitive", "caseSensitive"),
+    ("match_whole_words", "matchWholeWords"),
+    ("display_index", "displayIndex"),
+    ("selectiveLogic", "selectiveLogic"),
+    ("outlet_name", "outletName"),
+    ("group", "group"),
+    ("group_override", "groupOverride"),
+    ("group_weight", "groupWeight"),
+    ("use_group_scoring", "useGroupScoring"),
+    ("sticky", "sticky"),
+    ("cooldown", "cooldown"),
+    ("delay", "delay"),
+    ("exclude_recursion", "excludeRecursion"),
+    ("prevent_recursion", "preventRecursion"),
+    ("delay_until_recursion", "delayUntilRecursion"),
+    ("ignore_budget", "ignoreBudget"),
+    ("triggers", "triggers"),
+    ("match_persona_description", "matchPersonaDescription"),
+    ("match_character_description", "matchCharacterDescription"),
+    ("match_character_personality", "matchCharacterPersonality"),
+    ("match_character_depth_prompt", "matchCharacterDepthPrompt"),
+    ("match_scenario", "matchScenario"),
+    ("match_creator_notes", "matchCreatorNotes"),
+];
+
 fn export_character_book(store: &Store, id: i64, name: &str) -> Result<Value> {
-    let entries = store.entries(id)?;
-    let entries: Vec<Value> = entries
+    let entries: Vec<Value> = store
+        .entries(id)?
         .iter()
-        .map(|entry| {
-            json!({
-                "keys": entry.keys,
-                "secondary_keys": entry.secondary_keys,
-                "comment": entry.comment,
-                "content": entry.content,
-                "constant": entry.constant,
-                "selective": !entry.secondary_keys.is_empty(),
-                "insertion_order": entry.order,
-                "enabled": entry.enabled,
-                "extensions": {
-                    "position": match entry.position {
-                        Position::BeforeChar => 0, Position::AfterChar => 1,
-                        Position::BeforeAuthorsNote => 2, Position::AfterAuthorsNote => 3,
-                        Position::AtDepth => 4, Position::BeforeExamples => 5,
-                        Position::AfterExamples => 6, Position::Outlet => 7,
-                    },
-                    "depth": entry.depth,
-                    "role": match entry.role { Role::System => 0, Role::User => 1, Role::Assistant => 2 },
-                    "probability": entry.probability,
-                    "scan_depth": entry.scan_depth,
-                    "case_sensitive": entry.case_sensitive,
-                    "match_whole_words": entry.match_whole_words,
-                    "display_index": entry.display_index
-                }
-            })
+        .enumerate()
+        .map(|(uid, entry)| {
+            let lore = export_entry(entry, uid);
+            let pick = |fields: &[(&str, &str)]| -> Map<String, Value> {
+                fields
+                    .iter()
+                    .filter_map(|(book, field)| Some(((*book).into(), lore.get(field)?.clone())))
+                    .collect()
+            };
+            let mut book = pick(&BOOK_FIELDS);
+            book.insert("enabled".into(), json!(entry.enabled));
+            book.insert("extensions".into(), Value::Object(pick(&BOOK_EXTENSIONS)));
+            Value::Object(book)
         })
         .collect();
     Ok(json!({
@@ -1018,6 +1028,9 @@ mod tests {
     #[test]
     fn character_json_and_png_round_trip_without_creator_identity() {
         let (_directory, store) = store();
+        let (logic, sticky): (u8, u32) = (rand::rng().random_range(1..=3), rand::rng().random());
+        let extensions =
+            json!({"position": 1, "selectiveLogic": logic, "sticky": sticky, "group": "g"});
         let card = json!({
             "spec": "chara_card_v2",
             "data": {
@@ -1025,7 +1038,7 @@ mod tests {
                 "character_book": {"entries": [{
                     "keys": ["map"], "secondary_keys": [], "content": "A hidden road",
                     "comment": "Road", "insertion_order": 50, "enabled": true,
-                    "extensions": {"position": 1}
+                    "extensions": extensions
                 }]}
             }
         });
@@ -1036,7 +1049,12 @@ mod tests {
             .unwrap();
         let character = store.character(id).unwrap();
         assert_ne!(character.world, 0);
-        assert_eq!(store.entries(character.world).unwrap().len(), 1);
+        let entries = store.entries(character.world).unwrap();
+        let [entry] = entries.as_slice() else {
+            panic!("{entries:?}")
+        };
+        assert_ne!(entry.logic, Logic::AndAny);
+        assert_eq!(entry.sticky, sticky);
 
         let png = export_character(&store, &json!({"id": id, "format": "png"})).unwrap();
         assert!(png.starts_with(PNG_SIGNATURE));
@@ -1050,6 +1068,13 @@ mod tests {
             exported.pointer("/data/character_book/entries/0/keys/0"),
             Some(&json!("map"))
         );
+        let sent = exported
+            .pointer("/data/character_book/entries/0/extensions")
+            .and_then(Value::as_object)
+            .unwrap();
+        for (key, value) in extensions.as_object().unwrap() {
+            assert_eq!(sent.get(key), Some(value), "{key}");
+        }
         assert!(!String::from_utf8_lossy(&png).contains("private-name"));
     }
 

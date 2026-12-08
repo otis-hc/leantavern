@@ -103,7 +103,7 @@ impl Memory {
             if !m.is_user {
                 turn = turn.saturating_add(1);
             }
-            for change in m.mark().map(|k| k.changes.as_slice()).unwrap_or_default() {
+            for change in m.mark().map_or_default(|k| k.changes.as_slice()) {
                 memory.take(change, turn);
             }
         }

@@ -9,13 +9,13 @@ use crate::model::ImageInfo;
 use crate::picture::{self, Clean};
 use crate::{Engine, generation, lock};
 use base64ct::{Base64, Encoding};
+use glomar::zeroize::Zeroizing;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use zeroize::Zeroizing;
 
 const MAX_PROMPT: usize = 32_000;
 const MAX_COUNT: u8 = 4;
@@ -106,6 +106,7 @@ struct Reply {
 
 #[derive(Deserialize)]
 struct Item {
+    #[serde(default, deserialize_with = "crate::secret::deserialize_option")]
     b64_json: Option<Zeroizing<String>>,
     url: Option<IgnoredAny>,
     #[serde(default)]

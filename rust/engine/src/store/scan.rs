@@ -14,11 +14,11 @@ use crate::error::{Error, Result};
 use crate::ext;
 use crate::model::{Character, ImageInfo, LoreEntry, Message, Persona};
 use crate::world::Timed;
+use glomar::zeroize::Zeroizing;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use tachyon_db::{AsValue, Key, TableMut, Value, WriteTxn};
-use zeroize::Zeroizing;
 
 /// What a [`Store::scan`] did.
 #[derive(Debug, Default, Serialize)]

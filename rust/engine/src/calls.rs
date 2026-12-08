@@ -6,10 +6,10 @@ use crate::model::{Character, LoreEntry, Message, Persona};
 use crate::prompt;
 use crate::store::{Owner, Store};
 use crate::transfer;
+use glomar::zeroize::Zeroizing;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use zeroize::Zeroizing;
 
 /// Messages loaded per page.
 const PAGE: usize = 100;
@@ -325,17 +325,13 @@ fn sync_greetings(store: &Store, character_id: i64) -> Result<()> {
 fn branch_chat(store: &Store, message_id: i64) -> Result<i64> {
     let chat_id = store.message(message_id)?.chat_id;
     let chats = store.chats(store.chat_character(chat_id)?)?;
-    let title = chats
-        .iter()
-        .find(|c| c.id == chat_id)
-        .map(|c| {
-            if c.name.is_empty() {
-                format!("Chat #{}", c.number)
-            } else {
-                c.name.clone()
-            }
-        })
-        .unwrap_or_default();
+    let title = chats.iter().find(|c| c.id == chat_id).map_or_default(|c| {
+        if c.name.is_empty() {
+            format!("Chat #{}", c.number)
+        } else {
+            c.name.clone()
+        }
+    });
     let base = match title.rsplit_once(" - Branch #") {
         Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
         _ => &title,
@@ -469,6 +465,7 @@ struct KeyValue {
 #[derive(Deserialize)]
 struct Secret {
     key: String,
+    #[serde(deserialize_with = "crate::secret::deserialize")]
     value: Zeroizing<String>,
 }
 

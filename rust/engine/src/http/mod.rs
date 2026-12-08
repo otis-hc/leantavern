@@ -13,6 +13,7 @@ pub(crate) use url::{Host, Url};
 
 use crate::error::{Error, Result};
 use crate::proxy::{Kind, Proxy};
+use glomar::zeroize::Zeroizing;
 use rustls::pki_types::ServerName;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
@@ -22,7 +23,6 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWrite
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio_rustls::TlsConnector;
-use zeroize::Zeroizing;
 
 /// Connecting, the proxy handshake and TLS together. Through a proxy it can take longer: Tor
 /// builds a circuit first, which for `.onion` services often takes tens of seconds.

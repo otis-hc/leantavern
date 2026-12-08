@@ -585,14 +585,12 @@ fn eligible(
         return false;
     }
     let delayed = e.recursion.delay_until;
-    if !sticky
-        && ((state != State::Recursion && delayed > 0)
-            || (state == State::Recursion && delayed > level)
-            || (state == State::Recursion && recursive && e.recursion.exclude))
-    {
-        return false;
-    }
-    true
+    let held = if state == State::Recursion {
+        delayed > level || (recursive && e.recursion.exclude)
+    } else {
+        delayed > 0
+    };
+    sticky || !held
 }
 
 fn triggered(l: &Live<'_>, texts: &Texts<'_>, effects: &Effects) -> bool {

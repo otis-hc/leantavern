@@ -8,6 +8,7 @@ use crate::error::{Error, Result};
 use crate::http::{Client, Host, Request, Response, Url, printable};
 use crate::log::{self, Log};
 use crate::proxy::Proxy;
+use glomar::zeroize::Zeroizing;
 use rustls::crypto::CryptoProvider;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -16,7 +17,6 @@ use std::fmt::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
-use zeroize::Zeroizing;
 
 /// Bodies above this are refused: a misbehaving server can't fill the phone's memory.
 const MAX_BODY: usize = 8 << 20;
@@ -209,6 +209,8 @@ pub(crate) struct ToolCall {
 struct Taken {
     budget: usize,
     calls: Vec<ToolCall>,
+    /// Each call's `index` as the server gave it: servers may start past 0 or skip numbers.
+    indices: Vec<Option<u64>>,
 }
 
 impl Taken {
@@ -216,6 +218,7 @@ impl Taken {
         Self {
             budget: MAX_REPLY,
             calls: Vec::new(),
+            indices: Vec::new(),
         }
     }
 
@@ -235,26 +238,29 @@ impl Taken {
     fn add_calls(&mut self, pieces: &[Value]) -> Result<()> {
         for piece in pieces {
             let field = |path: &str| piece.pointer(path).and_then(Value::as_str);
-            let (id, name) = (field("/id"), field("/function/name"));
+            let id = field("/id").filter(|id| !id.is_empty());
+            let name = field("/function/name");
             let arguments = field("/function/arguments").unwrap_or_default();
             self.take(arguments.len())?;
-            let slot = match piece.get("index").and_then(Value::as_u64) {
-                Some(i) => usize::try_from(i).ok(),
+            let index = piece.get("index").and_then(Value::as_u64);
+            let found = match index {
+                Some(_) => self.indices.iter().position(|&known| known == index),
                 None if id.is_some_and(|id| self.calls.last().is_none_or(|c| c.id != id)) => None,
                 None => self.calls.len().checked_sub(1),
             };
-            let at = match slot {
-                Some(i) if i < self.calls.len() => i,
-                Some(i) if i > MAX_CALLS => {
+            let at = match found {
+                Some(at) => at,
+                None if self.calls.len() >= MAX_CALLS => {
                     return Err(Error::Invalid("the reply made too many tool calls".into()));
                 }
-                _ => {
+                None => {
                     self.calls.push(ToolCall::default());
+                    self.indices.push(index);
                     self.calls.len().saturating_sub(1)
                 }
             };
             if let Some(call) = self.calls.get_mut(at) {
-                if let Some(id) = id.filter(|id| !id.is_empty()) {
+                if let Some(id) = id {
                     id.clone_into(&mut call.id);
                 }
                 if let Some(name) = name {
@@ -262,9 +268,6 @@ impl Taken {
                 }
                 call.arguments.push_str(arguments);
             }
-        }
-        if self.calls.len() > MAX_CALLS {
-            return Err(Error::Invalid("the reply made too many tool calls".into()));
         }
         Ok(())
     }
@@ -301,16 +304,16 @@ pub(crate) async fn models(backend: &Backend, log: &Log, images: bool) -> Result
     .await?;
     log.write("response body", || log::body(&body));
     let parsed: Value = serde_json::from_slice(&body)?;
-    let mut ids: Vec<String> = parsed
-        .get("data")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter(|m| !images || makes_images(m))
-                .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut ids: Vec<String> =
+        parsed
+            .get("data")
+            .and_then(Value::as_array)
+            .map_or_default(|list| {
+                list.iter()
+                    .filter(|m| !images || makes_images(m))
+                    .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .collect()
+            });
     ids.sort_by(|a, b| by_version(a, b));
     Ok(ids)
 }
@@ -1278,7 +1281,10 @@ mod tests {
         let text = word();
         let event = |delta: Value| format!("data: {}\n\n", json!({"choices": [{"delta": delta}]}));
         let mut stream = event(json!({"content": text}));
+        // Some servers number calls from past 0 (a proxy's content-block index).
+        let first = rand::rng().random_range(0..3);
         for (i, c) in calls.iter().enumerate() {
+            let i = i + first;
             let (head, tail) = c.arguments.split_at(c.arguments.len() / 2);
             let function = json!({"name": c.name, "arguments": head});
             stream +=

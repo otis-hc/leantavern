@@ -21,6 +21,7 @@ mod model;
 mod picture;
 mod prompt;
 mod proxy;
+mod secret;
 mod store;
 mod tokens;
 mod transfer;
@@ -30,6 +31,7 @@ pub use api::trust;
 pub use error::{Error, Result};
 pub use store::KEY_BYTES;
 
+use glomar::zeroize::Zeroizing;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fmt;
@@ -38,7 +40,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use store::{Owner, Store};
 use tokio::sync::watch;
-use zeroize::Zeroizing;
 
 /// Stack of each runtime thread, workers and blocking pool alike (Tokio's default: 2 MiB).
 const THREAD_STACK: usize = 6 * 1024 * 1024;
@@ -254,16 +255,15 @@ impl Engine {
                 calls::arg(&args)?
             })),
             "prompt.breakdown" => {
-                let ids: Vec<String> = args
-                    .get("ids")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let ids: Vec<String> =
+                    args.get("ids")
+                        .and_then(Value::as_array)
+                        .map_or_default(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        });
                 let chat_id = args.get("chat_id").and_then(Value::as_i64).unwrap_or(0);
                 Ok(json!(generation::prompt_breakdown(
                     &self.store(),

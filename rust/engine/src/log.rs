@@ -1,12 +1,12 @@
 //! The debug log: off by default, kept in memory only, wiped when turned off, and bounded so a
 //! chatty or hostile server can't grow it without limit (the oldest entries go first).
 
+use glomar::zeroize::Zeroizing;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Instant;
-use zeroize::Zeroizing;
 
 /// The whole log's text.
 const MAX_BYTES: usize = 2 << 20;
@@ -32,6 +32,7 @@ struct Entry {
     /// Milliseconds since the log was turned on: an order to read it in, not a clock.
     ms: u64,
     kind: &'static str,
+    #[serde(serialize_with = "crate::secret::serialize")]
     text: Zeroizing<String>,
 }
 

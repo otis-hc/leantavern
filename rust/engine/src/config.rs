@@ -6,8 +6,8 @@ use crate::error::{Error, Result};
 use crate::model::Persona;
 use crate::proxy::Proxy;
 use crate::store::Store;
+use glomar::zeroize::Zeroizing;
 use serde_json::Value;
-use zeroize::Zeroizing;
 
 /// The settings row's key.
 pub(crate) const SETTINGS: &str = "settings";
@@ -89,8 +89,7 @@ impl Config {
         self.0
             .get(key)
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_i64).collect())
-            .unwrap_or_default()
+            .map_or_default(|a| a.iter().filter_map(Value::as_i64).collect())
     }
 }
 
