@@ -568,7 +568,8 @@ final class App {
         generatingChat = chatId;
         editsAtStart = chatEdits;
         String tidy = Thoughts.tidy(continued());
-        live = new Live("", "", 0, "", "", 0, tidy, "", render.render(continuedText(), false), null, false, 0, List.of());
+        live = new Live("", "", 0, "", "", 0, tidy, "", render.render(continuedText(), false, List.of()), null, false, 0,
+                List.of());
         onTail.run();
         flushSettings();
         call("generate.start", args("chat_id", chatId, "mode", mode), r -> poll(), this::generationEnded);
@@ -633,7 +634,7 @@ final class App {
             JSONObject saved = state.optJSONObject("message");
             Model.Message reply = saved == null ? null : Model.Message.of(saved);
             // Ready before the UI thread swaps it in for the streamed copy.
-            if (reply != null) r.prepare(reply);
+            if (reply != null) r.prepare(reply, next);
             return new Polled(state, next, reply);
         }, p -> {
             JSONObject state = p.state();
@@ -691,13 +692,13 @@ final class App {
 
     /** Turns text into what the screen shows; {@code thoughts}: tidied reasoning, not the reply. */
     interface Render {
-        Render PLAIN = (text, thoughts) -> Markup.format(text, true);
+        Render PLAIN = (text, thoughts, before) -> Pieces.render(text, true, before, s -> s);
 
-        /** Text still arriving. */
-        CharSequence render(String text, boolean thoughts);
+        /** Text still arriving; pieces in {@code before} that it still has are kept. */
+        List<Pieces.Piece> render(String text, boolean thoughts, List<Pieces.Piece> before);
 
-        /** Renders a finished reply ahead of showing it, off the UI thread. */
-        default void prepare(Model.Message reply) {}
+        /** Renders a finished reply ahead of showing it, off the UI thread, from its last streamed state. */
+        default void prepare(Model.Message reply, Live last) {}
     }
 
     /**
@@ -707,9 +708,9 @@ final class App {
      * reasoning as rendered for the screen (the reasoning only while it's open, else null).
      */
     record Live(String text, String received, long textEnd, String reasoning, String reasoningReceived,
-            long reasoningEnd, String tidy, String heading, CharSequence shownText, CharSequence shownThoughts,
-            boolean thinking, long thoughtMs, List<Model.NoteChange> notes) {
-        static final Live NONE = new Live("", "", 0, "", "", 0, "", "", "", "", false, 0, List.of());
+            long reasoningEnd, String tidy, String heading, List<Pieces.Piece> shownText,
+            List<Pieces.Piece> shownThoughts, boolean thinking, long thoughtMs, List<Model.NoteChange> notes) {
+        static final Live NONE = new Live("", "", 0, "", "", 0, "", "", List.of(), List.of(), false, 0, List.of());
         /**
          * Each poll reveals this share of the text not yet shown: bursts from the provider ease in
          * over a few polls instead of landing at once.
@@ -739,15 +740,18 @@ final class App {
                 String beforeThoughts, boolean thoughtsOpen) {
             String re = reGot.substring(0, revealEnd(reGot, reasoningFrom));
             String t = got.substring(0, re.length() < reGot.length() ? textFrom : revealEnd(got, textFrom));
-            CharSequence shown = t.equals(text) ? shownText : r.render(beforeText + t, false);
+            List<Pieces.Piece> shown = t.equals(text) ? shownText : r.render(beforeText + t, false, shownText);
             String tidied = tidy, head = heading;
-            CharSequence thoughts = shownThoughts;
-            if (!re.equals(reasoning)) {
+            boolean newThoughts = !re.equals(reasoning);
+            if (newThoughts) {
                 tidied = Thoughts.tidy(beforeThoughts + re);
                 head = Thoughts.heading(tidied);
-                thoughts = null;
             }
-            if (thoughts == null && thoughtsOpen && !tidied.isEmpty()) thoughts = r.render(tidied, true);
+            // Closed, the reasoning isn't rendered, and what was is out of date.
+            List<Pieces.Piece> thoughts = newThoughts && !thoughtsOpen ? null : shownThoughts;
+            if (thoughtsOpen && !tidied.isEmpty() && (newThoughts || thoughts == null)) {
+                thoughts = r.render(tidied, true, thoughts == null ? List.of() : thoughts);
+            }
             return new Live(t, got, textEnd, re, reGot, reasoningEnd, tidied, head, shown, thoughts, thinking,
                     thoughtMs, notes);
         }

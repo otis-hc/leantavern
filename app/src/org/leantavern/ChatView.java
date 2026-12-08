@@ -44,10 +44,10 @@ final class ChatView extends ScrollView {
     /** Shown while the chat is scrolled up from its end. */
     final TextView jump;
     /** The reply being written, updated in place as it streams; null when none is shown. */
-    private TextView liveText;
+    private Pieces liveText;
     private Thoughts liveBox;
-    /** What {@code liveText} shows, as the app rendered it: unchanged polls leave it be. */
-    private CharSequence liveShown;
+    /** What {@code liveText} shows, as the app rendered it (empty: the placeholder): unchanged polls leave it be. */
+    private List<Pieces.Piece> liveShown;
     /** The id the reply being written is saved under, so its reasoning stays open once it's done. */
     private long liveSaved;
     /** Keeps the end of the chat in view while the reply grows. */
@@ -96,7 +96,8 @@ final class ChatView extends ScrollView {
         /** The finished reply rendered ahead: its text and raw reasoning, as rendered. */
         private volatile Prepared prepared;
 
-        private record Prepared(String text, CharSequence shownText, String thoughts, CharSequence shownThoughts) {}
+        private record Prepared(String text, List<Pieces.Piece> shownText, String thoughts,
+                List<Pieces.Piece> shownThoughts) {}
 
         Renderer(Context c) {
             text = Ui.body(c, "").getTextMetricsParams();
@@ -104,28 +105,42 @@ final class ChatView extends ScrollView {
         }
 
         @Override
-        public CharSequence render(String s, boolean isThoughts) {
-            return PrecomputedText.create(Markup.format(s, true), isThoughts ? thoughts : text);
+        public List<Pieces.Piece> render(String s, boolean isThoughts, List<Pieces.Piece> before) {
+            return pieces(s, true, isThoughts, before);
         }
 
+        /** Done, the reply's pieces are those it streamed in, but for the last one. */
         @Override
-        public void prepare(Model.Message reply) {
+        public void prepare(Model.Message reply, App.Live last) {
             String t = reply.text(), th = reply.thoughts();
-            CharSequence shownThoughts = th.isEmpty() ? ""
-                    : PrecomputedText.create(Markup.format(Thoughts.tidy(th)), thoughts);
-            prepared = new Prepared(t, PrecomputedText.create(Markup.format(t), text), th, shownThoughts);
+            List<Pieces.Piece> before = last.shownThoughts() == null ? List.of() : last.shownThoughts();
+            prepared = new Prepared(t, pieces(t, false, false, last.shownText()), th,
+                    pieces(Thoughts.tidy(th), false, true, before));
         }
 
-        /** A message's text as shown, rendered ahead when it's the finished reply. */
-        CharSequence text(String s) {
-            Prepared p = prepared;
-            return p != null && p.text().equals(s) ? p.shownText() : Markup.format(s);
+        private List<Pieces.Piece> pieces(String s, boolean live, boolean isThoughts, List<Pieces.Piece> before) {
+            PrecomputedText.Params params = isThoughts ? thoughts : text;
+            return Pieces.render(s, live, before, shown -> PrecomputedText.create(shown, params));
         }
 
-        /** A message's reasoning as shown, from its raw form. */
-        CharSequence thoughts(String raw) {
+        /** Shows a message's text, rendered ahead when it's the finished reply. */
+        void text(Pieces view, String s) {
             Prepared p = prepared;
-            return p != null && p.thoughts().equals(raw) ? p.shownThoughts() : Markup.format(Thoughts.tidy(raw));
+            if (p != null && p.text().equals(s)) {
+                view.show(p.shownText());
+            } else {
+                view.show(s, false);
+            }
+        }
+
+        /** Shows a message's reasoning, from its raw form. */
+        void thoughts(Pieces view, String raw) {
+            Prepared p = prepared;
+            if (p != null && p.thoughts().equals(raw)) {
+                view.show(p.shownThoughts());
+            } else {
+                view.show(Thoughts.tidy(raw), false);
+            }
         }
     }
 
@@ -313,7 +328,7 @@ final class ChatView extends ScrollView {
         showLive(app.liveMessage());
     }
 
-    private void bindLive(Model.Message m, TextView text, Thoughts box) {
+    private void bindLive(Model.Message m, Pieces text, Thoughts box) {
         liveText = text;
         liveBox = box;
         app.liveThoughtsOpen = box.isOpen();
@@ -335,16 +350,16 @@ final class ChatView extends ScrollView {
         liveBox.setState(live.thinking(), m.thoughtTime(), live.heading());
         liveBox.setLive(live.tidy(), live.shownThoughts());
         if (m.text().isEmpty()) {
-            if (liveShown == null || liveShown.length() > 0) {
-                liveShown = "";
-                liveText.setText(Markup.format("*" + m.name() + " is writing...*"));
+            if (liveShown == null || !liveShown.isEmpty()) {
+                liveShown = List.of();
+                liveText.show("*" + m.name() + " is writing...*", false);
             }
             // While it reasons, the header says so: no placeholder under it.
             liveText.setVisibility(thoughts ? GONE : VISIBLE);
         } else if (live.shownText() != liveShown) {
             liveShown = live.shownText();
             liveText.setVisibility(VISIBLE);
-            Markup.show(liveText, liveShown);
+            liveText.show(liveShown);
         }
     }
 
@@ -362,14 +377,17 @@ final class ChatView extends ScrollView {
         TextView name = Ui.oneLine(Ui.bold(Ui.body(c, title)));
         name.setAlpha(MESSAGE_META_ALPHA);
         name.setLineSpacing(0, 1);
-        TextView text = Ui.body(c, "");
-        if (!live) Markup.show(text, renderer.text(m.text()));
-        text.setLineSpacing(0, 1.13f);
-        text.setTextIsSelectable(false);
-        CodeBlock.onCopy(text, this::copy);
+        Pieces text = new Pieces(c, () -> {
+            TextView t = Ui.body(c, "");
+            t.setLineSpacing(0, 1.13f);
+            t.setTextIsSelectable(false);
+            CodeBlock.onCopy(t, this::copy);
+            return t;
+        });
+        if (!live) renderer.text(text, m.text());
 
         String avatar = m.isUser() ? app.userAvatar() : app.character.avatar();
-        Rect place = avatarBounds(name, text);
+        Rect place = avatarBounds(name, text.first());
         LinearLayout.LayoutParams square = new LinearLayout.LayoutParams(place.height(), place.height());
         square.setMargins(0, place.top, Ui.dp(c, 10), 0);
         row.addView(new Avatar(c, avatar, 50), square);
@@ -641,13 +659,12 @@ final class ChatView extends ScrollView {
             if (live) app.liveThoughtsOpen = open;
             // The header stays under the finger: what's below moves, not what's above.
             follow = false;
-        });
+        }, this::copy);
         if (!live) {
             box.setNotes(m.noteChanges(), !m.thoughts().isEmpty());
             box.setState(false, m.thoughtTime(), "");
-            Markup.show(box.text, renderer.thoughts(m.thoughts()));
+            renderer.thoughts(box.text, m.thoughts());
         }
-        CodeBlock.onCopy(box.text, this::copy);
         return box;
     }
 

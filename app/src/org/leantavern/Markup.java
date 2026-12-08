@@ -24,7 +24,7 @@ final class Markup {
     private Markup() {}
 
     private static final int ITALIC = 1, BOLD = 2, QUOTE = 4, CODE = 8, HIDDEN = 16;
-    private static final float PARAGRAPH_GAP_SIZE = 0.35f;
+    static final float PARAGRAPH_GAP_SIZE = 0.35f;
     private static final float[] HEADING_SIZES = {1.5f, 1.3f, 1.15f, 1.05f, 1f, 1f};
     private static final int MAX_DEPTH = 3;
 
@@ -51,6 +51,38 @@ final class Markup {
         }
         inline(out, text.substring(prose), live);
         return out.build();
+    }
+
+    /** A piece of text from {@link #cut}: {@code [from, to)}, after {@code breaks} line ends. */
+    record Cut(int from, int to, int breaks) {}
+
+    /**
+     * Cuts text at line ends outside code blocks into pieces of at least {@code size}, the line ends
+     * between them left out. A cut depends only on the text before it, so text that grows keeps its
+     * cuts. Lines format on their own, so the pieces format as the whole text does.
+     */
+    static List<Cut> cut(String text, int size) {
+        List<Cut> cuts = new ArrayList<>();
+        int start = 0, breaks = 0;
+        for (int at = 0; at < text.length(); ) {
+            String fence = fence(text, at);
+            int end = lineEnd(text, at);
+            if (fence != null) {
+                while (end < text.length() && !closes(text, end, fence)) end = lineEnd(text, end);
+                end = lineEnd(text, end);
+            }
+            at = end;
+            int next = end;
+            while (next < text.length() && text.charAt(next) == '\n') next++;
+            if (end - start < size || next == text.length()) continue;
+            int stop = end;
+            while (stop > start && text.charAt(stop - 1) == '\n') stop--;
+            cuts.add(new Cut(start, stop, breaks));
+            breaks = next - stop;
+            start = at = next;
+        }
+        cuts.add(new Cut(start, text.length(), breaks));
+        return cuts;
     }
 
     private static void inline(Out out, String text, boolean live) {
@@ -103,7 +135,7 @@ final class Markup {
             out.spanUnder(under, new RelativeSizeSpan(HEADING_SIZES[level - 1]), start, out.length());
             return;
         }
-        int bullet = bullet(body);
+        int bullet = bullet(body, live);
         if (bullet >= 0) {
             block(out, body.substring(bullet + 2) + end, live);
             out.span(new BlockSpans.Bullet(Math.min(bullet / 2, MAX_DEPTH)), start, out.length());
@@ -156,14 +188,15 @@ final class Markup {
 
     /**
      * Where a {@code - }, {@code + } or {@code * } list marker starts, else -1. A {@code * } needs
-     * the stars after it to pair up: else it opens {@code * an action *}.
+     * the stars after it to pair up: else it opens {@code * an action *}. Not on a line still being
+     * written, where each star would flip the whole line between the two.
      */
-    private static int bullet(String line) {
+    private static int bullet(String line, boolean live) {
         int at = 0;
         while (at < line.length() && line.charAt(at) == ' ') at++;
         if (at + 1 >= line.length() || line.charAt(at + 1) != ' ') return -1;
         char mark = line.charAt(at);
-        if (mark == '*') return line.chars().skip(at + 1).filter(ch -> ch == '*').count() % 2 == 0 ? at : -1;
+        if (mark == '*') return live || line.chars().skip(at + 1).filter(ch -> ch == '*').count() % 2 == 0 ? at : -1;
         return mark == '-' || mark == '+' ? at : -1;
     }
 

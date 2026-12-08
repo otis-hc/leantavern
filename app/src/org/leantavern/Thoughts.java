@@ -29,7 +29,7 @@ final class Thoughts extends LinearLayout {
     private static final Pattern GLUED = Pattern.compile("(?<=[.!?:)])(\\*\\*[^*\\n]{1,100}\\*\\*)(?=\\n|$)");
     private static final Pattern GAPS = Pattern.compile("\\n{3,}");
 
-    final TextView text;
+    final Pieces text;
     private final TextView title;
     private final View body;
     private final LinearLayout notesBox;
@@ -44,9 +44,10 @@ final class Thoughts extends LinearLayout {
      * and the tidied text on screen. It's put there only while open.
      */
     private String liveTidy, shownTidy;
-    private CharSequence live;
+    private List<Pieces.Piece> live;
 
-    Thoughts(Context c, boolean open, Consumer<Boolean> toggled) {
+    /** {@code copy}: takes a code block's code when its copy icon is tapped. */
+    Thoughts(Context c, boolean open, Consumer<Boolean> toggled, Consumer<String> copy) {
         super(c);
         setOrientation(VERTICAL);
         this.open = open;
@@ -64,7 +65,11 @@ final class Thoughts extends LinearLayout {
         notesBox = Ui.column(c);
         notesBox.setVisibility(GONE);
         inside.addView(notesBox, Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
-        text = textView(c);
+        text = new Pieces(c, () -> {
+            TextView t = textView(c);
+            CodeBlock.onCopy(t, copy);
+            return t;
+        });
         inside.addView(text, Ui.fill());
         row.addView(inside, Ui.margins(c, Ui.weight(1), 12, 5, 0, 5));
         row.setVisibility(open ? VISIBLE : GONE);
@@ -94,7 +99,7 @@ final class Thoughts extends LinearLayout {
     }
 
     /** The reasoning so far of a reply being written; {@code rendered} may be null. */
-    void setLive(String tidy, CharSequence rendered) {
+    void setLive(String tidy, List<Pieces.Piece> rendered) {
         liveTidy = tidy;
         live = rendered;
         if (open) showLive();
@@ -103,7 +108,11 @@ final class Thoughts extends LinearLayout {
     private void showLive() {
         if (liveTidy == null || liveTidy.equals(shownTidy)) return;
         shownTidy = liveTidy;
-        Markup.show(text, live != null ? live : Markup.format(liveTidy, true));
+        if (live != null) {
+            text.show(live);
+        } else {
+            text.show(liveTidy, true);
+        }
     }
 
     /**
