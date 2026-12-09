@@ -1,21 +1,19 @@
-//! A running summary of the chat: every so often the messages it doesn't cover yet, except the
-//! newest few, are folded into it. The prompt then carries the summary, and can leave out the
-//! messages it covers.
+//! A running summary of the chat: every so often it's rewritten to also cover what came since,
+//! and the prompt carries it.
 
 use crate::api::{ChatMessage, Role};
 use crate::model::Message;
 use crate::prompt::count_tokens;
 use serde::{Deserialize, Serialize};
-use std::fmt::Write;
 
-/// How much chat one pass reads: a long chat summarized for the first time takes several.
-pub(crate) const PASS_TOKENS: usize = 12_000;
+/// Room kept free in a raw request's budget, for what the token estimate misses.
+const PADDING: usize = 64;
 
-pub(crate) const DEFAULT_PROMPT: &str = "You keep the running summary of a roleplay between \
-{{char}} and {{user}}. Rewrite the summary so it also covers the new messages. Keep what the story \
-needs later: who is who, relationships, promises and secrets, injuries and items, where everyone \
-is, and the threads still open. Leave out small talk and wording. Write plain prose in the past \
-tense, under {{words}} words. Reply with the summary only.";
+pub(crate) const DEFAULT_PROMPT: &str = "Summarize the story between {{char}} and {{user}} so \
+far. If there is a summary already, build on it and add what's new. Keep what the story needs \
+later: who is who, relationships, promises and secrets, injuries and items, where everyone is, and \
+the threads still open. Leave out small talk and wording. Write plain prose in the past tense, \
+under {{words}} words. Reply with the summary only.";
 pub(crate) const DEFAULT_TEMPLATE: &str = "[Summary of the story so far: {{summary}}]";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,61 +43,85 @@ pub(crate) fn current(history: &[Message], base: &str) -> Summary {
         })
 }
 
-/// The messages a summary of `history` still has to take in, leaving the newest `keep` out.
-/// Hidden messages are skipped, as the prompt skips them.
-pub(crate) fn pending<'a>(
+/// Whether an automatic update is due: `every` messages or `every_words` words came after
+/// `summary` (0 turns that trigger off).
+pub(crate) fn due(
+    history: &[Message],
+    summary: &Summary,
+    every: usize,
+    every_words: usize,
+) -> bool {
+    let since = history.iter().filter(|m| m.id > summary.through);
+    let (messages, words) = since.fold((0_usize, 0_usize), |(n, w), m| {
+        (n.saturating_add(1), w.saturating_add(word_count(m.text())))
+    });
+    (every > 0 && messages >= every) || (every_words > 0 && words >= every_words)
+}
+
+fn word_count(text: &str) -> usize {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty())
+        .count()
+}
+
+/// Where a summary written now is kept: on the message before the newest (the only one, in a chat
+/// of one), or on the newest if `summary` is kept there already.
+pub(crate) fn anchor<'a>(history: &'a [Message], summary: &Summary) -> Option<&'a Message> {
+    let newest = history.last()?;
+    let before_newest = history
+        .get(history.len().saturating_sub(2))
+        .unwrap_or(newest);
+    Some(if newest.id == summary.through {
+        newest
+    } else {
+        before_newest
+    })
+}
+
+/// The raw request: `instruction` (macros filled), then the summary and the messages after it,
+/// oldest first, as many as fit `budget` tokens and at most `max` (0: no limit). The newest
+/// message, hidden and empty ones are left out. Also returns the last message taken; `None` when
+/// none is.
+pub(crate) fn raw<'a>(
     history: &'a [Message],
     summary: &Summary,
-    keep: usize,
-) -> Vec<&'a Message> {
-    let mut open: Vec<&Message> = history
+    instruction: String,
+    budget: usize,
+    max: usize,
+) -> Option<(Vec<ChatMessage>, &'a Message)> {
+    let older = history.split_last().map_or(&[][..], |(_, rest)| rest);
+    let previous = summary.text.trim();
+    let mut tokens = count_tokens(&instruction)
+        .saturating_add(count_tokens(previous))
+        .saturating_add(PADDING);
+    let mut parts: Vec<String> = Vec::new();
+    if !previous.is_empty() {
+        parts.push(previous.to_owned());
+    }
+    let open = older
         .iter()
-        .filter(|m| !m.is_system && m.id > summary.through)
-        .collect();
-    open.truncate(open.len().saturating_sub(keep));
-    open
-}
-
-/// One pass's share of `pending`, oldest first, up to [`PASS_TOKENS`] (and at least one message).
-pub(crate) fn batch<'a>(pending: &[&'a Message]) -> Vec<&'a Message> {
-    let mut tokens = 0_usize;
-    let mut out = Vec::new();
-    for &m in pending {
-        tokens = tokens.saturating_add(count_tokens(m.text()));
-        if tokens > PASS_TOKENS && !out.is_empty() {
+        .filter(|m| m.id > summary.through && !m.is_system && !m.text().is_empty());
+    let mut last = None;
+    for (taken, m) in open.enumerate() {
+        let entry = format!("{}:\n{}", m.name, m.text());
+        tokens = tokens.saturating_add(count_tokens(&entry));
+        if tokens > budget || (max > 0 && taken >= max) {
             break;
         }
-        out.push(m);
+        parts.push(entry);
+        last = Some(m);
     }
-    out
-}
-
-/// The request folding `batch` into `summary`; `instruction` has its macros filled.
-pub(crate) fn request(
-    instruction: String,
-    summary: &Summary,
-    batch: &[&Message],
-) -> Vec<ChatMessage> {
-    let mut content = String::from("Summary so far:\n");
-    content.push_str(if summary.text.trim().is_empty() {
-        "(none yet)"
-    } else {
-        summary.text.trim()
-    });
-    content.push_str("\n\nNew messages:");
-    for m in batch {
-        let _ = write!(content, "\n\n{}: {}", m.name, m.text());
-    }
-    vec![
+    let messages = vec![
         ChatMessage {
             role: Role::System,
             content: instruction,
         },
         ChatMessage {
             role: Role::User,
-            content,
+            content: parts.join("\n\n"),
         },
-    ]
+    ];
+    Some((messages, last?))
 }
 
 #[cfg(test)]
@@ -108,34 +130,53 @@ mod tests {
     use rand::RngExt;
 
     #[test]
-    fn the_newest_and_hidden_messages_wait_and_passes_stay_bounded() {
+    fn a_raw_request_takes_what_came_since_but_the_newest_within_its_limits() {
         let mut rng = rand::rng();
         let history: Vec<Message> = (1..rng.random_range(10..40))
             .map(|id| Message {
                 id,
+                name: "N".into(),
                 is_system: rng.random_ratio(1, 5),
-                swipes: vec!["word ".repeat(rng.random_range(1..3000))],
+                swipes: vec!["word ".repeat(rng.random_range(1..300))],
                 ..Default::default()
             })
             .collect();
-        let through = rng.random_range(0..5);
-        let keep = rng.random_range(0..5);
         let summary = Summary {
-            text: String::new(),
-            through,
+            text: "before".into(),
+            through: rng.random_range(0..5),
         };
-        let open = pending(&history, &summary, keep);
-        let visible: Vec<i64> = history
+        let max = rng.random_range(0..8);
+        let budget = rng.random_range(500..5000);
+        let open: Vec<&Message> = history
+            .split_last()
+            .unwrap()
+            .1
             .iter()
-            .filter(|m| !m.is_system && m.id > through)
-            .map(|m| m.id)
+            .filter(|m| !m.is_system && m.id > summary.through)
             .collect();
-        let expected = visible.get(..visible.len().saturating_sub(keep)).unwrap();
-        assert_eq!(open.iter().map(|m| m.id).collect::<Vec<_>>(), expected);
+        let fixed = count_tokens("sum") + count_tokens("before") + PADDING;
+        let fitting = open
+            .iter()
+            .scan(fixed, |tokens, m| {
+                *tokens += count_tokens(&format!("N:\n{}", m.text()));
+                (*tokens <= budget).then_some(m.id)
+            })
+            .take(if max == 0 { usize::MAX } else { max })
+            .collect::<Vec<_>>();
 
-        let first = batch(&open);
-        assert_eq!(first.is_empty(), open.is_empty());
-        let tokens: usize = first.iter().map(|m| count_tokens(m.text())).sum();
-        assert!(first.len() == 1 || tokens <= PASS_TOKENS, "{tokens}");
+        let request = raw(&history, &summary, "sum".into(), budget, max);
+        assert_eq!(request.as_ref().map(|(_, m)| m.id), fitting.last().copied());
+        if let Some((messages, _)) = request {
+            let body = &messages.last().unwrap().content;
+            assert!(body.starts_with("before\n\nN:\n"));
+            assert_eq!(body.matches("N:\n").count(), fitting.len());
+        }
+
+        let since = history.iter().filter(|m| m.id > summary.through);
+        let words: usize = since.clone().map(|m| word_count(m.text())).sum();
+        let count = since.count();
+        assert!(due(&history, &summary, count, 0) && !due(&history, &summary, count + 1, 0));
+        assert!(due(&history, &summary, 0, words) && !due(&history, &summary, 0, words + 1));
+        assert!(!due(&history, &summary, 0, 0));
     }
 }

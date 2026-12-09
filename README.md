@@ -20,8 +20,10 @@ interface is drawn with plain Android views.
 
 Built in, with no third-party code (the cubes icon):
 
-- **Summarize**: every few messages, the older ones are folded into a running summary that the
-  prompt carries in their place. The newest messages are always sent as they are.
+- **Summarize**: every few messages (or words), a running summary is rewritten to cover what
+  came since, and the prompt carries it: after the main prompt, before it, or in the chat at a
+  depth. It's written from only the new messages, or from the chat's whole prompt. Pause it, edit
+  it, or step back to the previous one.
 - **D&D Dice**: *Roll dice* in the message box's menu rolls 1–4 dice from the app's cryptographic
   generator. Optionally, every request carries a fresh roll (`[Random roll: 7/20]`) for the AI to
   use when an outcome comes down to chance.

@@ -321,7 +321,7 @@ impl Engine {
         let store = self.store();
         let instruction =
             Config::load(&store)?.text(a.subject.key(), a.subject.default_instruction());
-        let request = generation::side_request(&store, a.chat_id, &instruction);
+        let request = generation::side_request(&store, a.chat_id, &instruction, true);
         drop(store);
         let (backend, messages, sampling) = request?;
         let mut text = Zeroizing::new(String::new());

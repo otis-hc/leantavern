@@ -62,6 +62,8 @@ pub(crate) struct Scan<'a> {
     /// Newest first, "Name: text" when names are included.
     pub(crate) messages: &'a [String],
     pub(crate) sources: &'a [(Source, &'a str)],
+    /// Prompt text scanned along with the chat, at any depth.
+    pub(crate) injects: &'a [String],
     /// "normal", "continue" or "swipe".
     pub(crate) trigger: &'a str,
     pub(crate) character: &'a str,
@@ -218,6 +220,10 @@ impl Buffer<'_> {
                 text.push_str(JOINER);
                 text.push_str(value);
             }
+        }
+        for inject in self.scan.injects {
+            text.push_str(JOINER);
+            text.push_str(inject);
         }
         if state != State::MinActivations {
             for r in &self.recurse {
@@ -902,6 +908,7 @@ mod tests {
             settings: &settings,
             messages: &[],
             sources: &[],
+            injects: &[],
             trigger: "normal",
             character: "",
             tags: &[],
@@ -978,6 +985,7 @@ mod tests {
                     settings: set,
                     messages: &messages,
                     sources: &[],
+                    injects: &[],
                     trigger: "normal",
                     character: "",
                     tags: &[],
@@ -1018,6 +1026,7 @@ mod tests {
                     settings: &set,
                     messages: &messages,
                     sources: &[],
+                    injects: &[],
                     trigger: "normal",
                     character: "",
                     tags: &[],

@@ -260,7 +260,7 @@ impl Engine {
     pub(crate) fn refuse_under_reply(&self, method: &str, args: &Value) -> Result<()> {
         if !matches!(
             method,
-            "ext.summary.set" | "ext.summary.reset" | "store.scan" | "backup.create"
+            "ext.summary.set" | "ext.summary.restore" | "store.scan" | "backup.create"
         ) {
             return Ok(());
         }
@@ -431,15 +431,23 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
     if a.mode == Mode::Swipe {
         history.pop();
     }
-    let lore = lore(store, &s, &character, &persona, &history, a, true)?;
+    let extensions = ext::prompt(store, &s, a.chat_id, &history, a.mode == Mode::Continue)?;
+    let (lore, timed) = lore(
+        store,
+        &s,
+        &character,
+        &persona,
+        &history,
+        &extensions.scan,
+        a,
+    )?;
+    store.set_timed(a.chat_id, &timed)?;
     let warning = lore
         .overflow_warning
         .then(|| "World info budget reached.".to_owned());
-    let extensions = ext::prompt(store, &s, a.chat_id, &history, a.mode == Mode::Continue)?;
-    history.retain(|m| m.id > extensions.covered);
     let prompts = prompts(&s);
     let input = prompt::Input {
-        inserts: &extensions.inserts,
+        extensions: &extensions,
         ..input(&s, &character, &persona, &history, &lore, &prompts, a.mode)
     };
     let reply_tokens = input.reply_tokens;
@@ -478,7 +486,9 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
 /// Tokens the prompts take in `chat_id` (0: none open, only the prompt manager's), before any chat
 /// message. Reads only: the chat's timed lore effects stay as they are.
 pub(crate) fn prompt_tokens(store: &Store, chat_id: i64) -> Result<usize> {
-    next_prompt(store, chat_id, |input| Ok(prompt::prompt_tokens(input)))
+    next_prompt(store, chat_id, true, |input| {
+        Ok(prompt::prompt_tokens(input))
+    })
 }
 
 /// Tokens by prompt for the next message in `chat_id` (0: none open), as [`prompt::breakdown`].
@@ -487,28 +497,31 @@ pub(crate) fn prompt_breakdown(
     chat_id: i64,
     ids: &[String],
 ) -> Result<prompt::Breakdown> {
-    next_prompt(store, chat_id, |input| prompt::breakdown(input, ids))
+    next_prompt(store, chat_id, true, |input| prompt::breakdown(input, ids))
 }
 
 /// The prompt for the next message in `chat_id`, with `instruction` (macros filled) after it, for
-/// a one-off request on the chat's connection. Reads only, like [`prompt_breakdown`].
+/// a one-off request on the chat's connection; World Info only `with_lore`. Reads only, like
+/// [`prompt_breakdown`].
 pub(crate) fn side_request(
     store: &Store,
     chat_id: i64,
     instruction: &str,
+    with_lore: bool,
 ) -> Result<(api::Backend, Vec<ChatMessage>, Sampling)> {
     if chat_id == 0 {
         return Err(Error::Invalid("open a chat first".into()));
     }
     let backend = config::backend(store)?;
     let s = Config::load(store)?;
-    let (mut messages, reply_tokens, instruction) = next_prompt(store, chat_id, |input| {
-        Ok((
-            prompt::build(input)?,
-            input.reply_tokens,
-            prompt::macros(instruction, &input.character.name, &input.persona.name),
-        ))
-    })?;
+    let (mut messages, reply_tokens, instruction) =
+        next_prompt(store, chat_id, with_lore, |input| {
+            Ok((
+                prompt::build(input)?,
+                input.reply_tokens,
+                prompt::macros(instruction, &input.character.name, &input.persona.name),
+            ))
+        })?;
     messages.push(ChatMessage {
         role: api::Role::System,
         content: instruction,
@@ -516,11 +529,12 @@ pub(crate) fn side_request(
     Ok((backend, messages, sampling(&s, reply_tokens)))
 }
 
-/// Hands `f` the input of the next message's prompt in `chat_id`, without changing anything: the
-/// chat's timed lore effects stay as they are.
+/// Hands `f` the input of the next message's prompt in `chat_id`, World Info only `with_lore`,
+/// without changing anything: the chat's timed lore effects stay as they are.
 fn next_prompt<T>(
     store: &Store,
     chat_id: i64,
+    with_lore: bool,
     f: impl FnOnce(&prompt::Input<'_>) -> Result<T>,
 ) -> Result<T> {
     let s = Config::load(store)?;
@@ -529,26 +543,41 @@ fn next_prompt<T>(
         chat_id,
         mode: Mode::New,
     };
-    let (character, mut history, lore) = if chat_id == 0 {
-        (
-            Character::default(),
-            Vec::new(),
-            world::Activated::default(),
-        )
+    let (character, history) = if chat_id == 0 {
+        (Character::default(), Vec::new())
     } else {
         let character = store.character(store.chat_character(chat_id)?)?;
-        let history = store.messages(chat_id, HISTORY, 0)?;
-        let lore = lore(store, &s, &character, &persona, &history, a, false)?;
-        (character, history, lore)
+        (character, store.messages(chat_id, HISTORY, 0)?)
     };
     let extensions = ext::prompt(store, &s, chat_id, &history, false)?;
-    history.retain(|m| m.id > extensions.covered);
+    let lore = if chat_id == 0 || !with_lore {
+        world::Activated::default()
+    } else {
+        lore(
+            store,
+            &s,
+            &character,
+            &persona,
+            &history,
+            &extensions.scan,
+            a,
+        )?
+        .0
+    };
     let prompts = prompts(&s);
     f(&prompt::Input {
-        inserts: &extensions.inserts,
+        extensions: &extensions,
         ..input(&s, &character, &persona, &history, &lore, &prompts, a.mode)
     })
 }
+
+static NO_EXTENSIONS: ext::Prompted = ext::Prompted {
+    inserts: Vec::new(),
+    before_main: Vec::new(),
+    after_main: Vec::new(),
+    scan: Vec::new(),
+    summary: String::new(),
+};
 
 /// The prompt builder's input from the settings and what was read for this chat.
 fn input<'a>(
@@ -587,23 +616,23 @@ fn input<'a>(
         continue_prefill: s.flag("openai.continue_prefill", false),
         continue_postfix: &prompts.postfix,
         context_tokens: context_tokens(s),
-        reply_tokens: s.count("openai.max_tokens", 300, 0, 1_048_576),
+        reply_tokens: reply_tokens(s),
         continue_last: mode == Mode::Continue,
-        inserts: &[],
+        extensions: &NO_EXTENSIONS,
     }
 }
 
 /// The World Info activated for this generation: persona, character and global lore, each book
-/// once. With `save`, the chat's timed effects move on.
+/// once, scanning `injects` along with the chat. Also returns the chat's timed effects, moved on.
 fn lore(
     store: &Store,
     s: &Config,
     character: &Character,
     persona: &Persona,
     history: &[Message],
+    injects: &[String],
     a: Generate,
-    save: bool,
-) -> Result<world::Activated> {
+) -> Result<(world::Activated, world::Timed)> {
     let global_ids = s.ids("world_info.active");
     let mut global = Vec::new();
     for &book in &global_ids {
@@ -665,6 +694,7 @@ fn lore(
         settings: &settings,
         messages: &messages,
         sources: &sources,
+        injects,
         trigger: match a.mode {
             Mode::New => "normal",
             Mode::Swipe => "swipe",
@@ -685,14 +715,16 @@ fn lore(
     let fill = |text: &str| prompt::macros(text, &character.name, &persona.name);
     let mut timed = store.timed(a.chat_id)?;
     let activated = world::scan(&scan, &books, &mut timed, &fill);
-    if save {
-        store.set_timed(a.chat_id, &timed)?;
-    }
-    Ok(activated)
+    Ok((activated, timed))
+}
+
+/// The reply limit; 0: none sent.
+pub(crate) fn reply_tokens(s: &Config) -> usize {
+    s.count("openai.max_tokens", 300, 0, 1_048_576)
 }
 
 /// The context size; 0 (the default) is unlimited.
-fn context_tokens(s: &Config) -> usize {
+pub(crate) fn context_tokens(s: &Config) -> usize {
     match s.count("openai.max_context", 0, 0, 16_777_216) {
         0 => usize::MAX,
         n => n,

@@ -6,7 +6,7 @@
 //! messages, and branching a chat, need no bookkeeping: another swipe brings its own summary, and
 //! a branch has exactly those of the messages it copies.
 //!
-//! Summaries are written after a reply, on their own small requests.
+//! Summaries are written after a reply, on their own requests.
 
 mod dice;
 mod summary;
@@ -30,11 +30,6 @@ use tokio::task::block_in_place;
 
 /// How long one background request may take.
 const SIDE_TIME: Duration = Duration::from_mins(5);
-/// The most summary passes after one reply: a long chat summarized for the first time catches
-/// up over the next replies.
-const MAX_PASSES: usize = 4;
-/// Where the summary goes: before the oldest message the prompt has room for.
-const HISTORY_START: usize = usize::MAX;
 
 const DEFAULT_DICE_TEMPLATE: &str = "[Random roll: {{roll}}]";
 /// What the extensions keep for one chat beside its messages.
@@ -71,16 +66,44 @@ pub(crate) fn read_marks<'de, D: serde::Deserializer<'de>>(
         .collect())
 }
 
+/// Where the summary goes in the prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Only where `{{summary}}` is written.
+    Nowhere,
+    BeforeMain,
+    AfterMain,
+    /// Among the chat messages, this many from the end.
+    Depth(usize),
+}
+
+/// How the summary request is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Builder {
+    /// The summary and the messages after it.
+    Raw,
+    /// The chat's whole prompt (World Info only `with_lore`), the summary prompt last.
+    Classic { with_lore: bool },
+}
+
 /// `ext.summary.*`.
 struct SummarySettings {
     on: bool,
+    /// No automatic updates; the summary still goes into the prompt.
+    paused: bool,
+    builder: Builder,
+    /// Update after this many messages, or words; 0: not by that.
     every: usize,
-    /// The newest messages a summary never takes in. At least two: a swipe still sees the
-    /// message it answers.
-    keep: usize,
+    every_words: usize,
     words: usize,
-    /// Leave the messages the summary covers out of the prompt.
-    trim: bool,
+    /// The summary's response limit; 0: the chat's.
+    reply_tokens: usize,
+    /// The most messages one raw request takes in; 0: as many as fit.
+    max_messages: usize,
+    place: Place,
+    role: Role,
+    /// World Info also scans the summary.
+    scan: bool,
     prompt: String,
     template: String,
 }
@@ -89,12 +112,40 @@ impl SummarySettings {
     fn load(s: &Config) -> Self {
         Self {
             on: s.flag("ext.summary.enabled", false),
-            every: s.count("ext.summary.every", 10, 1, 1000),
-            keep: s.count("ext.summary.keep", 6, 2, 1000),
-            words: s.count("ext.summary.words", 250, 20, 5000),
-            trim: s.flag("ext.summary.trim", true),
+            paused: s.flag("ext.summary.paused", false),
+            builder: match s.text("ext.summary.builder", "raw").as_str() {
+                "classic" => Builder::Classic {
+                    with_lore: !s.flag("ext.summary.skip_lore", false),
+                },
+                _ => Builder::Raw,
+            },
+            every: s.count("ext.summary.every", 10, 0, 250),
+            every_words: s.count("ext.summary.every_words", 0, 0, 10_000),
+            words: s.count("ext.summary.words", 200, 25, 1000),
+            reply_tokens: s.count("ext.summary.reply_tokens", 0, 0, 4096),
+            max_messages: s.count("ext.summary.max_messages", 0, 0, 250),
+            place: match s.text("ext.summary.position", "after").as_str() {
+                "none" => Place::Nowhere,
+                "before" => Place::BeforeMain,
+                "depth" => Place::Depth(s.count("ext.summary.depth", 2, 0, 9999)),
+                _ => Place::AfterMain,
+            },
+            role: match s.text("ext.summary.role", "system").as_str() {
+                "user" => Role::User,
+                "assistant" => Role::Assistant,
+                _ => Role::System,
+            },
+            scan: s.flag("ext.summary.scan", false),
             prompt: s.text("ext.summary.prompt", summary::DEFAULT_PROMPT),
             template: s.text("ext.summary.template", summary::DEFAULT_TEMPLATE),
+        }
+    }
+
+    /// The summary request's response limit; 0: none sent.
+    fn reply_tokens(&self, s: &Config) -> usize {
+        match self.reply_tokens {
+            0 => generation::reply_tokens(s),
+            n => n,
         }
     }
 }
@@ -121,12 +172,17 @@ fn side_backend(store: &Store, s: &Config) -> Result<api::Backend> {
     config::backend_for(store, &s.text("ext.side_profile", ""))
 }
 
-/// What the extensions bring to a reply's prompt.
+/// What the extensions bring to a reply's prompt, as it is (no macros).
 #[derive(Debug, Default)]
 pub(crate) struct Prompted {
+    /// Placed among the chat messages, this many from the end.
     pub(crate) inserts: Vec<(usize, ChatMessage)>,
-    /// Messages up to this one stay out of the prompt: the summary tells them. 0: none.
-    pub(crate) covered: i64,
+    pub(crate) before_main: Vec<ChatMessage>,
+    pub(crate) after_main: Vec<ChatMessage>,
+    /// Scanned by World Info along with the chat.
+    pub(crate) scan: Vec<String>,
+    /// What `{{summary}}` stands for.
+    pub(crate) summary: String,
 }
 
 /// What the extensions add to the next prompt in `chat_id` (0: none), after `history` (the
@@ -148,14 +204,25 @@ pub(crate) fn prompt(
         content,
     };
     let mut out = Prompted::default();
-    let summary = SummarySettings::load(s);
+    let set = SummarySettings::load(s);
     let current = summary::current(history, &state.summary);
-    if summary.on && !current.text.trim().is_empty() {
-        let text = summary.template.replace("{{summary}}", current.text.trim());
-        out.inserts.push((HISTORY_START, system(text)));
-        if summary.trim {
-            out.covered = current.through;
+    let text = current.text.trim();
+    if set.on && !text.is_empty() {
+        let content = set.template.replace("{{summary}}", text);
+        if set.scan {
+            out.scan.push(content.clone());
         }
+        let m = ChatMessage {
+            role: set.role,
+            content,
+        };
+        match set.place {
+            Place::Nowhere => {}
+            Place::BeforeMain => out.before_main.push(m),
+            Place::AfterMain => out.after_main.push(m),
+            Place::Depth(depth) => out.inserts.push((depth, m)),
+        }
+        text.clone_into(&mut out.summary);
     }
     if let Some(dice) = DiceSettings::load(s).filter(|_| !continuing) {
         let rolls = dice::roll(dice.sides, dice.count)?;
@@ -191,8 +258,8 @@ pub(crate) fn handle(store: &Store, method: &str, args: &Value) -> Result<Value>
             store.atomic(|| set_summary(store, chat_id, text.trim()))?;
             Value::Null
         }
-        "ext.summary.reset" => {
-            store.atomic(|| reset_summary(store, chat_id))?;
+        "ext.summary.restore" => {
+            store.atomic(|| restore_summary(store, chat_id))?;
             Value::Null
         }
         "ext.notice.clear" => {
@@ -217,12 +284,38 @@ fn view(store: &Store, chat_id: i64) -> Result<Value> {
     }))
 }
 
-/// Rewrites the summary the prompt carries; a chat not summarized yet keeps it apart, covering no
-/// message.
+/// Keeps `text` as the summary as of now (see [`summary::anchor`]); an empty chat keeps it
+/// apart, covering no message.
 fn set_summary(store: &Store, chat_id: i64, text: &str) -> Result<()> {
     let mut history = store.messages(chat_id, generation::HISTORY, 0)?;
+    let current = summary::current(&history, "");
+    let at = summary::anchor(&history, &current).map(|m| m.id);
+    keep_summary(store, chat_id, &mut history, at, text)
+}
+
+/// Drops the summary the prompt carries, so the one before it is back. Repeated, it clears them
+/// all.
+fn restore_summary(store: &Store, chat_id: i64) -> Result<()> {
+    let mut history = store.messages(chat_id, generation::HISTORY, 0)?;
     let through = summary::current(&history, "").through;
-    if let Some(m) = history.iter_mut().find(|m| through != 0 && m.id == through)
+    keep_summary(
+        store,
+        chat_id,
+        &mut history,
+        (through != 0).then_some(through),
+        "",
+    )
+}
+
+/// Keeps `text` on message `at`'s shown swipe, or, without one, apart from the messages.
+fn keep_summary(
+    store: &Store,
+    chat_id: i64,
+    history: &mut [Message],
+    at: Option<i64>,
+    text: &str,
+) -> Result<()> {
+    if let Some(m) = history.iter_mut().find(|m| Some(m.id) == at)
         && let Some(mark) = m.mark_mut(m.swipe_id)
     {
         text.clone_into(&mut mark.summary);
@@ -230,21 +323,6 @@ fn set_summary(store: &Store, chat_id: i64, text: &str) -> Result<()> {
     }
     let mut state = store.extensions(chat_id)?;
     text.clone_into(&mut state.summary);
-    store.set_extensions(chat_id, &state)
-}
-
-/// Forgets every summary in the chat, on every swipe: the next one starts from the beginning.
-fn reset_summary(store: &Store, chat_id: i64) -> Result<()> {
-    for mut m in store.messages(chat_id, usize::MAX, 0)? {
-        if m.marks.iter().any(|k| !k.summary.is_empty()) {
-            for mark in &mut m.marks {
-                mark.summary.clear();
-            }
-            store.save_message(&m)?;
-        }
-    }
-    let mut state = store.extensions(chat_id)?;
-    state.summary.clear();
     store.set_extensions(chat_id, &state)
 }
 
@@ -269,7 +347,7 @@ struct Text {
     text: String,
 }
 
-/// What runs after a reply: a summary pass, when it's due. What fails is noted on the chat for the
+/// What runs after a reply: a summary update, when it's due. What fails is noted on the chat for the
 /// Extensions drawer, never shown as the reply's error.
 pub(crate) async fn after_reply(store: &Mutex<Store>, log: &Log, chat_id: i64) {
     let notice = match summarize(store, log, chat_id, false).await {
@@ -321,74 +399,78 @@ impl Anchor {
     }
 }
 
-/// Folds the messages the summary doesn't cover yet into it, once enough of them wait (with
-/// `now`, any). Returns whether it changed.
+/// Rewrites the summary to cover what came since, once that's due (with `now`, right away).
+/// Returns whether it changed.
 pub(crate) async fn summarize(
     store: &Mutex<Store>,
     log: &Log,
     chat_id: i64,
     now: bool,
 ) -> Result<bool> {
-    let mut changed = false;
-    for _ in 0..MAX_PASSES {
-        let Some(pass) = block_in_place(|| summary_pass(&lock(store), chat_id, now))? else {
-            break;
-        };
-        let text = side_reply(&pass.backend, &pass.messages, log).await?;
-        if text.is_empty() {
-            return Err(Error::Invalid("the summary came back empty".into()));
-        }
-        let saved = block_in_place(|| {
-            let store = lock(store);
-            store.atomic(|| fold(&store, chat_id, &pass, &text))
-        })?;
-        if !saved {
-            break;
-        }
-        changed = true;
+    let Some(pass) = block_in_place(|| summary_pass(&lock(store), chat_id, now))? else {
+        return Ok(false);
+    };
+    let text = side_reply(&pass.backend, &pass.messages, pass.max_tokens, log).await?;
+    if text.is_empty() {
+        return Err(Error::Invalid("the summary came back empty".into()));
     }
-    Ok(changed)
+    block_in_place(|| {
+        let store = lock(store);
+        store.atomic(|| fold(&store, chat_id, &pass, &text))
+    })
 }
 
-/// One summary pass's request.
+/// One summary update's request.
 struct Pass {
     backend: api::Backend,
     messages: Vec<ChatMessage>,
+    max_tokens: Option<u32>,
     /// The summary it started from.
     from: Summary,
-    /// The last message it takes in, where the new summary goes.
+    /// Where the new summary goes: the last message it covers.
     through: Anchor,
 }
 
 fn summary_pass(store: &Store, chat_id: i64, now: bool) -> Result<Option<Pass>> {
     let s = Config::load(store)?;
     let set = SummarySettings::load(&s);
-    if !set.on && !now {
+    if !now && (!set.on || set.paused) {
         return Ok(None);
     }
     let state = store.extensions(chat_id)?;
     let history = store.messages(chat_id, generation::HISTORY, 0)?;
     let from = summary::current(&history, &state.summary);
-    let pending = summary::pending(&history, &from, set.keep);
-    if pending.len() < if now { 1 } else { set.every } {
+    if !now && !summary::due(&history, &from, set.every, set.every_words) {
         return Ok(None);
     }
-    let batch = summary::batch(&pending);
-    let Some(through) = batch.last().map(|m| Anchor::of(m)) else {
-        return Ok(None);
+    let instruction = set.prompt.replace("{{words}}", &set.words.to_string());
+    let reply_tokens = set.reply_tokens(&s);
+    let (messages, through) = if let Builder::Classic { with_lore } = set.builder {
+        let Some(through) = summary::anchor(&history, &from) else {
+            return Ok(None);
+        };
+        let (_, messages, _) = generation::side_request(store, chat_id, &instruction, with_lore)?;
+        (messages, through)
+    } else {
+        let budget = generation::context_tokens(&s).saturating_sub(reply_tokens);
+        let instruction = filled(store, chat_id, &instruction)?;
+        let Some(request) = summary::raw(&history, &from, instruction, budget, set.max_messages)
+        else {
+            return Ok(None);
+        };
+        request
     };
-    let instruction =
-        filled(store, chat_id, &set.prompt)?.replace("{{words}}", &set.words.to_string());
     Ok(Some(Pass {
         backend: side_backend(store, &s)?,
-        messages: summary::request(instruction, &from, &batch),
+        messages,
+        max_tokens: (reply_tokens > 0).then(|| u32::try_from(reply_tokens).unwrap_or(u32::MAX)),
         from,
-        through,
+        through: Anchor::of(through),
     }))
 }
 
-/// Saves the summary a pass made on the last message it read, unless the chat changed under it
-/// meanwhile: that message gone or swiped, or the summary it started from rewritten or reset.
+/// Saves the summary a pass made on the message it covers through, unless the chat changed under
+/// it meanwhile: that message gone or swiped, or the summary it started from rewritten or dropped.
 /// Returns whether it was saved.
 fn fold(store: &Store, chat_id: i64, pass: &Pass, text: &str) -> Result<bool> {
     let mut history = store.messages(chat_id, generation::HISTORY, 0)?;
@@ -422,9 +504,14 @@ fn filled(store: &Store, chat_id: i64, text: &str) -> Result<String> {
 }
 
 /// One background request, answered whole: its visible text.
-async fn side_reply(backend: &api::Backend, messages: &[ChatMessage], log: &Log) -> Result<String> {
+async fn side_reply(
+    backend: &api::Backend,
+    messages: &[ChatMessage],
+    max_tokens: Option<u32>,
+    log: &Log,
+) -> Result<String> {
     let sampling = Sampling {
-        max_tokens: None,
+        max_tokens,
         stream: false,
         ..Sampling::default()
     };

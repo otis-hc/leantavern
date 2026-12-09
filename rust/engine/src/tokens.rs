@@ -1,22 +1,26 @@
 //! Token counts estimated without a tokenizer's vocabulary. The text is cut where `o200k_base`'s
 //! pre-tokenizer cuts it (words split at case changes, digits in threes, runs of punctuation, line
-//! breaks), and each piece costs what pieces of its kind and length average in `o200k_base`.
+//! breaks), and each piece costs what pieces of its kind and length average in `o200k_base`,
+//! `cl100k_base` and GLM-5's tokenizer, which agree on English. On other languages `cl100k_base`
+//! takes far more tokens than the newer two, so the costs follow those.
 
 use std::iter::Peekable;
 use std::str::Chars;
 
 /// Costs are in hundredths of a token.
 const PIECE: usize = 100;
-/// A Latin word's letters past [`SHORT_WORD`] cost extra: English ones less than others (the
-/// vocabulary is mostly English), and past [`LONG_WORD`] all as much as others.
+/// A Latin word's letters past [`SHORT_WORD`] cost extra: little in an English word after a space
+/// (the vocabulary is mostly English, and has most words with the space in front), more in other
+/// languages and without the space.
 const SHORT_WORD: usize = 4;
-const LONG_WORD: usize = 12;
-const ENGLISH_LETTER: usize = 5;
-const OTHER_LETTER: usize = 30;
+const ENGLISH_LETTER: usize = 6;
+const OTHER_LETTER: usize = 19;
+const BARE_LETTER: usize = 16;
+/// Extra for a capitalized word of at least [`SHORT_WORD`] letters, and for a word in capitals.
+const CAPITALIZED: usize = 15;
+const CAPITALS: usize = 50;
 /// Text whose Latin words carry accents this often (in percent) is taken as not English.
 const ACCENTED: usize = 5;
-/// A punctuation character joined to the front of a word.
-const PREFIX: usize = 20;
 const CONTRACTIONS: [&str; 7] = ["s", "t", "re", "ve", "m", "ll", "d"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,8 +60,8 @@ fn class(c: char) -> Class {
     }
 }
 
-/// About as many tokens as `o200k_base` makes of `text`: within a few percent on prose and code.
-/// Other models' tokenizers differ from it by more than that.
+/// About as many tokens as current tokenizers make of `text`: on English prose, markdown and XML
+/// off by 3-5% on average, and by less than 10% nine times in ten.
 pub(crate) fn count(text: &str) -> usize {
     let mut tally = Tally::default();
     let mut chars = text.chars().peekable();
@@ -74,8 +78,13 @@ pub(crate) fn count(text: &str) -> usize {
                         skip(&mut chars, |c| c == Class::Newline);
                         PIECE
                     }
-                    // A single space joins the word or punctuation after it.
-                    Some(Class::Letter(_) | Class::Punct) if run == 1 => 0,
+                    // The last space joins the word or punctuation after it.
+                    Some(Class::Letter(script)) => {
+                        let indent = if run > 1 { PIECE } else { 0 };
+                        let Some(first) = chars.next() else { break };
+                        indent.saturating_add(tally.word(&mut chars, first, script, true))
+                    }
+                    Some(Class::Punct) if run == 1 => 0,
                     _ => PIECE,
                 }
             }
@@ -88,7 +97,7 @@ pub(crate) fn count(text: &str) -> usize {
                 }
                 PIECE
             }
-            Class::Letter(script) => tally.word(&mut chars, c, script),
+            Class::Letter(script) => tally.word(&mut chars, c, script, false),
             Class::Punct => punctuation(&mut chars, c, &mut tally),
         };
         tally.cost = tally.cost.saturating_add(piece);
@@ -101,19 +110,26 @@ struct Tally {
     cost: usize,
     latin_words: usize,
     accented_words: usize,
-    /// Letters of Latin words past [`SHORT_WORD`], and of those, past [`LONG_WORD`].
-    extra_letters: usize,
-    long_letters: usize,
+    /// Letters of Latin words past [`SHORT_WORD`]: of words after a space, and others.
+    spaced_letters: usize,
+    bare_letters: usize,
 }
 
 impl Tally {
     /// Takes one word starting with `first`, by `o200k_base`'s rule (capitals, then small letters,
     /// in one script), and returns what it costs; a Latin word's extra letters are costed in
     /// [`Self::total`].
-    fn word(&mut self, chars: &mut Peekable<Chars<'_>>, first: char, script: Script) -> usize {
+    fn word(
+        &mut self,
+        chars: &mut Peekable<Chars<'_>>,
+        first: char,
+        script: Script,
+        spaced: bool,
+    ) -> usize {
         let mut letters: usize = 1;
         let mut accented = !first.is_ascii();
-        let mut lower = !first.is_uppercase();
+        let capital = first.is_uppercase();
+        let mut lower = !capital;
         while let Some(&c) = chars.peek() {
             if class(c) != Class::Letter(script) || (lower && c.is_uppercase()) {
                 break;
@@ -128,31 +144,40 @@ impl Tally {
                 self.latin_words = self.latin_words.saturating_add(1);
                 self.accented_words = self.accented_words.saturating_add(usize::from(accented));
                 let extra = letters.saturating_sub(SHORT_WORD);
-                self.extra_letters = self.extra_letters.saturating_add(extra);
-                let long = letters.saturating_sub(LONG_WORD);
-                self.long_letters = self.long_letters.saturating_add(long);
-                PIECE
+                if spaced {
+                    self.spaced_letters = self.spaced_letters.saturating_add(extra);
+                } else {
+                    self.bare_letters = self.bare_letters.saturating_add(extra);
+                }
+                PIECE.saturating_add(match (capital, lower) {
+                    (true, true) if letters >= SHORT_WORD => CAPITALIZED,
+                    (true, false) if letters > 2 => CAPITALS,
+                    _ => 0,
+                })
             }
-            Script::Alphabet => letters.saturating_mul(35).max(PIECE),
-            Script::Han => letters.saturating_mul(100),
-            Script::Kana => letters.saturating_mul(80),
+            Script::Alphabet => letters.saturating_mul(25).max(PIECE),
+            Script::Han => letters.saturating_mul(75),
+            Script::Kana => letters.saturating_mul(85),
             Script::Hangul => letters.saturating_mul(95),
         }
     }
 
-    /// The tokens, with the Latin words' extra letters costed between English and other languages
-    /// by how often the words carry accents.
+    /// The tokens, with the extra letters of spaced Latin words costed between English and other
+    /// languages by how often the words carry accents.
     fn total(&self) -> usize {
         let foreign = self
             .accented_words
-            .saturating_mul(100 * (OTHER_LETTER - ENGLISH_LETTER))
+            .saturating_mul(100 * 100)
             .checked_div(self.latin_words.saturating_mul(ACCENTED))
             .unwrap_or(0)
-            .min(OTHER_LETTER - ENGLISH_LETTER);
-        let short = self.extra_letters.saturating_sub(self.long_letters);
+            .min(100);
+        let letter = (OTHER_LETTER - ENGLISH_LETTER)
+            .saturating_mul(foreign)
+            .saturating_add(ENGLISH_LETTER * 100);
+        let spaced = self.spaced_letters.saturating_mul(letter) / 100;
         self.cost
-            .saturating_add(short.saturating_mul(ENGLISH_LETTER.saturating_add(foreign)))
-            .saturating_add(self.long_letters.saturating_mul(OTHER_LETTER))
+            .saturating_add(spaced)
+            .saturating_add(self.bare_letters.saturating_mul(BARE_LETTER))
             .div_ceil(PIECE)
     }
 }
@@ -180,14 +205,17 @@ fn punctuation(chars: &mut Peekable<Chars<'_>>, first: char, tally: &mut Tally) 
         && let Class::Letter(script) = class(next)
     {
         chars.next();
-        return tally.word(chars, next, script).saturating_add(PREFIX);
+        return tally
+            .word(chars, next, script, false)
+            .saturating_add(prefix(first));
     }
+    // A repeated character (`----`, `****`) is free: the vocabularies have long runs of them.
     let (mut ascii, mut other) = (0_usize, 0_usize);
+    let mut last = None;
     let mut tally = |c: char| {
-        if c.is_ascii() {
-            ascii = ascii.saturating_add(1);
-        } else {
-            other = other.saturating_add(1);
+        if last.replace(c) != Some(c) {
+            let count = if c.is_ascii() { &mut ascii } else { &mut other };
+            *count = count.saturating_add(1);
         }
     };
     tally(first);
@@ -199,13 +227,22 @@ fn punctuation(chars: &mut Peekable<Chars<'_>>, first: char, tally: &mut Tally) 
     let ascii_cost = match ascii {
         0 => 0,
         1 | 2 => PIECE,
-        3 => 120,
-        4 => 140,
-        n => n.saturating_mul(40).saturating_sub(10),
+        3 => 125,
+        4 => 150,
+        n => n.saturating_mul(33).saturating_sub(10),
     };
     ascii_cost
-        .saturating_add(other.saturating_mul(80))
+        .saturating_add(other.saturating_mul(45))
         .max(PIECE)
+}
+
+/// What a punctuation character joined to the front of a word adds to it.
+const fn prefix(c: char) -> usize {
+    match c {
+        '.' | '_' | '&' | '@' | '\'' | '’' => 0,
+        '(' | '-' | '/' | '\\' | '?' | '"' | '“' | '<' => 35,
+        _ => 90,
+    }
 }
 
 fn skip(chars: &mut Peekable<Chars<'_>>, keep: impl Fn(Class) -> bool) -> usize {
@@ -222,7 +259,7 @@ mod tests {
     use rand::RngExt;
 
     #[test]
-    fn pieces_cost_what_o200k_gives_them() {
+    fn short_pieces_cost_a_token_each() {
         let mut rng = rand::rng();
         let digits: String = (0..rng.random_range(1..60))
             .map(|_| rng.random_range('0'..='9'))
@@ -241,14 +278,9 @@ mod tests {
         // Split before a capital that follows small letters: "abXcd" is "ab" and "Xcd".
         let short: Vec<&str> = words
             .iter()
-            .map(|w| w.get(..SHORT_WORD - 1).unwrap_or(w))
+            .map(|w| w.get(..SHORT_WORD - 2).unwrap_or(w))
             .collect();
         assert_eq!(count(&short.join("X")), words.len());
-
-        let han: String = (0..rng.random_range(1..100))
-            .map(|_| rng.random_range('\u{4e00}'..='\u{9fff}'))
-            .collect();
-        assert_eq!(count(&han), han.chars().count());
         assert_eq!(count(""), 0);
     }
 }

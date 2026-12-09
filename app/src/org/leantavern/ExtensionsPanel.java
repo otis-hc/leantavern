@@ -27,10 +27,13 @@ final class ExtensionsPanel implements Shell.Panel {
     private record Text(String key, String title, String builtin, String about, int lines) {}
 
     private static final Text SUMMARY_PROMPT = new Text("ext.summary.prompt", "Summary Prompt", "summary_prompt",
-            "Asks for the new summary. {{char}}, {{user}} and {{words}} are filled in.", 10);
+            "Asks for the summary. {{char}}, {{user}} and {{words}} are filled in.", 10);
     private static final Text SUMMARY_TEMPLATE = new Text("ext.summary.template", "Insertion Template",
-            "summary_template", "How the summary goes into the prompt, before the oldest message sent. "
-                    + "{{summary}} is replaced by the summary.", 3);
+            "summary_template", "How the summary goes into the prompt. {{summary}} is replaced by the summary; "
+                    + "{{summary}} in any other prompt works too.", 3);
+    private static final List<String> BUILDERS = List.of("raw", "classic");
+    private static final List<String> POSITIONS = List.of("none", "before", "after", "depth");
+    private static final List<String> ROLES = List.of("system", "user", "assistant");
     private static final Text DICE_TEMPLATE = new Text("ext.dice.template", "Roll Template", "dice_template",
             "How the roll goes into the prompt, after the last message. {{roll}} is replaced by the roll, "
                     + "like 7/20.", 3);
@@ -83,18 +86,67 @@ final class ExtensionsPanel implements Shell.Panel {
 
     private void summary(Form f) {
         gated(f, f.checkNote("ext.summary.enabled", "Keep a running summary", false,
-                "Every few messages, the older ones are folded into a summary the prompt carries."), g -> {
-                    g.cells(new String[] {"Every (messages)", "Keep newest", "Words"},
-                            g.numberField("ext.summary.every", "10", false, null),
-                            g.numberField("ext.summary.keep", "6", false, null),
-                            g.numberField("ext.summary.words", "250", false, null));
-                    g.checkNote("ext.summary.trim", "Leave summarized messages out", true,
-                            "The summary stands in for them: the prompt stays short as the chat grows.");
-                    textRow(g, SUMMARY_PROMPT);
-                    textRow(g, SUMMARY_TEMPLATE);
+                "Every few messages, the summary is rewritten to cover what came since, and the prompt carries it."),
+                g -> {
                     g.standout("This Chat's Summary");
                     g.add(summaryBox);
+                    g.checkNote("ext.summary.paused", "Pause", false,
+                            "No automatic updates: the summary stays as it is. Summarize Now still works.");
+                    summaryRequest(g);
+                    g.h4("Update Frequency");
+                    g.sliders(2, new Form.Spec("ext.summary.every", "Every N Messages", 0, 250, 1, 10),
+                            new Form.Spec("ext.summary.every_words", "Every N Words", 0, 10000, 100, 0));
+                    g.note("0 turns either off. With both set, whichever comes first updates the summary.");
+                    summaryInsertion(g);
                 });
+    }
+
+    private void summaryRequest(Form f) {
+        f.h4("Summary Request");
+        Select builder = pick(f, "ext.summary.builder", BUILDERS, "raw",
+                List.of("Raw: the summary and the messages since", "Classic: the chat's whole prompt"), null);
+        f.add(builder, Ui.poleMargins(f.c));
+        f.note("Raw sends only what's new, as many messages as fit. Classic sends the prompt a reply would get, "
+                + "with the summary prompt last, and keeps the result on the message before the newest.");
+        f.checkNote("ext.summary.skip_lore", "No World Info", false, "Classic: leave World Info out of the request.");
+        textRow(f, SUMMARY_PROMPT);
+        f.sliders(2, new Form.Spec("ext.summary.words", "Target Words", 25, 1000, 25, 200),
+                new Form.Spec("ext.summary.reply_tokens", "Response Tokens", 0, 4096, 16, 0));
+        f.sliders(2, new Form.Spec("ext.summary.max_messages", "Max Messages (Raw)", 0, 250, 1, 0));
+        f.note("Response tokens 0: the chat's max response. Max messages 0: as many as fit.");
+    }
+
+    private void summaryInsertion(Form f) {
+        f.h4("Insertion");
+        textRow(f, SUMMARY_TEMPLATE);
+        Form depth = new Form(f.c, f.settings);
+        depth.cells(new String[] {"Depth (messages from the end)"},
+                depth.numberField("ext.summary.depth", "2", false, null));
+        View[] depthRow = new View[1];
+        Select position = pick(f, "ext.summary.position", POSITIONS, "after",
+                List.of("Not inserted", "Before Main Prompt", "After Main Prompt", "In Chat at Depth"),
+                v -> depthRow[0].setVisibility(v.equals("depth") ? View.VISIBLE : View.GONE));
+        Select role = pick(f, "ext.summary.role", ROLES, "system", List.of("System", "User", "AI Assistant"), null);
+        f.cells(new String[] {"Position", "Role"}, position, role);
+        depthRow[0] = f.add(depth.view());
+        depthRow[0].setVisibility(f.settings.string("ext.summary.position", "after").equals("depth")
+                ? View.VISIBLE : View.GONE);
+        f.checkNote("ext.summary.scan", "Include in World Info Scanning", false,
+                "World Info entries can trigger on the summary's words.");
+    }
+
+    /**
+     * A select showing {@code labels}, storing the matching one of {@code values} under {@code key}
+     * and handing it to {@code changed} (if any).
+     */
+    private static Select pick(Form f, String key, List<String> values, String def, List<String> labels,
+            Consumer<String> changed) {
+        Select s = new Select(f.c, labels, Math.max(0, values.indexOf(f.settings.string(key, def))));
+        s.setListener(i -> {
+            f.settings.put(key, values.get(i));
+            if (changed != null) changed.accept(values.get(i));
+        });
+        return s;
     }
 
     private void showSummary(JSONObject summary) {
@@ -111,9 +163,8 @@ final class ExtensionsPanel implements Shell.Panel {
         buttons.addView(Ui.menuButton(c, Icon.SAVE, "Save", () -> state("ext.summary.set",
                 App.args("text", text.getText().toString()))), Ui.buttonMargins(c));
         buttons.addView(Ui.menuButton(c, Icon.SCROLL, "Summarize Now", this::summarizeNow), Ui.buttonMargins(c));
-        buttons.addView(Ui.menuButton(c, Icon.RECYCLE, "Start Over", () -> Popups.confirm(shell,
-                "Forget this chat's summary? The next one starts from the beginning.", "Forget",
-                () -> state("ext.summary.reset", null))), Ui.buttonMargins(c));
+        buttons.addView(Ui.menuButton(c, Icon.LEFT_LONG, "Restore Previous",
+                () -> state("ext.summary.restore", null)), Ui.buttonMargins(c));
         summaryBox.addView(buttons, Ui.fill());
     }
 

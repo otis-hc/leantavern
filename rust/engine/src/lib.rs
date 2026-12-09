@@ -628,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_stands_in_for_the_messages_it_covers() {
+    fn a_summary_covers_all_but_the_newest_message_and_goes_after_the_main_prompt() {
         let mut rng = rand::rng();
         let mut word = || -> String {
             (0..rng.random_range(5..30))
@@ -655,7 +655,6 @@ mod tests {
                 "api.profiles": [{"id": "a1", "url": format!("http://127.0.0.1:{port}/v1")}],
                 "openai.stream": false,
                 "ext.summary.enabled": true,
-                "ext.summary.keep": 2,
             }}),
         );
         let character = call("characters.save", json!({"name": "Sera"}));
@@ -678,9 +677,9 @@ mod tests {
             .pointer("/messages/1/content")
             .and_then(Value::as_str)
             .unwrap();
-        let (older, newest) = said.split_at(said.len() - 2);
+        let (newest, older) = said.split_last().unwrap();
         assert!(older.iter().all(|t| folded.contains(t.as_str())));
-        assert!(newest.iter().all(|t| !folded.contains(t.as_str())));
+        assert!(!folded.contains(newest.as_str()));
         let sent: Vec<&str> = replied
             .get("messages")
             .and_then(Value::as_array)
@@ -692,14 +691,11 @@ mod tests {
             .iter()
             .position(|m| *m == format!("[Summary of the story so far: {summary}]"))
             .unwrap();
-        assert_eq!(sent.get(at + 1..).unwrap(), newest);
+        assert!(sent.get(at - 1).unwrap().contains("Sera"));
+        assert!(sent.ends_with(&said.iter().map(String::as_str).collect::<Vec<_>>()));
 
-        // Rewinding the chat past the message the summary was kept on takes the summary with it.
-        let state = call("ext.state", json!({"chat_id": chat}));
-        let through = state.pointer("/state/summary/through").unwrap().clone();
-        call("messages.delete", json!({"id": through}));
-        let state = call("ext.state", json!({"chat_id": chat}));
-        assert_eq!(state.pointer("/state/summary/text"), Some(&json!("")));
+        let restored = call("ext.summary.restore", json!({"chat_id": chat}));
+        assert_eq!(restored.pointer("/state/summary/text"), Some(&json!("")));
     }
 
     #[test]

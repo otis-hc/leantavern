@@ -5,6 +5,7 @@
 
 use crate::api::{ChatMessage, Role};
 use crate::error::{Error, Result};
+use crate::ext::Prompted;
 use crate::model::{Character, Message, Persona, PersonaPosition};
 use crate::world::Activated;
 
@@ -52,8 +53,7 @@ pub(crate) struct Input<'a> {
     pub(crate) continue_postfix: &'a str,
     pub(crate) context_tokens: usize,
     pub(crate) reply_tokens: usize,
-    /// Messages the extensions place at a depth, as they are (no macros).
-    pub(crate) inserts: &'a [(usize, ChatMessage)],
+    pub(crate) extensions: &'a Prompted,
 }
 
 /// "Character Names Behavior": when message contents start with the speaker's name.
@@ -85,7 +85,7 @@ pub(crate) struct Formats {
     pub(crate) continue_nudge: String,
 }
 
-/// Tokens in `text`, estimated as `o200k_base` would count them ([`crate::tokens`]).
+/// Tokens in `text`, estimated as current tokenizers would count them ([`crate::tokens`]).
 pub(crate) fn count_tokens(text: &str) -> usize {
     crate::tokens::count(text)
 }
@@ -109,17 +109,25 @@ fn frame(input: &Input<'_>, fill: &impl Fn(&str) -> String) -> Frame {
     for id in input.order {
         if id == CHAT_HISTORY {
             with_history = true;
-        } else if let Some((role, text)) = piece(input, id) {
-            let m = ChatMessage {
+            continue;
+        }
+        let side = if with_history {
+            &mut after
+        } else {
+            &mut before
+        };
+        let main = id == "main";
+        if main {
+            side.extend_from_slice(&input.extensions.before_main);
+        }
+        if let Some((role, text)) = piece(input, id) {
+            side.push(ChatMessage {
                 role,
                 content: fill(&text),
-            };
-            if with_history {
-                &mut after
-            } else {
-                &mut before
-            }
-            .push(m);
+            });
+        }
+        if main {
+            side.extend_from_slice(&input.extensions.after_main);
         }
     }
     if input.squash {
@@ -158,7 +166,8 @@ fn frame(input: &Input<'_>, fill: &impl Fn(&str) -> String) -> Frame {
 fn filler<'a>(input: &'a Input<'_>) -> impl Fn(&str) -> String + 'a {
     |text: &str| {
         outlets(
-            &macros(text, &input.character.name, &input.persona.name),
+            &macros(text, &input.character.name, &input.persona.name)
+                .replace("{{summary}}", &input.extensions.summary),
             &input.lore.outlets,
         )
     }
@@ -340,7 +349,7 @@ fn depth_insertions(
         out.extend(filled(p.role, &p.description, fill).map(|m| (p.depth, m)));
     }
     out.extend(filled(note.role, &note.prompt, fill).map(|m| (note.depth, m)));
-    out.extend(input.inserts.iter().cloned());
+    out.extend(input.extensions.inserts.iter().cloned());
     out
 }
 
@@ -565,7 +574,7 @@ mod tests {
             continue_postfix: "",
             context_tokens: 1000,
             reply_tokens: 200,
-            inserts: &[],
+            extensions: &Prompted::default(),
         };
         let out = build(&input).unwrap();
 
