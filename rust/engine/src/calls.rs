@@ -136,6 +136,10 @@ fn characters(store: &Store, method: &str, args: &Value) -> Result<Value> {
         "chats.create" => json!(new_chat(store, id(args)?)?),
         "chats.branch" => json!(branch_chat(store, id(args)?)?),
         "chats.parent" => json!(store.chat_parent(id(args)?)?),
+        "chats.search" => {
+            let a: Search = arg(args)?;
+            json!(store.search(&a.query, a.character_id)?)
+        }
         "chats.recent" => {
             let a: Recent = arg(args)?;
             json!(store.recent_chats(a.max, &a.pinned)?)
@@ -553,6 +557,14 @@ struct Move {
 struct SwipeTo {
     id: i64,
     swipe_id: usize,
+}
+
+#[derive(Deserialize)]
+struct Search {
+    query: String,
+    /// 0: every character's chats.
+    #[serde(default)]
+    character_id: i64,
 }
 
 #[derive(Deserialize)]

@@ -11,8 +11,11 @@ import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.function.Consumer;
 
 /** Android's document picker, bounded so an import cannot fill memory. */
@@ -22,18 +25,27 @@ final class Documents {
 
     private static final int OPEN = 4701;
     private static final int CREATE = 4702;
+    private static final int OPEN_FILE = 4703;
+    private static final int CREATE_FILE = 4704;
     private static final int MAX_BYTES = 16 << 20;
 
     private final MainActivity activity;
     private Consumer<Picked> opened;
     private byte[] saving;
+    /** A whole file going to or coming from a document, streamed: it can be any size. */
+    private File file;
+    private Consumer<File> fileDone;
 
     Documents(MainActivity activity) {
         this.activity = activity;
     }
 
+    private boolean busy() {
+        return opened != null || saving != null || file != null;
+    }
+
     void open(String[] types, Consumer<Picked> done) {
-        if (opened != null || saving != null) return;
+        if (busy()) return;
         opened = done;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -43,13 +55,39 @@ final class Documents {
     }
 
     void save(String name, String type, byte[] data) {
-        if (opened != null || saving != null) return;
+        if (busy()) return;
         saving = data.clone();
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(type);
         intent.putExtra(Intent.EXTRA_TITLE, safeName(name));
         activity.startActivityForResult(intent, CREATE);
+    }
+
+    /** Copies the picked document, whatever its size, to {@code target}; nothing happens if none is picked. */
+    void openFile(File target, Consumer<File> done) {
+        if (busy()) return;
+        file = target;
+        fileDone = done;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        activity.startActivityForResult(intent, OPEN_FILE);
+    }
+
+    /** Saves {@code source} as a new document, then deletes it, picked or not. */
+    void saveFile(String name, File source, Consumer<File> done) {
+        if (busy()) {
+            source.delete();
+            return;
+        }
+        file = source;
+        fileDone = done;
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE, safeName(name));
+        activity.startActivityForResult(intent, CREATE_FILE);
     }
 
     /**
@@ -81,7 +119,29 @@ final class Documents {
     }
 
     void result(int request, int result, Intent intent) {
-        if (request == OPEN) {
+        if (request == OPEN_FILE || request == CREATE_FILE) {
+            File local = file;
+            Consumer<File> done = fileDone;
+            file = null;
+            fileDone = null;
+            boolean picked = result == Activity.RESULT_OK && intent != null && intent.getData() != null;
+            if (!picked) {
+                if (request == CREATE_FILE) local.delete();
+                return;
+            }
+            Uri uri = intent.getData();
+            Async.run(() -> {
+                if (request == OPEN_FILE) {
+                    copyIn(uri, local);
+                } else {
+                    copyOut(local, uri);
+                }
+                return local;
+            }, done, e -> {
+                local.delete();
+                activity.documentError(e);
+            });
+        } else if (request == OPEN) {
             Consumer<Picked> done = opened;
             opened = null;
             if (result != Activity.RESULT_OK || intent == null || intent.getData() == null) return;
@@ -99,6 +159,22 @@ final class Documents {
                 }
                 return true;
             }, ignored -> activity.documentSaved(), activity::documentError);
+        }
+    }
+
+    private void copyIn(Uri uri, File target) throws Exception {
+        try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IllegalArgumentException("The selected document can't be opened.");
+            Files.copy(in, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private void copyOut(File source, Uri uri) throws Exception {
+        try (OutputStream out = activity.getContentResolver().openOutputStream(uri, "wt")) {
+            if (out == null) throw new IllegalArgumentException("The selected document can't be opened.");
+            Files.copy(source.toPath(), out);
+        } finally {
+            source.delete();
         }
     }
 

@@ -60,7 +60,7 @@ final class Popups {
         return col;
     }
 
-    /** The open character's chats, most recent first. */
+    /** The open character's chats, most recent first, and a search through them. */
     static void chatHistory(Shell shell) {
         var c = shell.c;
         Model.Character ch = shell.app.character;
@@ -76,9 +76,16 @@ final class Popups {
         }), Ui.buttonMargins(c));
         body.addView(tools);
         LinearLayout list = Ui.column(c);
+        List<View> all = new java.util.ArrayList<>();
+        Runnable showAll = () -> {
+            for (View entry : all) list.addView(entry);
+        };
+        EditText search = ChatSearch.field(shell, ch.id(), list, showAll);
+        body.addView(search, Ui.margins(c, Ui.fill(), 0, 4, 0, 4));
         body.addView(list, Ui.fill());
         shell.app.chats(chats -> {
-            for (Model.Chat chat : chats) list.addView(chatEntry(shell, chat));
+            for (Model.Chat chat : chats) all.add(chatEntry(shell, chat));
+            if (search.getText().toString().isBlank()) showAll.run();
         });
         shell.root.show(frame(shell, "Chat History: " + ch.name(), body), true);
     }

@@ -2,6 +2,7 @@ use super::*;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
 use serde_json::json;
+use std::path::Path;
 
 fn random_text(rng: &mut impl rand::Rng, len: usize) -> String {
     (0..len)
@@ -254,15 +255,11 @@ fn broken_records_are_dropped_on_sight_and_deleted() {
         .save_message(&message(random_text(&mut rng, 40)))
         .unwrap();
     let broken = store.save_message(&message(String::new())).unwrap();
-    let note = random_text(&mut rng, 30);
+    let summary = random_text(&mut rng, 30);
     let noted = json!({
         "chat_id": chat_id,
-        "swipes": [random_text(&mut rng, 40)],
-        "marks": [{"changes": [
-            {"action": "add", "id": 1, "text": note},
-            {"action": "explode", "id": 2},
-            {"action": "add", "id": 3, "text": "x".repeat(401)},
-        ]}, 7],
+        "swipes": [random_text(&mut rng, 40), random_text(&mut rng, 40)],
+        "marks": [{"summary": summary}, 7],
     });
     let raw = |id: i64, data: &[u8]| {
         store
@@ -280,14 +277,10 @@ fn broken_records_are_dropped_on_sight_and_deleted() {
         .map(|m| m.id)
         .collect();
     assert_eq!(ids, [kept, noted_id]);
+    // A mark that doesn't read is left empty, keeping the others in place.
     let marks = store.message(noted_id).unwrap().marks;
-    let texts: Vec<_> = marks
-        .iter()
-        .flat_map(|k| &k.changes)
-        .map(|c| c.text.as_deref())
-        .collect();
-    assert_eq!(texts, [Some(note.as_str())]);
-    assert_eq!(marks.len(), 2);
+    let summaries: Vec<&str> = marks.iter().map(|k| k.summary.as_str()).collect();
+    assert_eq!(summaries, [summary.as_str(), ""]);
     assert!(store.message(broken).is_err());
     let gone = store
         .read(|tx| Ok(tx.open(MESSAGES.parents)?.contains_key(broken)?))
@@ -409,4 +402,134 @@ fn a_scan_removes_only_what_is_broken_or_stray() {
     assert_eq!(snapshot(&store), sound);
     let again = store.scan().unwrap();
     assert_eq!((again.removed, again.repaired), (0, 0));
+}
+
+/// A store at `dir/name` holding random chats, a persona, a lorebook, an image, and a connection
+/// whose key is `secret`.
+fn random_store(dir: &Path, name: &str, secret: &str, rng: &mut impl rand::Rng) -> Store {
+    let store = Store::open(&dir.join(name), &rng.random()).unwrap();
+    random_chats(&store, rng);
+    store
+        .save_persona(&Persona {
+            name: random_text(rng, 10),
+            ..Default::default()
+        })
+        .unwrap();
+    let book = store.save_lorebook(0, &random_text(rng, 10)).unwrap();
+    let entry = LoreEntry {
+        book_id: book,
+        content: random_text(rng, 60),
+        ..Default::default()
+    };
+    store.save_entry(&entry).unwrap();
+    let image = Clean {
+        png: random_bytes(rng),
+        thumb: random_bytes(rng),
+        width: 1,
+        height: 1,
+    };
+    store.add_image(&ImageInfo::default(), &image).unwrap();
+    let profiles =
+        json!({"api.profiles": [{"id": "p1", "url": "http://127.0.0.1/v1", "key": "k1"}]});
+    store
+        .set_setting(crate::config::SETTINGS, &profiles)
+        .unwrap();
+    store.set_secret("api.key.k1", secret).unwrap();
+    store
+}
+
+#[test]
+fn a_backup_restores_everything_but_the_api_keys() {
+    let mut rng = rand::rng();
+    let dir = tempfile::tempdir().unwrap();
+    let (old_key, new_key) = (random_text(&mut rng, 30), random_text(&mut rng, 30));
+    let source = random_store(dir.path(), "old.tdb", &old_key, &mut rng);
+    let backup = dir.path().join("backup");
+    source.backup(&backup).unwrap();
+    let raw = std::fs::read(&backup).unwrap();
+    assert!(!raw.windows(old_key.len()).any(|w| w == old_key.as_bytes()));
+
+    // Another install with data of its own and the same connection: its key stays.
+    let live = dir.path().join("live.tdb");
+    let key: [u8; KEY_BYTES] = rng.random();
+    let fresh = Store::open(&live, &key).unwrap();
+    fresh
+        .save_persona(&Persona {
+            name: "User".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(fresh.fresh().unwrap());
+    random_chats(&fresh, &mut rng);
+    fresh.set_secret("api.key.k1", &new_key).unwrap();
+    assert!(!fresh.fresh().unwrap());
+    let before = snapshot(&fresh);
+    drop(fresh);
+
+    std::fs::write(dir.path().join("junk"), random_bytes(&mut rng)).unwrap();
+    assert!(restore(&live, &key, &dir.path().join("junk")).is_err());
+    assert_eq!(snapshot(&Store::open(&live, &key).unwrap()), before);
+
+    restore(&live, &key, &backup).unwrap();
+    let restored = Store::open(&live, &key).unwrap();
+    assert_eq!(snapshot(&restored), snapshot(&source));
+    assert_eq!(
+        restored.secret("api.key.k1").unwrap().as_deref(),
+        Some(&new_key)
+    );
+}
+
+#[test]
+fn ids_are_never_reused_and_a_scan_cuts_links_to_what_is_gone() {
+    let mut rng = rand::rng();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("t.tdb"), &rng.random()).unwrap();
+    let book = store.save_lorebook(0, &random_text(&mut rng, 10)).unwrap();
+    let character = Character {
+        name: random_text(&mut rng, 10),
+        world: book,
+        ..Default::default()
+    };
+    let id = store.save_character(&character).unwrap();
+    store.delete_lorebook(book).unwrap();
+    assert!(store.save_lorebook(0, &random_text(&mut rng, 10)).unwrap() > book);
+    assert_eq!(store.character(id).unwrap().world, book);
+
+    store.scan().unwrap();
+    assert_eq!(store.character(id).unwrap().world, 0);
+}
+
+#[test]
+fn a_search_finds_chats_by_the_words_in_them() {
+    let mut rng = rand::rng();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("t.tdb"), &rng.random()).unwrap();
+    let ids = random_chats(&store, &mut rng);
+    let target = store.message(*ids.choose(&mut rng).unwrap()).unwrap();
+    let query: String = target.text().chars().skip(10).take(20).collect();
+    let later = store
+        .messages(target.chat_id, usize::MAX, 0)
+        .unwrap()
+        .iter()
+        .filter(|m| m.id > target.id)
+        .count();
+
+    let found = store.search(&query, 0).unwrap();
+    let hit = found.iter().find(|f| f.chat.id == target.chat_id).unwrap();
+    assert!(hit.message_id >= target.id && hit.after <= later);
+    assert!(
+        store
+            .search(&format!("{query} {}", random_text(&mut rng, 30)), 0)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Names count too, whatever their case.
+    let name: String = (0..12).map(|_| rng.random_range('a'..='z')).collect();
+    store.rename_chat(target.chat_id, &name).unwrap();
+    let by_name = store.search(&name.to_uppercase(), 0).unwrap();
+    assert_eq!(
+        by_name.iter().map(|f| f.chat.id).collect::<Vec<_>>(),
+        [target.chat_id]
+    );
 }

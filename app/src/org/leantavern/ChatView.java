@@ -59,6 +59,8 @@ final class ChatView extends ScrollView {
     /** Applied at the next layout, before it's drawn: the distance from the content's end to keep (-1: none), or the end. */
     private int keepFromEnd = -1;
     private boolean toEnd;
+    /** The row a search opened the chat at, scrolled to on the next layout. */
+    private View focusRow;
     /** Distance from the content's end kept while the keyboard changes the viewport height. */
     private int resizeAnchor = Integer.MIN_VALUE;
     /** Scrolls made by layout itself, which must not let go of the end. */
@@ -182,6 +184,11 @@ final class ChatView extends ScrollView {
             toEnd = false;
             scrollTo(0, Math.max(0, list.getBottom() - getHeight()));
         }
+        if (focusRow != null) {
+            scrollTo(0, Math.max(0, list.getTop() + focusRow.getTop() - Ui.dp(getContext(), 60)));
+            flash(focusRow);
+            focusRow = null;
+        }
         laying = false;
         if (atBottom()) showJump(false);
     }
@@ -248,6 +255,40 @@ final class ChatView extends ScrollView {
         keepFromEnd = anchor;
         anchor = -1;
         toEnd = keepFromEnd < 0 && down && editingId == 0;
+        focusRow = focused(shown);
+        if (focusRow != null) {
+            keepFromEnd = -1;
+            toEnd = false;
+            follow = false;
+        }
+    }
+
+    /** The row of the message the app asked to bring into view, if it's shown; asked once. */
+    private View focused(List<Model.Message> shown) {
+        long id = app.focusMessage;
+        app.focusMessage = 0;
+        if (id == 0) return null;
+        for (int i = 0; i < shown.size(); i++) {
+            if (shown.get(i).id() == id) return list.getChildAt(firstRow + i);
+        }
+        return null;
+    }
+
+    /** Lights {@code row} up for a moment. */
+    private void flash(View row) {
+        GradientDrawable glow = Ui.box(getContext(), Fluff.WHITE30, 10);
+        row.setForeground(glow);
+        ValueAnimator fade = ValueAnimator.ofInt(255, 0);
+        fade.setStartDelay(800);
+        fade.setDuration(Anim.reduced ? 0 : 900);
+        fade.addUpdateListener(a -> glow.setAlpha((int) a.getAnimatedValue()));
+        fade.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator a) {
+                row.setForeground(null);
+            }
+        });
+        fade.start();
     }
 
     /**
@@ -339,14 +380,12 @@ final class ChatView extends ScrollView {
         App.Live live = app.live();
         liveSaved = app.liveId();
         boolean thoughts = !m.thoughts().isEmpty();
-        boolean inner = thoughts || !m.noteChanges().isEmpty();
-        if (inner && liveBox.getVisibility() != VISIBLE) {
+        if (thoughts && liveBox.getVisibility() != VISIBLE) {
             liveBox.setVisibility(VISIBLE);
             Anim.fadeIn(liveBox, Anim.FAST);
-        } else if (!inner) {
+        } else if (!thoughts) {
             liveBox.setVisibility(GONE);
         }
-        liveBox.setNotes(m.noteChanges(), thoughts || live.thinking());
         liveBox.setState(live.thinking(), m.thoughtTime(), live.heading());
         liveBox.setLive(live.tidy(), live.shownThoughts());
         if (m.text().isEmpty()) {
@@ -404,8 +443,7 @@ final class ChatView extends ScrollView {
             row.addView(block, Ui.weight(1));
             return row;
         }
-        boolean inner = !m.thoughts().isEmpty() || !m.noteChanges().isEmpty();
-        Thoughts box = live || inner ? thoughts(m, live) : null;
+        Thoughts box = live || !m.thoughts().isEmpty() ? thoughts(m, live) : null;
         if (box != null) block.addView(box, Ui.margins(c, Ui.fill(), 0, TEXT_GAP, 6, 0));
         block.addView(text, Ui.margins(c, Ui.fill(), 0, TEXT_GAP, 6, 0));
         if (live) bindLive(m, text, box);
@@ -643,7 +681,7 @@ final class ChatView extends ScrollView {
         if (next < m.swipes().size()) return message(m.withSwipe(next), true, true);
         if (app.onlyGreeting()) return message(m.withSwipe(0), true, true);
         Model.Message writing = new Model.Message(0, m.name(), false, false,
-                List.of("*" + m.name() + " is writing...*"), 0, List.of(), List.of(), List.of());
+                List.of("*" + m.name() + " is writing...*"), 0, List.of(), List.of());
         return message(writing, true, true);
     }
 
@@ -661,7 +699,6 @@ final class ChatView extends ScrollView {
             follow = false;
         }, this::copy);
         if (!live) {
-            box.setNotes(m.noteChanges(), !m.thoughts().isEmpty());
             box.setState(false, m.thoughtTime(), "");
             renderer.thoughts(box.text, m.thoughts());
         }
@@ -870,6 +907,7 @@ final class ChatView extends ScrollView {
         name.setTextSize(Fluff.FONT * 1.3f);
         title.addView(name, Ui.margins(c, Ui.wrap(), 0, 0, 6, 0));
         title.addView(Ui.text(c, version(), Fluff.FONT * 0.8f, Fluff.EM), Ui.weight(1));
+        if (!app.characters.isEmpty()) title.addView(headerButton(Icon.SEARCH, () -> ChatSearch.everyone(shell)));
         if (hidden) {
             title.addView(headerButton(Icon.CIRCLE_CHEVRON_DOWN, () -> setRecentHidden(false)));
         } else {

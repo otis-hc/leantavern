@@ -11,6 +11,9 @@ interface is drawn with plain Android views.
 - **Android 11+ (API 30), arm64**
 - **Any OpenAI-compatible server**: hosted APIs, or a backend on the phone or your local network
 - **Encrypted at rest**, with the key held by the Android Keystore
+- **Search** every chat by its name or the words in it
+- **Backup and restore** as one file (User Settings → Backup), everything but your API keys. The
+  file isn't encrypted.
 - **0BSD**: use it for anything, no conditions
 
 ## Extensions
@@ -22,14 +25,8 @@ Built in, with no third-party code (the cubes icon):
 - **D&D Dice**: *Roll dice* in the message box's menu rolls 1–4 dice from the app's cryptographic
   generator. Optionally, every request carries a fresh roll (`[Random roll: 7/20]`) for the AI to
   use when an outcome comes down to chance.
-- **AI Memory**: short private notes the model keeps for itself (secrets, plans, what you haven't
-  learned yet), each shown in every prompt until it's removed or its turns run out. A note belongs
-  to the message that made it: delete or swipe that message, or branch the chat above it, and the
-  note goes too. A reply's notes are in its thinking block, closed by default. By default a small separate request (the curator) edits them
-  after replies, so its cost doesn't grow with the chat. Alternatively, the chat's own model gets
-  the `memory` tool.
 
-Summaries and the curator can use a cheaper connection (Extensions → Background Connection).
+Summaries can use a cheaper connection (Extensions → Background Connection).
 
 ## Building
 

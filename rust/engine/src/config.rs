@@ -8,6 +8,7 @@ use crate::proxy::Proxy;
 use crate::store::Store;
 use glomar::zeroize::Zeroizing;
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// The settings row's key.
 pub(crate) const SETTINGS: &str = "settings";
@@ -107,6 +108,21 @@ pub(crate) fn persona(store: &Store) -> Result<Persona> {
 pub(crate) fn key_secret(id: &str) -> Option<String> {
     let valid = (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric());
     valid.then(|| format!("{KEY_PREFIX}.{id}"))
+}
+
+/// The secrets the connection profiles in `settings` keep their keys in.
+pub(crate) fn profile_secrets(settings: &Value) -> HashSet<String> {
+    let list = |v: Option<&Value>| v.and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut names = HashSet::new();
+    for p in list(settings.get(PROFILES)) {
+        let ids: Vec<Value> = list(p.get("keys"))
+            .iter()
+            .filter_map(|k| k.get("id").cloned())
+            .chain(p.get("key").cloned())
+            .collect();
+        names.extend(ids.iter().filter_map(Value::as_str).filter_map(key_secret));
+    }
+    names
 }
 
 /// The profile `id`, or the selected one when `id` is empty.

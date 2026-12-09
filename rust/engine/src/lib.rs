@@ -36,7 +36,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fmt;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use store::{Owner, Store};
 use tokio::sync::watch;
@@ -80,7 +80,9 @@ impl Engine {
     /// runtime can't start.
     pub fn open(dir: &Path, key: &[u8; KEY_BYTES]) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
-        let store = Store::open(&dir.join("tavern.tdb"), key)?;
+        let path = dir.join(DATABASE);
+        store::tidy(&path)?;
+        let store = Store::open(&path, key)?;
         let debug = config::Config::load(&store)?.flag(DEBUG_LOG, false);
         let (closing, _) = watch::channel(false);
         let engine = Self {
@@ -298,6 +300,7 @@ impl Engine {
                 Ok(Value::Null)
             }
             "store.scan" => self.scan(),
+            "backup.create" | "backup.check" => self.backup(method, &args),
             "settings.set" => {
                 let result = calls::handle(&self.store(), method, &args)?;
                 if args.get("key").and_then(Value::as_str) == Some(config::SETTINGS) {
@@ -312,6 +315,18 @@ impl Engine {
                 calls::handle(&self.store(), method, &args)
             }
         }
+    }
+
+    /// A backup to a file (`backup.create`), or whether a file is one this version restores and
+    /// restoring it would lose nothing (`backup.check`).
+    fn backup(&self, method: &str, args: &Value) -> Result<Value> {
+        let path = calls::arg::<BackupFile>(args)?.path;
+        if method == "backup.check" {
+            store::check_backup(&path)?;
+            return Ok(json!(self.store().fresh()?));
+        }
+        self.refuse_under_reply(method, args)?;
+        self.store().backup(&path).map(|()| Value::Null)
     }
 
     /// The self scan, never under a reply: it goes through every chat.
@@ -330,6 +345,11 @@ impl Engine {
     pub fn cancel(&self) {
         self.closing.send_replace(true);
     }
+}
+
+#[derive(Deserialize)]
+struct BackupFile {
+    path: PathBuf,
 }
 
 /// An image to hand out: its thumbnail or the image, and for pixels, the longest side wanted.
@@ -369,6 +389,23 @@ struct Profile {
     profile: String,
     images: bool,
 }
+
+/// Replaces the data in `dir`, encrypted with `key`, by the backup at `backup`.
+///
+/// The backup is one `backup.create` made. The API keys its connections use are kept from the
+/// data it replaces. Run it while no [`Engine`] has the data open: if it fails, the data is as it
+/// was.
+///
+/// # Errors
+///
+/// When `backup` isn't a sound backup of the app's data this version reads, or the new data can't
+/// be written.
+pub fn restore(dir: &Path, key: &[u8; KEY_BYTES], backup: &Path) -> Result<()> {
+    store::restore(&dir.join(DATABASE), key, backup)
+}
+
+/// The database's file in the data directory.
+const DATABASE: &str = "tavern.tdb";
 
 /// Fills `dest` from glomar's generator: the app's one source of randomness, the database key's
 /// included.
@@ -591,112 +628,6 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_that_only_remembers_is_asked_again_and_the_note_comes_back() {
-        let mut rng = rand::rng();
-        let mut word = || -> String {
-            (0..rng.random_range(5..30))
-                .map(|_| rng.random_range('a'..='z'))
-                .collect()
-        };
-        let (fact, reply, next) = (word(), word(), word());
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let remember = json!({"action": "add", "text": fact}).to_string();
-        let calls = json!([{"id": "c1", "type": "function", "function": {"name": "memory", "arguments": remember}}]);
-        let whole =
-            |message: Value| json!({"choices": [{"message": message, "finish_reason": "stop"}]});
-        let server = serve_all(
-            listener,
-            vec![
-                whole(json!({"content": null, "tool_calls": calls})),
-                whole(json!({"content": reply})),
-                whole(json!({"content": next})),
-            ],
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let engine = Engine::open(dir.path(), &rng.random()).unwrap();
-        let call = |method: &str, args: Value| engine.call(method, &args.to_string()).unwrap();
-        call(
-            "settings.set",
-            json!({"key": "settings", "value": {
-                "api.profiles": [{"id": "a1", "url": format!("http://127.0.0.1:{port}/v1")}],
-                "openai.stream": false,
-                "ext.memory.enabled": true,
-                "ext.memory.mode": "Tools in replies",
-            }}),
-        );
-        let character = call("characters.save", json!({"name": "Sera"}));
-        let chat = call("chats.open", json!({"id": character}));
-        let finish = || loop {
-            let state = call("generate.poll", json!({"wait_ms": 20}));
-            if state.get("running") == Some(&json!(false)) {
-                assert_eq!(state.get("error"), Some(&Value::Null));
-                break;
-            }
-        };
-        for _ in 0..2 {
-            call("messages.send", json!({"chat_id": chat, "text": "hello"}));
-            call("generate.start", json!({"chat_id": chat, "mode": "new"}));
-            finish();
-        }
-
-        let bodies = server.join().unwrap();
-        let [first, again, later] = bodies.as_slice() else {
-            panic!("{} requests", bodies.len());
-        };
-        assert_eq!(
-            first.pointer("/tools/0/function/name"),
-            Some(&json!("memory"))
-        );
-        let sent = again.get("messages").and_then(Value::as_array).unwrap();
-        let [.., asked, answered] = sent.as_slice() else {
-            panic!("{sent:?}");
-        };
-        assert_eq!(asked.pointer("/tool_calls/0/id"), Some(&json!("c1")));
-        assert_eq!(asked.get("content"), None);
-        assert_eq!(
-            answered,
-            &json!({"role": "tool", "tool_call_id": "c1", "content": "Added note 1."})
-        );
-        let notes = format!("[Private memory notes: only you see these, never User]\n#1 {fact}");
-        let shown = later.get("messages").and_then(Value::as_array).unwrap();
-        assert!(
-            shown
-                .iter()
-                .any(|m| m.get("content") == Some(&json!(notes))),
-            "{shown:?}"
-        );
-        let (texts, _) = texts(&engine, &chat);
-        assert_eq!(texts, ["hello", reply.as_str(), "hello", next.as_str()]);
-        let listed = call("messages.list", json!({"chat_id": chat}));
-        let ids: Vec<&Value> = listed
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| &m["id"])
-            .collect();
-
-        // The note belongs to the reply that made it: a branch cut above it has none, a branch
-        // through it has it, and deleting the reply takes it away.
-        let notes_in = |chat: &Value| {
-            let state = call("ext.state", json!({"chat_id": chat}));
-            state
-                .pointer("/state/memory/notes")
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .len()
-        };
-        let [asking, noting, ..] = ids.as_slice() else {
-            panic!("{ids:?}");
-        };
-        assert_eq!(notes_in(&call("chats.branch", json!({"id": asking}))), 0);
-        assert_eq!(notes_in(&call("chats.branch", json!({"id": noting}))), 1);
-        call("messages.delete", json!({"id": noting}));
-        assert_eq!(notes_in(&chat), 0);
-    }
-
-    #[test]
     fn a_summary_stands_in_for_the_messages_it_covers() {
         let mut rng = rand::rng();
         let mut word = || -> String {
@@ -769,77 +700,6 @@ mod tests {
         call("messages.delete", json!({"id": through}));
         let state = call("ext.state", json!({"chat_id": chat}));
         assert_eq!(state.pointer("/state/summary/text"), Some(&json!("")));
-    }
-
-    #[test]
-    fn the_curators_notes_go_with_the_swipe_it_read() {
-        let mut rng = rand::rng();
-        let mut word = || -> String {
-            (0..rng.random_range(5..30))
-                .map(|_| rng.random_range('a'..='z'))
-                .collect()
-        };
-        let (fact, reply, other) = (word(), word(), word());
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let remember = json!({"action": "add", "text": fact}).to_string();
-        let calls = json!([{"id": "c1", "type": "function", "function": {"name": "memory", "arguments": remember}}]);
-        let whole =
-            |message: Value| json!({"choices": [{"message": message, "finish_reason": "stop"}]});
-        let server = serve_all(
-            listener,
-            vec![
-                whole(json!({"content": reply})),
-                whole(json!({"content": null, "tool_calls": calls})),
-                whole(json!({"content": other})),
-            ],
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let engine = Engine::open(dir.path(), &rand::rng().random()).unwrap();
-        let call = |method: &str, args: Value| engine.call(method, &args.to_string()).unwrap();
-        call(
-            "settings.set",
-            json!({"key": "settings", "value": {
-                "api.profiles": [{"id": "a1", "url": format!("http://127.0.0.1:{port}/v1")}],
-                "openai.stream": false,
-                "ext.memory.enabled": true,
-                "ext.memory.every": 1,
-            }}),
-        );
-        let character = call("characters.save", json!({"name": "Sera"}));
-        let chat = call("chats.open", json!({"id": character}));
-        let notes = || {
-            let state = call("ext.state", json!({"chat_id": chat}));
-            state.pointer("/state/memory/notes").unwrap().clone()
-        };
-        let reply_with = |mode: &str| {
-            call("generate.start", json!({"chat_id": chat, "mode": mode}));
-            while call("generate.poll", json!({"wait_ms": 20})).get("running")
-                != Some(&json!(false))
-            {}
-        };
-
-        call("messages.send", json!({"chat_id": chat, "text": "hello"}));
-        reply_with("new");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while notes().as_array().unwrap().is_empty() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the curator never wrote"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(notes().pointer("/0/text"), Some(&json!(fact)));
-        let (_, noting) = texts(&engine, &chat);
-
-        // Another version of the reply hasn't the note; going back to the first brings it back.
-        reply_with("swipe");
-        assert_eq!(notes(), json!([]));
-        call("messages.swipe", json!({"id": noting, "swipe_id": 0}));
-        assert_eq!(notes().pointer("/0/text"), Some(&json!(fact)));
-        // The swipe's own curator pass may or may not run (one background job at a time): either
-        // way, the first three requests are the ones that count.
-        assert_eq!(server.join().unwrap().len(), 3);
     }
 
     #[test]

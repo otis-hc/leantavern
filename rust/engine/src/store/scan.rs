@@ -1,5 +1,6 @@
 //! The self scan: removes what doesn't read and what belongs to nothing, rewrites what reads only
-//! with something left out, all in one transaction, then gives the freed space back to the disk.
+//! with something left out or links to what's gone, all in one transaction, then gives the freed
+//! space back to the disk.
 //!
 //! Only a record's own bytes decide: the file's checks pass first, so whatever fails after is the
 //! record and not the page under it. A broken record can't be brought back and is never kept.
@@ -7,16 +8,16 @@
 use super::{
     CHARACTER_DATA, CHARACTERS, CHAT_EXTENSIONS, CHATS, CharacterRow, Children, ENTRIES,
     IMAGE_FILES, IMAGE_THUMBS, IMAGES, LOREBOOKS, MESSAGES, Owner, PERSONAS, SECRETS, SETTINGS,
-    Store, TABLES, decode, pack, remove_character, remove_chat, remove_children, remove_image,
-    remove_persona, unpack,
+    Store, Stored, TABLES, decode, pack, pack_record, remove_character, remove_chat,
+    remove_children, remove_image, remove_persona, unpack,
 };
+use crate::config;
 use crate::error::{Error, Result};
 use crate::ext;
 use crate::model::{Character, ImageInfo, LoreEntry, Message, Persona};
 use crate::world::Timed;
 use glomar::zeroize::Zeroizing;
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use tachyon_db::{AsValue, Key, TableMut, Value, WriteTxn};
 
@@ -63,12 +64,12 @@ fn sweep(tx: &WriteTxn) -> Result<Scan> {
     let mut scan = Scan::default();
     scan.tables(tx)?;
     scan.settings(tx)?;
-    let characters = scan.characters(tx)?;
-    let personas = scan.personas(tx)?;
+    let books = scan.lorebooks(tx)?;
+    let characters = scan.characters(tx, &books)?;
+    let personas = scan.personas(tx, &books, &characters)?;
     scan.avatars(tx, Owner::Character, &characters)?;
     scan.avatars(tx, Owner::Persona, &personas)?;
-    let books = scan.lorebooks(tx)?;
-    let chats = scan.chats(tx, &characters)?;
+    let chats = scan.chats(tx, &characters, &personas)?;
     scan.extensions(tx, &chats)?;
     scan.children::<Message>(tx, MESSAGES, &chats)?;
     scan.children::<LoreEntry>(tx, ENTRIES, &books)?;
@@ -106,8 +107,14 @@ impl Scan {
                 self.removed();
             }
         }
+        let settings = match tx.open(SETTINGS)?.get_ref(config::SETTINGS)? {
+            Some(raw) => decode::<serde_json::Value>(raw.value()?),
+            None => None,
+        };
+        let used = config::profile_secrets(&settings.unwrap_or_default());
         for key in keys(&tx.open(SECRETS)?)? {
-            if readable(tx.open(SECRETS)?.get(key.as_str()))?.is_none() {
+            let unused = !used.contains(&key);
+            if unused || readable(tx.open(SECRETS)?.get(key.as_str()))?.is_none() {
                 tx.open(SECRETS)?.remove(key.as_str())?;
                 self.removed();
             }
@@ -116,17 +123,24 @@ impl Scan {
     }
 
     /// The characters kept. A card that doesn't read takes its chats along; a list row that
-    /// doesn't is made again from the card.
-    fn characters(&mut self, tx: &WriteTxn) -> Result<HashSet<i64>> {
+    /// doesn't is made again from the card, and a lorebook link to one that's gone is cut.
+    fn characters(&mut self, tx: &WriteTxn, books: &HashSet<i64>) -> Result<HashSet<i64>> {
         let mut ids = keys(&tx.open(CHARACTERS)?)?;
         ids.extend(keys(&tx.open(CHARACTER_DATA)?)?);
         let mut live = HashSet::new();
         for id in ids {
-            let Some(card) = self.packed::<_, Character>(&mut tx.open(CHARACTER_DATA)?, id)? else {
+            let Some(mut card) = self.packed::<_, Character>(&mut tx.open(CHARACTER_DATA)?, id)?
+            else {
                 remove_character(tx, id)?;
                 self.removed();
                 continue;
             };
+            if card.world != 0 && !books.contains(&card.world) {
+                card.world = 0;
+                tx.open(CHARACTER_DATA)?
+                    .insert(id, pack_record(&card)?.as_slice())?;
+                self.repaired();
+            }
             let mut rows = tx.open(CHARACTERS)?;
             if readable(rows.get(id))?.flatten().is_none() {
                 rows.insert(id, CharacterRow::of(&card))?;
@@ -137,18 +151,31 @@ impl Scan {
         Ok(live)
     }
 
-    fn personas(&mut self, tx: &WriteTxn) -> Result<HashSet<i64>> {
+    /// The personas kept, without links to lorebooks or characters that are gone.
+    fn personas(
+        &mut self,
+        tx: &WriteTxn,
+        books: &HashSet<i64>,
+        characters: &HashSet<i64>,
+    ) -> Result<HashSet<i64>> {
         let mut live = HashSet::new();
         for id in keys(&tx.open(PERSONAS)?)? {
-            if self
-                .packed::<_, Persona>(&mut tx.open(PERSONAS)?, id)?
-                .is_some()
-            {
-                live.insert(id);
-            } else {
+            let Some(mut persona) = self.packed::<_, Persona>(&mut tx.open(PERSONAS)?, id)? else {
                 remove_persona(tx, id)?;
                 self.removed();
+                continue;
+            };
+            let linked = (persona.lorebook, persona.characters.len());
+            if !books.contains(&persona.lorebook) {
+                persona.lorebook = 0;
             }
+            persona.characters.retain(|c| characters.contains(c));
+            if (persona.lorebook, persona.characters.len()) != linked {
+                tx.open(PERSONAS)?
+                    .insert(id, pack_record(&persona)?.as_slice())?;
+                self.repaired();
+            }
+            live.insert(id);
         }
         Ok(live)
     }
@@ -179,8 +206,14 @@ impl Scan {
         Ok(live)
     }
 
-    /// The chats kept: those whose row reads and whose character is still there.
-    fn chats(&mut self, tx: &WriteTxn, characters: &HashSet<i64>) -> Result<HashSet<i64>> {
+    /// The chats kept: those whose row reads and whose character is still there. A locked persona
+    /// or a parent chat that's gone is let go.
+    fn chats(
+        &mut self,
+        tx: &WriteTxn,
+        characters: &HashSet<i64>,
+        personas: &HashSet<i64>,
+    ) -> Result<HashSet<i64>> {
         let mut live = HashSet::new();
         for id in keys(&tx.open(CHATS)?)? {
             let row = readable(tx.open(CHATS)?.get(id))?.flatten();
@@ -194,17 +227,34 @@ impl Scan {
                 tx.open(CHATS)?.insert(id, &row)?;
                 self.repaired();
             }
+            if row.persona != 0 && !personas.contains(&row.persona) {
+                row.persona = 0;
+                tx.open(CHATS)?.insert(id, &row)?;
+                self.repaired();
+            }
             live.insert(id);
+        }
+        for id in &live {
+            let mut chats = tx.open(CHATS)?;
+            if let Some(mut row) = chats.get(*id)?
+                && row.parent != 0
+                && !live.contains(&row.parent)
+            {
+                row.parent = 0;
+                chats.insert(*id, &row)?;
+                self.repaired();
+            }
         }
         Ok(live)
     }
 
     fn extensions(&mut self, tx: &WriteTxn, chats: &HashSet<i64>) -> Result<()> {
         for id in keys(&tx.open(CHAT_EXTENSIONS)?)? {
+            // An empty state is what a chat without a row has.
             let sound = chats.contains(&id)
                 && self
                     .packed::<_, ext::State>(&mut tx.open(CHAT_EXTENSIONS)?, id)?
-                    .is_some();
+                    .is_some_and(|state| state != ext::State::default());
             if !sound {
                 tx.open(CHAT_EXTENSIONS)?.remove(id)?;
                 self.removed();
@@ -215,7 +265,7 @@ impl Scan {
 
     /// Keeps the records that read under a parent that's kept, and the index by id in step with
     /// them: an entry pointing at nothing goes, a missing one is put back.
-    fn children<T: DeserializeOwned + Serialize>(
+    fn children<T: Stored>(
         &mut self,
         tx: &WriteTxn,
         table: Children,
@@ -285,7 +335,7 @@ impl Scan {
     fn packed<K, T>(&mut self, table: &mut TableMut<'_, K, [u8]>, key: K) -> Result<Option<T>>
     where
         K: Key + AsValue<K> + Copy,
-        T: DeserializeOwned + Serialize,
+        T: Stored,
     {
         let checked = match table.get_ref(key)? {
             Some(entry) => check(entry.value()?)?,
@@ -303,14 +353,16 @@ impl Scan {
     }
 }
 
-/// Reads the frame as a `T`; written again, a record that left nothing out is the same JSON.
-fn check<T: DeserializeOwned + Serialize>(frame: &[u8]) -> Result<Checked<T>> {
+/// Reads the frame as a `T`; written again as it's stored, a record that left nothing out is the
+/// same JSON.
+fn check<T: Stored>(frame: &[u8]) -> Result<Checked<T>> {
     let Ok(json) = unpack(frame) else {
         return Ok(Checked::Broken);
     };
-    let Ok(item) = serde_json::from_str::<T>(&json) else {
+    let Ok(mut item) = serde_json::from_str::<T>(&json) else {
         return Ok(Checked::Broken);
     };
+    item.clear_keys();
     let again = Zeroizing::new(serde_json::to_string(&item)?);
     Ok(if *again == *json {
         Checked::Sound(item)

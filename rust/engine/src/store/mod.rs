@@ -192,14 +192,10 @@ pub(crate) struct Store {
 impl Store {
     /// Opens (or creates) the database at `path`, encrypted with the raw 256-bit `key`.
     pub(crate) fn open(path: &Path, key: &[u8; KEY_BYTES]) -> Result<Self> {
-        let options = Options {
-            encryption: Some(Encryption::new(EncryptionKey::new(*key), Provider::Glomar)),
-            ..Options::default()
-        };
         let store = Self {
             open: RefCell::new(None),
             broken: RefCell::default(),
-            db: Db::open(path, options)?,
+            db: Db::open(path, options(key))?,
         };
         store.write(|tx| {
             let mut meta = tx.open(META)?;
@@ -438,10 +434,10 @@ impl Store {
     /// Inserts when `id` is 0, otherwise replaces; returns the id.
     pub(crate) fn save_character(&self, c: &Character) -> Result<i64> {
         let row = CharacterRow::of(c);
-        let data = pack_json(c)?;
+        let data = pack_record(c)?;
         self.write(|tx| {
             let mut characters = tx.open(CHARACTERS)?;
-            let id = id_for(&characters, c.id)?;
+            let id = id_for(tx, &characters, CHARACTERS.name(), c.id)?;
             characters.insert(id, &row)?;
             tx.open(CHARACTER_DATA)?.insert(id, data.as_slice())?;
             Ok(id)
@@ -552,7 +548,12 @@ impl Store {
             if !tx.open(CHATS)?.contains_key(chat_id)? {
                 return Err(Error::Invalid(format!("no chat {chat_id}")));
             }
-            tx.open(CHAT_EXTENSIONS)?.insert(chat_id, data.as_slice())?;
+            let mut states = tx.open(CHAT_EXTENSIONS)?;
+            if *state == ext::State::default() {
+                states.remove(chat_id)?;
+            } else {
+                states.insert(chat_id, data.as_slice())?;
+            }
             Ok(())
         })
     }
@@ -577,7 +578,7 @@ impl Store {
                 return Err(Error::Invalid(format!("no character {character_id}")));
             }
             let mut chats = tx.open(CHATS)?;
-            let id = id_for(&chats, 0)?;
+            let id = id_for(tx, &chats, CHATS.name(), 0)?;
             let row = ChatRow {
                 character_id,
                 name: name.to_owned(),
@@ -622,7 +623,7 @@ impl Store {
         let source = self.chat_row(chat_id)?;
         self.write(|tx| {
             let mut chats = tx.open(CHATS)?;
-            let branch = id_for(&chats, 0)?;
+            let branch = id_for(tx, &chats, CHATS.name(), 0)?;
             let row = ChatRow {
                 character_id: source.character_id,
                 name: name.to_owned(),
@@ -659,8 +660,8 @@ impl Store {
         })
     }
 
-    /// The chat this one was branched from, while it still exists. Its id can't have gone to
-    /// another chat: a branch's id is higher, and ids are only reused from the top.
+    /// The chat this one was branched from, while it still exists. Ids are never reused, so it's
+    /// never another chat.
     pub(crate) fn chat_parent(&self, chat_id: i64) -> Result<Option<i64>> {
         self.read(|tx| {
             let chats = tx.open(CHATS)?;
@@ -851,10 +852,10 @@ impl Store {
     }
 
     pub(crate) fn save_persona(&self, p: &Persona) -> Result<i64> {
-        let data = pack_json(p)?;
+        let data = pack_record(p)?;
         self.write(|tx| {
             let mut personas = tx.open(PERSONAS)?;
-            let id = id_for(&personas, p.id)?;
+            let id = id_for(tx, &personas, PERSONAS.name(), p.id)?;
             personas.insert(id, data.as_slice())?;
             Ok(id)
         })
@@ -918,7 +919,7 @@ impl Store {
         };
         self.write(|tx| {
             let mut images = tx.open(IMAGES)?;
-            let id = id_for(&images, 0)?;
+            let id = id_for(tx, &images, IMAGES.name(), 0)?;
             images.insert(id, &row)?;
             tx.open(IMAGE_FILES)?.insert(id, image.png.as_slice())?;
             tx.open(IMAGE_THUMBS)?.insert(id, image.thumb.as_slice())?;
@@ -1028,7 +1029,7 @@ impl Store {
     pub(crate) fn save_lorebook(&self, id: i64, name: &str) -> Result<i64> {
         self.write(|tx| {
             let mut books = tx.open(LOREBOOKS)?;
-            let id = id_for(&books, id)?;
+            let id = id_for(tx, &books, LOREBOOKS.name(), id)?;
             books.insert(id, name)?;
             Ok(id)
         })
@@ -1162,21 +1163,41 @@ impl Store {
     }
 }
 
+/// A database encrypted with the raw 256-bit `key`.
+fn options(key: &[u8; KEY_BYTES]) -> Options {
+    Options {
+        encryption: Some(Encryption::new(EncryptionKey::new(*key), Provider::Glomar)),
+        ..Options::default()
+    }
+}
+
 /// Every key under `parent` in a [`Children`] table.
 const fn of(parent: i64) -> RangeInclusive<(i64, i64)> {
     (parent, i64::MIN)..=(parent, i64::MAX)
 }
 
-/// `id`, or the next free one when it's 0. Ids only ever come from the top.
-fn id_for<V: Value + ?Sized>(table: &TableMut<'_, i64, V>, id: i64) -> Result<i64> {
+/// `id`, or a new one when it's 0: above any the table `name` ever gave out, so a link left to a
+/// deleted record never reaches a new one.
+fn id_for<V: Value + ?Sized>(
+    tx: &WriteTxn,
+    table: &TableMut<'_, i64, V>,
+    name: &str,
+    id: i64,
+) -> Result<i64> {
     match id {
-        0 => Ok(table
-            .iter()
-            .keys()
-            .next_back()
-            .transpose()?
-            .unwrap_or(0)
-            .saturating_add(1)),
+        0 => {
+            let mut meta = tx.open(META)?;
+            let key = format!("last_id.{name}");
+            let given = meta.get(key.as_str())?.unwrap_or(0);
+            let top = table.iter().keys().next_back().transpose()?.unwrap_or(0);
+            let next = u64::try_from(top)
+                .unwrap_or(0)
+                .max(given)
+                .checked_add(1)
+                .ok_or_else(|| Error::Invalid("out of ids".into()))?;
+            meta.insert(key.as_str(), next)?;
+            i64::try_from(next).map_err(|_| Error::Invalid("out of ids".into()))
+        }
         id if id < 0 => Err(Error::Invalid(format!("bad id {id}"))),
         id => Ok(id),
     }
@@ -1305,21 +1326,21 @@ fn put_message(tx: &WriteTxn, m: &Message) -> Result<i64> {
     if !tx.open(CHATS)?.contains_key(m.chat_id)? {
         return Err(Error::Invalid(format!("no chat {}", m.chat_id)));
     }
-    put_child(tx, MESSAGES, m.chat_id, m.id, &pack_json(m)?)
+    put_child(tx, MESSAGES, m.chat_id, m.id, &pack_record(m)?)
 }
 
 fn put_entry(tx: &WriteTxn, book_id: i64, id: i64, e: &LoreEntry) -> Result<i64> {
     if !tx.open(LOREBOOKS)?.contains_key(book_id)? {
         return Err(Error::Invalid(format!("no lorebook {book_id}")));
     }
-    put_child(tx, ENTRIES, book_id, id, &pack_json(e)?)
+    put_child(tx, ENTRIES, book_id, id, &pack_record(e)?)
 }
 
 /// Stores the packed `data` under `parent` (inserting when `id` is 0, moving it from another
 /// parent if it had one); returns the id.
 fn put_child(tx: &WriteTxn, table: Children, parent: i64, id: i64, data: &[u8]) -> Result<i64> {
     let mut parents = tx.open(table.parents)?;
-    let id = id_for(&parents, id)?;
+    let id = id_for(tx, &parents, table.parents.name(), id)?;
     let mut items = tx.open(table.items)?;
     if let Some(old) = parents.get(id)?
         && old != parent
@@ -1363,6 +1384,13 @@ fn decode<T: DeserializeOwned>(frame: &[u8]) -> Option<T> {
 
 fn pack_json(item: &impl Serialize) -> Result<Zeroizing<Vec<u8>>> {
     pack(&Zeroizing::new(serde_json::to_string(item)?))
+}
+
+/// `item` packed without what its table key already holds.
+fn pack_record<T: Stored>(item: &T) -> Result<Zeroizing<Vec<u8>>> {
+    let mut bare = item.clone();
+    bare.clear_keys();
+    pack_json(&bare)
 }
 
 /// A record's JSON as stored: one zstd frame, about half the size for chat text.
@@ -1421,7 +1449,43 @@ macro_rules! has_id {
 
 has_id!(Character, Message, Persona, LoreEntry);
 
+/// A packed JSON record. The ids its table key holds are left out of the JSON.
+pub(crate) trait Stored: Serialize + DeserializeOwned + Clone {
+    fn clear_keys(&mut self) {}
+}
+
+impl Stored for Character {
+    fn clear_keys(&mut self) {
+        self.id = 0;
+    }
+}
+
+impl Stored for Persona {
+    fn clear_keys(&mut self) {
+        self.id = 0;
+    }
+}
+
+impl Stored for Message {
+    fn clear_keys(&mut self) {
+        (self.id, self.chat_id) = (0, 0);
+    }
+}
+
+impl Stored for LoreEntry {
+    fn clear_keys(&mut self) {
+        (self.id, self.book_id) = (0, 0);
+    }
+}
+
+impl Stored for ext::State {}
+impl Stored for ImageInfo {}
+
+mod backup;
 mod scan;
+mod search;
+
+pub(crate) use backup::{check_backup, restore, tidy};
 
 #[cfg(test)]
 mod tests;

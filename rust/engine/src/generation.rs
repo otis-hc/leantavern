@@ -21,8 +21,6 @@ use std::time::{Duration, Instant};
 
 /// The most messages a prompt reads back.
 pub(crate) const HISTORY: usize = 1000;
-/// How many times a reply may go back to the model with tool results before it's taken as it is.
-const MAX_TOOL_ROUNDS: usize = 2;
 /// While streaming, what arrived is saved this often, even if the stream then goes quiet. Each save
 /// rewrites the whole reply: more often would cost storage wear for little.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
@@ -84,8 +82,6 @@ pub(crate) struct Job {
     /// Shown to the user once, without stopping anything.
     warning: Option<String>,
     message: Option<Message>,
-    /// The reply's changes to the memory notes, kept on its swipe.
-    changes: Vec<ext::Change>,
     task: Option<tokio::task::AbortHandle>,
 }
 
@@ -93,9 +89,6 @@ pub(crate) struct Job {
 struct Request {
     job: Job,
     messages: Vec<ChatMessage>,
-    tools: api::Tools,
-    /// The notes as the reply starts, its turn, and how many notes there may be.
-    memory: (ext::Memory, u64, usize),
     sampling: Sampling,
     backend: api::Backend,
 }
@@ -111,8 +104,6 @@ impl Engine {
         let Request {
             job,
             messages,
-            tools,
-            memory: (mut memory, turn, max_notes),
             sampling,
             backend,
         } = {
@@ -133,51 +124,18 @@ impl Engine {
         let task = self.runtime.spawn(async move {
             let autosave = tokio::spawn(live.clone().autosave());
             let mut seen_field = None;
-            let mut tools = tools;
-            let mut result = Ok(());
-            for round in 0..=MAX_TOOL_ROUNDS {
-                let from = live.lengths();
-                let calls = api::chat(&backend, &messages, &tools, &sampling, &live.log, |delta| {
-                    let mut slot = lock(&live.job);
-                    let Some(job) = live.running(&mut slot) else {
-                        return;
-                    };
-                    if let Some(field) = job.add(delta) {
-                        seen_field = Some(field);
-                    }
-                    drop(slot);
-                    progress.send_replace(());
-                })
-                .await;
-                let calls = match calls {
-                    Ok(calls) if !calls.is_empty() => calls,
-                    Ok(_) => break,
-                    Err(e) => {
-                        result = Err(e);
-                        break;
-                    }
+            let result = api::chat(&backend, &messages, &sampling, &live.log, |delta| {
+                let mut slot = lock(&live.job);
+                let Some(job) = live.running(&mut slot) else {
+                    return;
                 };
-                let mut results = Vec::with_capacity(calls.len());
-                let mut changes = Vec::new();
-                for call in &calls {
-                    let (result, change) = memory.apply(call, turn, max_notes, ext::By::Reply);
-                    results.push(result);
-                    changes.extend(change);
+                if let Some(field) = job.add(delta) {
+                    seen_field = Some(field);
                 }
-                if let Some(job) = live.running(&mut lock(&live.job)) {
-                    job.changes.extend(changes);
-                    job.unsaved = true;
-                }
+                drop(slot);
                 progress.send_replace(());
-                // A reply written beside its calls is whole: asking again would cost the prompt twice.
-                let Some((text, reasoning)) = live.since(from) else {
-                    break;
-                };
-                if !text.trim().is_empty() || round == MAX_TOOL_ROUNDS {
-                    break;
-                }
-                tools.answer(&text, &reasoning, backend.reasoning_field, &calls, &results);
-            }
+            })
+            .await;
             autosave.abort();
             drop(messages);
             if let Some(field) = seen_field.filter(|f| *f != backend.reasoning_field) {
@@ -243,7 +201,6 @@ impl Engine {
             "error": job.error,
             "warning": job.warning.take(),
             "message": job.message,
-            "changes": job.changes,
         });
         if job.finished {
             *slot = None;
@@ -298,18 +255,20 @@ impl Engine {
     }
 
     /// Refuses the extensions' writes to a chat while a reply is written in it: they change its
-    /// messages, which the reply's next save would write over. The self scan waits for any reply.
+    /// messages, which the reply's next save would write over. The self scan and backups wait for
+    /// any reply.
     pub(crate) fn refuse_under_reply(&self, method: &str, args: &Value) -> Result<()> {
         if !matches!(
             method,
-            "ext.memory" | "ext.summary.set" | "ext.summary.reset" | "store.scan"
+            "ext.summary.set" | "ext.summary.reset" | "store.scan" | "backup.create"
         ) {
             return Ok(());
         }
         let chat_id = args.get("chat_id").and_then(Value::as_i64).unwrap_or(0);
+        let every_chat = matches!(method, "store.scan" | "backup.create");
         let busy = lock(&self.job)
             .as_ref()
-            .is_some_and(|j| !j.finished && (method == "store.scan" || j.chat_id == chat_id));
+            .is_some_and(|j| !j.finished && (every_chat || j.chat_id == chat_id));
         if busy {
             return Err(Error::Invalid("wait for the reply to finish".into()));
         }
@@ -403,25 +362,6 @@ impl Live {
             }
         }
         true
-    }
-
-    /// Where the job's text and reasoning end now.
-    fn lengths(&self) -> (usize, usize) {
-        lock(&self.job)
-            .as_ref()
-            .map_or((0, 0), |j| (j.text.len(), j.reasoning.len()))
-    }
-
-    /// The text and reasoning that came since `from` ([`Self::lengths`]); `None` once the job is
-    /// over.
-    fn since(&self, (text, reasoning): (usize, usize)) -> Option<(String, String)> {
-        let part = |s: &str, from: usize| s.get(from..).unwrap_or_default().to_owned();
-        let mut slot = lock(&self.job);
-        let new = self
-            .running(&mut slot)
-            .map(|job| (part(&job.text, text), part(&job.reasoning, reasoning)));
-        drop(slot);
-        new
     }
 
     fn finish(&self, error: Option<Error>) {
@@ -527,12 +467,9 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
             error: None,
             warning,
             message: None,
-            changes: Vec::new(),
             task: None,
         },
         messages,
-        tools: extensions.tools,
-        memory: (extensions.memory, extensions.turn, extensions.max_notes),
         sampling,
         backend,
     })
@@ -903,11 +840,6 @@ impl Job {
                 m.swipes.push(self.text.to_string());
                 m.swipe_id = m.swipes.len().saturating_sub(1);
             }
-        }
-        if let Some(mark) = m.mark_mut(m.swipe_id) {
-            mark.changes.extend(self.changes.iter().cloned());
-            // A continued reply has new text the curator hasn't read.
-            mark.curated &= self.mode != Mode::Continue;
         }
         if !self.reasoning.is_empty() {
             m.reasoning.resize(m.swipes.len(), String::new());

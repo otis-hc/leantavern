@@ -325,19 +325,11 @@ impl Engine {
         drop(store);
         let (backend, messages, sampling) = request?;
         let mut text = Zeroizing::new(String::new());
-        let no_tools = api::Tools::default();
-        let request = api::chat(
-            &backend,
-            &messages,
-            &no_tools,
-            &sampling,
-            &self.log,
-            |delta| {
-                if let Delta::Text(t) = delta {
-                    text.push_str(t);
-                }
-            },
-        );
+        let request = api::chat(&backend, &messages, &sampling, &self.log, |delta| {
+            if let Delta::Text(t) = delta {
+                text.push_str(t);
+            }
+        });
         // The app waits on this, and other server checks queue behind it.
         let request = api::within(DESCRIBE_TIME, request);
         self.until_closing(request)?;

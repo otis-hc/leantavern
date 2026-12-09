@@ -1,12 +1,7 @@
 package org.leantavern;
 
 import android.content.Context;
-import android.graphics.Typeface;
-import android.text.SpannableStringBuilder;
-import android.text.Spanned;
 import android.text.TextUtils;
-import android.text.style.ForegroundColorSpan;
-import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -18,9 +13,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The model's reasoning and its changes to the chat's private notes, under a header that opens and
- * closes them and says how long it thought ("Thinking..." while it's being written). Closed, the
- * notes stay a count: they're the story's secrets.
+ * The model's reasoning, under a header that opens and closes it and says how long it thought
+ * ("Thinking..." while it's being written).
  */
 final class Thoughts extends LinearLayout {
     /** A summary's section title (OpenAI's, Anthropic's summarized thinking): a bold line alone. */
@@ -32,9 +26,6 @@ final class Thoughts extends LinearLayout {
     final Pieces text;
     private final TextView title;
     private final View body;
-    private final LinearLayout notesBox;
-    private List<Model.NoteChange> notes = List.of();
-    private boolean reasoned = true;
     private boolean open;
     private boolean thinking;
     private long ms;
@@ -61,17 +52,12 @@ final class Thoughts extends LinearLayout {
         View bar = new View(c);
         bar.setBackgroundColor(Fluff.EM);
         row.addView(bar, new LinearLayout.LayoutParams(Ui.dp(c, 2), -1));
-        LinearLayout inside = Ui.column(c);
-        notesBox = Ui.column(c);
-        notesBox.setVisibility(GONE);
-        inside.addView(notesBox, Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
         text = new Pieces(c, () -> {
             TextView t = textView(c);
             CodeBlock.onCopy(t, copy);
             return t;
         });
-        inside.addView(text, Ui.fill());
-        row.addView(inside, Ui.margins(c, Ui.weight(1), 12, 5, 0, 5));
+        row.addView(text, Ui.margins(c, Ui.weight(1), 12, 5, 0, 5));
         row.setVisibility(open ? VISIBLE : GONE);
         body = row;
         addView(body, Ui.margins(c, Ui.fill(), 0, 5, 0, 0));
@@ -151,67 +137,12 @@ final class Thoughts extends LinearLayout {
         return last;
     }
 
-    /**
-     * The reply's changes to the private notes; {@code reasoned}: it has reasoning too (without, the
-     * header names the notes instead of a thinking time).
-     */
-    void setNotes(List<Model.NoteChange> changes, boolean reasoned) {
-        boolean titleChanged = reasoned != this.reasoned || changes.size() != notes.size();
-        this.reasoned = reasoned;
-        text.setVisibility(reasoned ? VISIBLE : GONE);
-        if (!changes.equals(notes)) {
-            notes = List.copyOf(changes);
-            notesBox.removeAllViews();
-            for (Model.NoteChange n : notes) notesBox.addView(noteRow(n), Ui.margins(getContext(), Ui.fill(), 0, 2, 0, 2));
-            notesBox.setVisibility(notes.isEmpty() ? GONE : VISIBLE);
-        }
-        if (titleChanged) updateTitle();
-    }
-
-    /** One change: what it did, the note's number and text, and its turns and maker when they say something. */
-    private View noteRow(Model.NoteChange n) {
-        var c = getContext();
-        LinearLayout row = Ui.row(c);
-        row.setGravity(Gravity.TOP);
-        char glyph = switch (n.action()) {
-            case "add" -> Icon.PLUS;
-            case "remove" -> Icon.TRASH;
-            default -> Icon.PENCIL;
-        };
-        TextView icon = Ui.roomy(Ui.icon(c, glyph, Fluff.FONT * 0.75f, Fluff.QUOTE));
-        row.addView(icon, Ui.margins(c, Ui.wrap(), 0, 2, 6, 0));
-        SpannableStringBuilder line = new SpannableStringBuilder("#" + n.id());
-        line.setSpan(new StyleSpan(Typeface.BOLD), 0, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        line.append("  ");
-        if (!n.text().isEmpty()) {
-            line.append(n.text());
-        } else {
-            muted(line, n.action().equals("remove") ? "removed" : "kept as it was");
-        }
-        String meta = n.turns() > 0 ? n.turns() + (n.turns() == 1 ? " turn" : " turns") : "";
-        if (!n.by().equals("reply")) meta += (meta.isEmpty() ? "" : ", ") + (n.by().equals("user") ? "by you" : "by the curator");
-        if (!meta.isEmpty()) muted(line.append("  "), "(" + meta + ")");
-        TextView t = Ui.text(c, line, Fluff.FONT * 0.9f, Fluff.BODY);
-        t.setLineSpacing(0, 1.13f);
-        row.addView(t, Ui.weight(1));
-        return row;
-    }
-
-    private static void muted(SpannableStringBuilder line, String s) {
-        int from = line.length();
-        line.append(s);
-        line.setSpan(new ForegroundColorSpan(Fluff.EM), from, line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-    }
-
     private void updateTitle() {
         long seconds = ms / 1000;
         String label = thinking ? (seconds > 0 ? "Thinking... " + seconds + "s" : "Thinking...")
-                : !reasoned ? "Private notes"
                 : ms > 0 ? "Thought for " + duration(Math.max(1, Math.round(ms / 1000.0))) : "Thought for some time";
         if (!heading.isEmpty()) label += " \u00b7 " + heading;
-        CharSequence count = notes.isEmpty() ? ""
-                : TextUtils.concat("  ", Markup.icon(Icon.BRAIN), " " + notes.size());
-        title.setText(TextUtils.concat(label, count, "  ", Markup.icon(open ? Icon.CHEVRON_UP : Icon.CHEVRON_DOWN)));
+        title.setText(TextUtils.concat(label, "  ", Markup.icon(open ? Icon.CHEVRON_UP : Icon.CHEVRON_DOWN)));
     }
 
     private static String duration(long seconds) {

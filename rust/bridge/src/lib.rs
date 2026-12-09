@@ -72,16 +72,39 @@ extern "system" fn Java_org_leantavern_Core_nativeOpen<'local>(
     }));
     native(&mut env, |env| {
         let dir = PathBuf::from(data_dir.try_to_string(env)?);
-        let bytes = Zeroizing::new(env.convert_byte_array(&db_key)?);
-        let key: Zeroizing<[u8; KEY_BYTES]> = Zeroizing::new(
-            bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| Failure(format!("key must be {KEY_BYTES} bytes")))?,
-        );
+        let key = database_key(env, &db_key)?;
         let engine = Engine::open(&dir, &key)?;
         Ok(Box::into_raw(Box::new(engine)) as jlong)
     })
+}
+
+/// Restores a backup over the data while no engine has it open.
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_leantavern_Core_nativeRestore<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JClass<'local>,
+    data_dir: JString<'local>,
+    db_key: JByteArray<'local>,
+    backup: JString<'local>,
+) {
+    native(&mut env, |env| {
+        let dir = PathBuf::from(data_dir.try_to_string(env)?);
+        let key = database_key(env, &db_key)?;
+        let backup = PathBuf::from(backup.try_to_string(env)?);
+        Ok(engine::restore(&dir, &key, &backup)?)
+    });
+}
+
+fn database_key(
+    env: &mut Env<'_>,
+    db_key: &JByteArray<'_>,
+) -> Result<Zeroizing<[u8; KEY_BYTES]>, Failure> {
+    let bytes = Zeroizing::new(env.convert_byte_array(db_key)?);
+    let key = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| Failure(format!("key must be {KEY_BYTES} bytes")))?;
+    Ok(Zeroizing::new(key))
 }
 
 #[unsafe(no_mangle)]

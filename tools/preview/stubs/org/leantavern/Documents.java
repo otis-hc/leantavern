@@ -10,6 +10,10 @@ final class Documents {
 
     void saveImage(byte[] png) {}
 
+    void openFile(java.io.File target, java.util.function.Consumer<java.io.File> done) {}
+
+    void saveFile(String name, java.io.File source, java.util.function.Consumer<java.io.File> done) {}
+
     void result(int request, int result, android.content.Intent intent) {}
 
     static String stem(String name) {

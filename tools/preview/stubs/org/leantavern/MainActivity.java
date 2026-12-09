@@ -9,4 +9,6 @@ class MainActivity extends android.app.Activity {
     void documentSaved() {}
 
     void allowScreenshots(boolean on) {}
+
+    void restore(java.io.File backup) {}
 }

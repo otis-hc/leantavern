@@ -32,7 +32,12 @@ public final class MainActivity extends Activity {
     /** Given to the session, which calls it when the data locks. */
     private final Consumer<String> locked = this::locked;
     final Documents documents = new Documents(this);
+    /** A backup to restore over the data before it opens again. */
+    private File restoring;
     private float downX, downY;
+
+    /** How an unlock went; {@code restoreError} is null when a restore asked for worked. */
+    private record Opened(App app, boolean restored, String restoreError) {}
 
     @Override
     protected void onCreate(Bundle state) {
@@ -63,6 +68,7 @@ public final class MainActivity extends Activity {
         setContentView(host);
         vault = new Vault(this);
         data = new File(getNoBackupFilesDir(), "data");
+        if (state == null) Backups.tidy(this);
         // Still open from before this activity was recreated, or while a reply finished without one.
         App open = Session.app();
         if (open != null) attach(open);
@@ -81,24 +87,53 @@ public final class MainActivity extends Activity {
         if (unlocking || destroyed || Session.app() != null) return;
         unlocking = true;
         show(LockScreen.opening(this));
-        vault.unlock(key -> Async.run(() -> {
-            Core core = new Core(data, key);
-            try {
-                String saved = core.call("settings.get", "{\"key\":\"settings\"}");
-                JSONObject settings = saved.equals("null") ? new JSONObject() : new JSONObject(saved);
-                Core.trust(settings.optBoolean(Core.USER_CAS));
-                App app = new App(core, settings, null);
-                // The lock screen stays until the first screen has all it shows: no half-drawn flash.
-                app.preload();
-                return app;
-            } catch (Exception e) {
-                core.close();
-                throw e;
-            }
-        }, this::opened, e -> unlockFailed("Couldn't open your data: " + e.getMessage())), this::unlockFailed);
+        vault.unlock(key -> {
+            File backup = restoring;
+            restoring = null;
+            Async.run(() -> open(key, backup), this::opened,
+                    e -> unlockFailed("Couldn't open your data: " + e.getMessage()));
+        }, this::unlockFailed);
     }
 
-    private void opened(App app) {
+    /** Runs on the worker: the old core, if any, has closed by now. */
+    private Opened open(byte[] key, File backup) throws Exception {
+        String restoreError = null;
+        if (backup != null) {
+            try {
+                Core.restore(data, key, backup);
+            } catch (RuntimeException e) {
+                restoreError = e.getMessage();
+            } finally {
+                backup.delete();
+            }
+        }
+        Core core = new Core(data, key);
+        try {
+            String saved = core.call("settings.get", "{\"key\":\"settings\"}");
+            JSONObject settings = saved.equals("null") ? new JSONObject() : new JSONObject(saved);
+            Core.trust(settings.optBoolean(Core.USER_CAS));
+            App app = new App(core, settings, null);
+            // The lock screen stays until the first screen has all it shows: no half-drawn flash.
+            app.preload();
+            return new Opened(app, backup != null, restoreError);
+        } catch (Exception e) {
+            core.close();
+            throw e;
+        }
+    }
+
+    /** Locks the data, then opens it again with {@code backup} restored over it. */
+    void restore(File backup) {
+        if (destroyed || Session.app() == null) {
+            backup.delete();
+            return;
+        }
+        restoring = backup;
+        Session.lockNow();
+    }
+
+    private void opened(Opened opened) {
+        App app = opened.app();
         unlocking = false;
         if (destroyed) {
             Async.run(() -> {
@@ -110,6 +145,13 @@ public final class MainActivity extends Activity {
         Session.opened(this, app);
         app.ensurePersona();
         attach(app);
+        if (opened.restored()) {
+            if (opened.restoreError() == null) {
+                shell.info("Backup restored.");
+            } else {
+                shell.error("Couldn't restore the backup: " + opened.restoreError() + ". Your data is as it was.");
+            }
+        }
         if (app.settings.flag("api.auto_connect", false)) app.connect();
         // Left while it opened: the lock timer starts now.
         if (!visible) Session.hidden();
@@ -142,6 +184,10 @@ public final class MainActivity extends Activity {
     /** {@code why} null: the user cancelled. */
     private void unlockFailed(String why) {
         unlocking = false;
+        if (restoring != null) {
+            restoring.delete();
+            restoring = null;
+        }
         if (!destroyed) show(LockScreen.locked(this, why, this::unlock, this::erase));
     }
 

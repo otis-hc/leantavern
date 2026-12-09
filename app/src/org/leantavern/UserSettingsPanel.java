@@ -9,7 +9,7 @@ import org.json.JSONObject;
 import org.leantavern.App.Security.Protection;
 
 /**
- * "User Settings" (user-gear icon): security, interface, characters, diagnostics and about. Only settings
+ * "User Settings" (user-gear icon): security, interface, characters, backup, diagnostics and about. Only settings
  * the app acts on are shown; others come as they're built.
  */
 final class UserSettingsPanel implements Shell.Panel {
@@ -32,6 +32,11 @@ final class UserSettingsPanel implements Shell.Panel {
         f.checkNote("bogus_folders", "Tags as Folders", true,
                 "Folder tags (Manage Tags) group characters.");
 
+        f.standout("Backup");
+        f.buttons(Ui.menuButton(f.c, Icon.DOWNLOAD, "Back Up", () -> Backups.create(shell)),
+                Ui.menuButton(f.c, Icon.UPLOAD, "Restore", () -> Backups.restore(shell)));
+        f.note("One file with everything but your API keys. It isn't encrypted: keep it somewhere safe.");
+
         f.standout("Diagnostics");
         f.checkNote("debug.log", "Debug Log", false,
                 "In memory only. Wiped when turned off.");
@@ -50,6 +55,8 @@ final class UserSettingsPanel implements Shell.Panel {
         Popups.confirm(shell, "Scan your data? Records that can't be read, and leftovers of deleted ones, "
                 + "are deleted for good. Everything that reads is kept.", "Scan", () -> {
                     shell.info("Scanning…");
+                    // The scan drops keys no saved connection uses: one just added must be saved first.
+                    app.flushSettings();
                     app.run(() -> new JSONObject(app.core.call("store.scan", "")), r -> {
                         long changed = r.optLong("removed") + r.optLong("repaired");
                         String size = ImagesPanel.size(r.optLong("bytes_before")) + " → "

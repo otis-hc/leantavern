@@ -5,10 +5,16 @@ use crate::api::Role;
 use crate::ext;
 use serde::{Deserialize, Serialize};
 
+/// Ids are left out of the JSON while unset: the store keeps them in its keys instead.
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// A character card (V2 `data` fields). The avatar image lives in the store, not here.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Character {
+    #[serde(skip_serializing_if = "is_default")]
     pub(crate) id: i64,
     pub(crate) name: String,
     pub(crate) description: String,
@@ -113,7 +119,9 @@ pub(crate) struct Chat {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Message {
+    #[serde(skip_serializing_if = "is_default")]
     pub(crate) id: i64,
+    #[serde(skip_serializing_if = "is_default")]
     pub(crate) chat_id: i64,
     pub(crate) name: String,
     pub(crate) is_user: bool,
@@ -126,7 +134,7 @@ pub(crate) struct Message {
     pub(crate) thought_ms: Vec<u64>,
     /// What the extensions keep on each swipe, by the same index.
     #[serde(
-        skip_serializing_if = "Vec::is_empty",
+        skip_serializing_if = "ext::no_marks",
         deserialize_with = "ext::read_marks"
     )]
     pub(crate) marks: Vec<ext::Mark>,
@@ -186,6 +194,7 @@ impl Message {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Persona {
+    #[serde(skip_serializing_if = "is_default")]
     pub(crate) id: i64,
     pub(crate) name: String,
     /// Shown next to the name, never sent.
@@ -327,7 +336,9 @@ pub(crate) enum Source {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct LoreEntry {
+    #[serde(skip_serializing_if = "is_default")]
     pub(crate) id: i64,
+    #[serde(skip_serializing_if = "is_default")]
     pub(crate) book_id: i64,
     /// The entry's title ("memo" in the editor).
     pub(crate) comment: String,

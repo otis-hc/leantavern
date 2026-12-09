@@ -25,8 +25,6 @@ const MAX_IMAGE_BODY: usize = 48 << 20;
 /// The most text and reasoning a reply may bring, whatever `max_tokens` said: the app draws and
 /// saves it whole, so a server ignoring the limit mustn't be able to stall or exhaust either.
 const MAX_REPLY: usize = 1 << 20;
-/// The most tool calls one reply may make.
-const MAX_CALLS: usize = 64;
 /// The longest a reply may stream. A server trickling bytes in under the idle timeout would
 /// otherwise keep it, and the data left open for it, running for good.
 const MAX_REPLY_TIME: Duration = Duration::from_mins(30);
@@ -144,145 +142,6 @@ impl Effort {
 /// `OpenRouter` takes its own form of some parameters; the endpoint tells it apart.
 fn is_openrouter(url: &Url) -> bool {
     matches!(url.host(), Host::Domain(h) if h == "openrouter.ai" || h.ends_with(".openrouter.ai"))
-}
-
-/// Functions the model may call, and the calls and results of earlier rounds, sent after the
-/// messages. Empty: a plain chat request.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Tools {
-    /// `tools` as the `OpenAI` format has them.
-    pub(crate) definitions: Vec<Value>,
-    /// The assistant's `tool_calls` messages and the `tool` results answering them, in order.
-    pub(crate) rounds: Vec<Value>,
-}
-
-impl Tools {
-    /// The assistant message that made `calls`, and a result for each, for the next round.
-    /// `reasoning` goes back in `reasoning_field`: thinking models that call tools need theirs.
-    pub(crate) fn answer(
-        &mut self,
-        text: &str,
-        reasoning: &str,
-        reasoning_field: &str,
-        calls: &[ToolCall],
-        results: &[String],
-    ) {
-        let sent: Vec<Value> = calls
-            .iter()
-            .map(|c| {
-                json!({
-                    "id": c.id,
-                    "type": "function",
-                    "function": { "name": c.name, "arguments": c.arguments },
-                })
-            })
-            .collect();
-        // No `content` at all when there's no text: the spec allows it beside `tool_calls`, where
-        // `null` or `""` trips servers that map it to their own formats (an empty text block).
-        let mut asked = Map::new();
-        asked.insert("role".into(), json!("assistant"));
-        if !text.is_empty() {
-            asked.insert("content".into(), json!(text));
-        }
-        asked.insert("tool_calls".into(), json!(sent));
-        if !reasoning.is_empty() {
-            asked.insert(reasoning_field.into(), json!(reasoning));
-        }
-        self.rounds.push(Value::Object(asked));
-        for (call, result) in calls.iter().zip(results) {
-            self.rounds
-                .push(json!({ "role": "tool", "tool_call_id": call.id, "content": result }));
-        }
-    }
-}
-
-/// A function call the model made, put together from the pieces it streamed in.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ToolCall {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    /// JSON, as the model wrote it: it may not parse.
-    pub(crate) arguments: String,
-}
-
-/// What a reply has used of [`MAX_REPLY`], and the tool calls it made so far.
-struct Taken {
-    budget: usize,
-    calls: Vec<ToolCall>,
-    /// Each call's `index` as the server gave it: servers may start past 0 or skip numbers.
-    indices: Vec<Option<u64>>,
-}
-
-impl Taken {
-    const fn new() -> Self {
-        Self {
-            budget: MAX_REPLY,
-            calls: Vec::new(),
-            indices: Vec::new(),
-        }
-    }
-
-    fn take(&mut self, size: usize) -> Result<()> {
-        self.budget = self.budget.checked_sub(size).ok_or_else(|| {
-            Error::Invalid(format!(
-                "the reply grew past {} MiB, more than a reply can be",
-                MAX_REPLY >> 20
-            ))
-        })?;
-        Ok(())
-    }
-
-    /// Adds `tool_calls` pieces: the first of a call brings its id and name, the rest more of its
-    /// arguments. A piece without an `index` (whole calls, from some servers) is a new call when
-    /// its id is new.
-    fn add_calls(&mut self, pieces: &[Value]) -> Result<()> {
-        for piece in pieces {
-            let field = |path: &str| piece.pointer(path).and_then(Value::as_str);
-            let id = field("/id").filter(|id| !id.is_empty());
-            let name = field("/function/name");
-            let arguments = field("/function/arguments").unwrap_or_default();
-            self.take(arguments.len())?;
-            let index = piece.get("index").and_then(Value::as_u64);
-            let found = match index {
-                Some(_) => self.indices.iter().position(|&known| known == index),
-                None if id.is_some_and(|id| self.calls.last().is_none_or(|c| c.id != id)) => None,
-                None => self.calls.len().checked_sub(1),
-            };
-            let at = match found {
-                Some(at) => at,
-                None if self.calls.len() >= MAX_CALLS => {
-                    return Err(Error::Invalid("the reply made too many tool calls".into()));
-                }
-                None => {
-                    self.calls.push(ToolCall::default());
-                    self.indices.push(index);
-                    self.calls.len().saturating_sub(1)
-                }
-            };
-            if let Some(call) = self.calls.get_mut(at) {
-                if let Some(id) = id {
-                    id.clone_into(&mut call.id);
-                }
-                if let Some(name) = name {
-                    call.name.push_str(name);
-                }
-                call.arguments.push_str(arguments);
-            }
-        }
-        Ok(())
-    }
-
-    /// The calls made, each with an id: a server that sent none gets one made up, as results
-    /// must name the call they answer.
-    fn into_calls(self) -> Vec<ToolCall> {
-        let mut calls = self.calls;
-        for (i, call) in calls.iter_mut().enumerate() {
-            if call.id.is_empty() {
-                call.id = format!("call_{i}");
-            }
-        }
-        calls
-    }
 }
 
 /// A piece of the reply as it arrives.
@@ -433,15 +292,14 @@ pub(crate) async fn within<T>(limit: Duration, work: impl Future<Output = Result
 }
 
 /// Runs one chat completion, handing the reply to `on_delta` piece by piece as it streams, or
-/// whole once it's complete. Returns the tool calls the model made, if `tools` offered any.
+/// whole once it's complete.
 pub(crate) async fn chat(
     backend: &Backend,
     messages: &[ChatMessage],
-    tools: &Tools,
     sampling: &Sampling,
     log: &Log,
     mut on_delta: impl FnMut(Delta<'_>),
-) -> Result<Vec<ToolCall>> {
+) -> Result<()> {
     let (client, base) = connect(backend).await?;
     let mut request = Request::new("POST", base.join("chat/completions"));
     request.header(
@@ -449,16 +307,14 @@ pub(crate) async fn chat(
         Zeroizing::new("application/json".into()),
         false,
     )?;
-    let mut body = request_body(
+    request.body = Zeroizing::new(serde_json::to_vec(&request_body(
         &backend.model,
         messages,
         sampling,
         &backend.extra,
         backend.reasoning_field,
         is_openrouter(&base),
-    );
-    with_tools(&mut body, tools);
-    request.body = Zeroizing::new(serde_json::to_vec(&body)?);
+    ))?);
     let mut raw = log.on().then(|| Zeroizing::new(Vec::new()));
     let result = within(MAX_REPLY_TIME, async {
         let response = send(&client, backend, request, log).await?;
@@ -487,11 +343,11 @@ async fn events(
     mut response: Response,
     on_delta: &mut impl FnMut(Delta<'_>),
     mut raw: Option<&mut Vec<u8>>,
-) -> Result<Vec<ToolCall>> {
+) -> Result<()> {
     let mut pending = Zeroizing::new(Vec::new());
     let mut total: usize = 0;
     let mut finished = false;
-    let mut taken = Taken::new();
+    let mut budget = MAX_REPLY;
     // Undecided until the body's first visible byte.
     let mut whole = None;
     loop {
@@ -525,8 +381,8 @@ async fn events(
         {
             let end = from.saturating_add(relative_end);
             let line = pending.get(consumed..=end).unwrap_or_default();
-            match handle_event(line, &mut taken, on_delta)? {
-                Step::Done => return Ok(taken.into_calls()),
+            match handle_event(line, &mut budget, on_delta)? {
+                Step::Done => return Ok(()),
                 Step::Finished => finished = true,
                 Step::More => {}
             }
@@ -538,25 +394,24 @@ async fn events(
         }
     }
     if whole == Some(true) {
-        completion(&pending, &mut taken, on_delta)?;
-        return Ok(taken.into_calls());
+        return completion(&pending, &mut budget, on_delta);
     }
     if !pending.trim_ascii().is_empty() {
-        match handle_event(&pending, &mut taken, on_delta)? {
-            Step::Done => return Ok(taken.into_calls()),
+        match handle_event(&pending, &mut budget, on_delta)? {
+            Step::Done => return Ok(()),
             Step::Finished => finished = true,
             Step::More => {}
         }
     }
     if finished {
-        return Ok(taken.into_calls());
+        return Ok(());
     }
     Err(Error::Invalid("reply stream ended before [DONE]".into()))
 }
 
 fn handle_event(
     line: &[u8],
-    taken: &mut Taken,
+    budget: &mut usize,
     on_delta: &mut impl FnMut(Delta<'_>),
 ) -> Result<Step> {
     let Some(data) = line.trim_ascii().strip_prefix(b"data:") else {
@@ -571,7 +426,7 @@ fn handle_event(
         return Err(Error::Invalid(format!("server error: {}", error_text(e))));
     }
     if let Some(delta) = event.pointer("/choices/0/delta") {
-        deliver(delta, taken, on_delta)?;
+        deliver(delta, budget, on_delta)?;
     }
     let finish = event.pointer("/choices/0/finish_reason");
     Ok(if finish.is_some_and(|f| !f.is_null()) {
@@ -582,7 +437,7 @@ fn handle_event(
 }
 
 /// A reply that came whole, not streamed.
-fn completion(body: &[u8], taken: &mut Taken, on_delta: &mut impl FnMut(Delta<'_>)) -> Result<()> {
+fn completion(body: &[u8], budget: &mut usize, on_delta: &mut impl FnMut(Delta<'_>)) -> Result<()> {
     let reply: Value = serde_json::from_slice(body)?;
     if let Some(e) = reply.get("error") {
         return Err(Error::Invalid(format!("server error: {}", error_text(e))));
@@ -590,22 +445,28 @@ fn completion(body: &[u8], taken: &mut Taken, on_delta: &mut impl FnMut(Delta<'_
     let message = reply
         .pointer("/choices/0/message")
         .ok_or_else(|| Error::Invalid("the reply holds no message".into()))?;
-    deliver(message, taken, on_delta)
+    deliver(message, budget, on_delta)
 }
 
-/// Hands on what `message` holds, taken from what's left of the reply's budget; tool calls are
-/// kept in `taken`. Empty pieces (a role-only first event, a bare finish) are dropped: each delta
-/// costs the job's lock, a save and a poll's wake-up.
-fn deliver(message: &Value, taken: &mut Taken, on_delta: &mut impl FnMut(Delta<'_>)) -> Result<()> {
+/// Hands on what `message` holds, taken from what's left of the reply's `budget`. Empty pieces
+/// (a role-only first event, a bare finish) are dropped: each delta costs the job's lock, a save
+/// and a poll's wake-up.
+fn deliver(
+    message: &Value,
+    budget: &mut usize,
+    on_delta: &mut impl FnMut(Delta<'_>),
+) -> Result<()> {
     let reasoning = reasoning(message);
     let text = text(message);
     let size = text
         .len()
         .saturating_add(reasoning.map_or(0, |(r, _)| r.len()));
-    taken.take(size)?;
-    if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
-        taken.add_calls(calls)?;
-    }
+    *budget = budget.checked_sub(size).ok_or_else(|| {
+        Error::Invalid(format!(
+            "the reply grew past {} MiB, more than a reply can be",
+            MAX_REPLY >> 20
+        ))
+    })?;
     if let Some((r, field)) = reasoning {
         on_delta(Delta::Reasoning(r, field));
     }
@@ -705,21 +566,6 @@ fn request_body(
     // How the reply is read: extra parameters can't change it.
     body.insert("stream".into(), json!(s.stream));
     Value::Object(body)
-}
-
-/// Offers `tools` and appends their earlier rounds. Nothing is forced: `auto` is the one choice
-/// every compatible server takes.
-fn with_tools(body: &mut Value, tools: &Tools) {
-    if tools.definitions.is_empty() {
-        return;
-    }
-    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
-        messages.extend(tools.rounds.iter().cloned());
-    }
-    if let Some(body) = body.as_object_mut() {
-        body.insert("tools".into(), json!(tools.definitions));
-        body.insert("tool_choice".into(), json!("auto"));
-    }
 }
 
 async fn send(
@@ -1234,12 +1080,6 @@ mod tests {
 
     /// The reply `wire` streams (or holds whole), its text and reasoning joined.
     async fn replied(wire: &[u8]) -> Result<(String, String)> {
-        replied_with_calls(wire)
-            .await
-            .map(|(text, thoughts, _)| (text, thoughts))
-    }
-
-    async fn replied_with_calls(wire: &[u8]) -> Result<(String, String, Vec<ToolCall>)> {
         let mut head = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
         head.extend_from_slice(wire);
         let (mut server, client) = tokio::io::duplex(head.len());
@@ -1249,7 +1089,7 @@ mod tests {
         drop(server);
         let response = crate::http::Response::over(client).await?;
         let (mut text, mut thoughts) = (String::new(), String::new());
-        let calls = events(
+        events(
             response,
             &mut |delta| match delta {
                 Delta::Text(t) | Delta::Reasoning(t, _) if t.is_empty() => panic!("empty delta"),
@@ -1259,52 +1099,7 @@ mod tests {
             None,
         )
         .await?;
-        Ok((text, thoughts, calls))
-    }
-
-    #[tokio::test]
-    async fn tool_calls_come_together_from_pieces_or_whole() {
-        let mut rng = rand::rng();
-        let mut word = || -> String {
-            (0..rng.random_range(1..12))
-                .map(|_| rng.random_range('a'..='z'))
-                .collect()
-        };
-        let count = rand::rng().random_range(1..4);
-        let calls: Vec<ToolCall> = (0..count)
-            .map(|i| ToolCall {
-                id: format!("id{i}{}", word()),
-                name: word(),
-                arguments: json!({ "text": word() }).to_string(),
-            })
-            .collect();
-        let text = word();
-        let event = |delta: Value| format!("data: {}\n\n", json!({"choices": [{"delta": delta}]}));
-        let mut stream = event(json!({"content": text}));
-        // Some servers number calls from past 0 (a proxy's content-block index).
-        let first = rand::rng().random_range(0..3);
-        for (i, c) in calls.iter().enumerate() {
-            let i = i + first;
-            let (head, tail) = c.arguments.split_at(c.arguments.len() / 2);
-            let function = json!({"name": c.name, "arguments": head});
-            stream +=
-                &event(json!({"tool_calls": [{"index": i, "id": c.id, "function": function}]}));
-            stream +=
-                &event(json!({"tool_calls": [{"index": i, "function": {"arguments": tail}}]}));
-        }
-        stream += "data: [DONE]";
-        let (got_text, _, got) = replied_with_calls(stream.as_bytes()).await.unwrap();
-        assert_eq!((got_text.as_str(), &got), (text.as_str(), &calls));
-
-        let sent: Vec<Value> = calls
-            .iter()
-            .map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}))
-            .collect();
-        let whole = json!({"choices": [{"message": {"content": null, "tool_calls": sent}}]});
-        let (_, _, got) = replied_with_calls(whole.to_string().as_bytes())
-            .await
-            .unwrap();
-        assert_eq!(got, calls);
+        Ok((text, thoughts))
     }
 
     #[tokio::test]

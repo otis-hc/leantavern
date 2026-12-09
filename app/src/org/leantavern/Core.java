@@ -38,6 +38,14 @@ final class Core {
         }
     }
 
+    /**
+     * Replaces the data in {@code dataDir} by the backup at {@code backup}; no core may have it open.
+     * Leaves {@code key} as it is. If it fails, the data is as it was.
+     */
+    static void restore(File dataDir, byte[] key, File backup) {
+        nativeRestore(dataDir.getPath(), key, backup.getPath());
+    }
+
     /** One request: a method name and JSON arguments in, JSON out. */
     String call(String method, String json) {
         lifetime.readLock().lock();
@@ -120,6 +128,8 @@ final class Core {
     private static native byte[] nativeRandom(int length);
 
     private static native long nativeOpen(String dataDir, byte[] key);
+
+    private static native void nativeRestore(String dataDir, byte[] key, String backup);
 
     private static native String nativeCall(long handle, String method, String json);
 

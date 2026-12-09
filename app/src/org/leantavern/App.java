@@ -10,7 +10,9 @@ import org.json.JSONObject;
 import org.json.JSONTokener;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.function.Consumer;
 
@@ -87,6 +89,8 @@ final class App {
 
     /** The generation in flight: its mode ("new", "swipe", "continue"). */
     String generating;
+    /** The message the chat view brings into view next time it's built (0: none); it clears it. */
+    long focusMessage;
     /** The user stopped the generation in flight: what arrived shows at once, no easing in. */
     private boolean stopping;
     private long stoppedAt = Long.MIN_VALUE / 2;
@@ -338,6 +342,20 @@ final class App {
         loadChat(args("chat_id", id, "limit", PAGE));
     }
 
+    /**
+     * Opens a chat with {@code messageId} (0: none) brought into view; {@code after} messages
+     * follow it, and enough pages load to hold it.
+     */
+    void openChatAt(long chatId, long messageId, int after) {
+        loadChat(args("chat_id", chatId, "limit", (after / PAGE + 1) * PAGE), messageId);
+    }
+
+    /** The chats of {@code characterId} (0: everyone's) {@code query} finds, most recently used first. */
+    void searchChats(String query, long characterId, Consumer<List<Model.Found>> done) {
+        String request = args("query", query, "character_id", characterId).toString();
+        run(() -> Model.list(core.call("chats.search", request), Model.Found::of), done);
+    }
+
     /** Loads the open chat's messages again. */
     void reloadChat() {
         if (chatId == 0) return;
@@ -372,8 +390,23 @@ final class App {
 
     /** The latest chats of any character, plus the pinned ones, most recently used first. */
     void recentChats(Consumer<List<Model.Chat>> done) {
+        List<Long> asked = pinnedChats();
         String request = recentArgs().toString();
-        run(() -> Model.list(core.call("chats.recent", request), Model.Chat::of), done);
+        run(() -> Model.list(core.call("chats.recent", request), Model.Chat::of), chats -> {
+            forgetGonePins(asked, chats);
+            done.accept(chats);
+        });
+    }
+
+    /** Pinned chats {@code asked} for and missing from {@code recent} were deleted: unpins them. */
+    private void forgetGonePins(List<Long> asked, List<Model.Chat> recent) {
+        Set<Long> there = new HashSet<>();
+        for (Model.Chat chat : recent) there.add(chat.id());
+        List<Long> pinned = pinnedChats();
+        if (!pinned.removeIf(id -> asked.contains(id) && !there.contains(id))) return;
+        JSONArray kept = new JSONArray();
+        for (long id : pinned) kept.put(id);
+        settings.put(RECENT + "pinned", kept);
     }
 
     static final String RECENT = "recent_chats.";
@@ -406,15 +439,22 @@ final class App {
         loadChat(args("chat_id", chatId, "limit", PAGE));
     }
 
-    /** Loads everything needed for the first frame of a chat in one core/database round trip. */
     private void loadChat(JSONObject request) {
+        loadChat(request, 0);
+    }
+
+    /**
+     * Loads everything needed for the first frame of a chat in one core/database round trip, and
+     * has {@code focus} (0: none) brought into view.
+     */
+    private void loadChat(JSONObject request, long focus) {
         int requested = ++opening;
         run(() -> new JSONObject(core.call("chats.load", request.toString())), found -> {
             if (requested != opening) return;
             try {
                 character = Model.Character.of(found.getJSONObject("character"));
                 chatId = found.getLong("chat_id");
-                loaded = PAGE;
+                loaded = request.optInt("limit", PAGE);
                 chat = Model.list(found.getJSONArray("messages"), Model.Message::of);
                 olderMessages = chat.size() >= loaded;
                 parentChat = found.isNull("parent") ? 0 : found.getLong("parent");
@@ -423,6 +463,7 @@ final class App {
                 throw new IllegalStateException(e);
             }
             followPreset();
+            focusMessage = focus;
             onChat.run();
         });
     }
@@ -568,8 +609,7 @@ final class App {
         generatingChat = chatId;
         editsAtStart = chatEdits;
         String tidy = Thoughts.tidy(continued());
-        live = new Live("", "", 0, "", "", 0, tidy, "", render.render(continuedText(), false, List.of()), null, false, 0,
-                List.of());
+        live = new Live("", "", 0, "", "", 0, tidy, "", render.render(continuedText(), false, List.of()), null, false, 0);
         onTail.run();
         flushSettings();
         call("generate.start", args("chat_id", chatId, "mode", mode), r -> poll(), this::generationEnded);
@@ -709,8 +749,8 @@ final class App {
      */
     record Live(String text, String received, long textEnd, String reasoning, String reasoningReceived,
             long reasoningEnd, String tidy, String heading, List<Pieces.Piece> shownText,
-            List<Pieces.Piece> shownThoughts, boolean thinking, long thoughtMs, List<Model.NoteChange> notes) {
-        static final Live NONE = new Live("", "", 0, "", "", 0, "", "", List.of(), List.of(), false, 0, List.of());
+            List<Pieces.Piece> shownThoughts, boolean thinking, long thoughtMs) {
+        static final Live NONE = new Live("", "", 0, "", "", 0, "", "", List.of(), List.of(), false, 0);
         /**
          * Each poll reveals this share of the text not yet shown: bursts from the provider ease in
          * over a few polls instead of landing at once.
@@ -723,21 +763,20 @@ final class App {
             int textFrom = state.optLong("text_at") == 0 ? 0 : text.length();
             int reasoningFrom = state.optLong("reasoning_at") == 0 ? 0 : reasoning.length();
             return step(got, textFrom, reGot, reasoningFrom, state.optLong("text_end"), state.optLong("reasoning_end"),
-                    state.optBoolean("thinking"), state.optLong("thought_ms"),
-                    Model.NoteChange.list(state.optJSONArray("changes")), r, beforeText, beforeThoughts,
+                    state.optBoolean("thinking"), state.optLong("thought_ms"), r, beforeText, beforeThoughts,
                     thoughtsOpen);
         }
 
         /** More of what's already received, with no poll. */
         Live revealed(Render r, String beforeText, String beforeThoughts, boolean thoughtsOpen) {
             return step(received, text.length(), reasoningReceived, reasoning.length(), textEnd, reasoningEnd,
-                    thinking, thoughtMs, notes, r, beforeText, beforeThoughts, thoughtsOpen);
+                    thinking, thoughtMs, r, beforeText, beforeThoughts, thoughtsOpen);
         }
 
         /** The reply waits for its reasoning to be all shown, so the two never ease in at once. */
         private Live step(String got, int textFrom, String reGot, int reasoningFrom, long textEnd, long reasoningEnd,
-                boolean thinking, long thoughtMs, List<Model.NoteChange> notes, Render r, String beforeText,
-                String beforeThoughts, boolean thoughtsOpen) {
+                boolean thinking, long thoughtMs, Render r, String beforeText, String beforeThoughts,
+                boolean thoughtsOpen) {
             String re = reGot.substring(0, revealEnd(reGot, reasoningFrom));
             String t = got.substring(0, re.length() < reGot.length() ? textFrom : revealEnd(got, textFrom));
             List<Pieces.Piece> shown = t.equals(text) ? shownText : r.render(beforeText + t, false, shownText);
@@ -753,7 +792,7 @@ final class App {
                 thoughts = r.render(tidied, true, thoughts == null ? List.of() : thoughts);
             }
             return new Live(t, got, textEnd, re, reGot, reasoningEnd, tidied, head, shown, thoughts, thinking,
-                    thoughtMs, notes);
+                    thoughtMs);
         }
 
         boolean caughtUp() {
@@ -808,10 +847,8 @@ final class App {
         String thoughts = continued() + live.reasoning();
         long thoughtMs = (continuing() ? base.thoughtTime() : 0) + live.thoughtMs();
         // A new reply keeps id 0 while it's written, so its open reasoning stays open.
-        List<Model.NoteChange> notes = new ArrayList<>(continuing() ? base.noteChanges() : List.of());
-        notes.addAll(live.notes());
         return new Model.Message(base != null ? base.id() : 0, character.name(), false, false,
-                List.of(text), 0, List.of(thoughts), List.of(thoughtMs), List.of(notes));
+                List.of(text), 0, List.of(thoughts), List.of(thoughtMs));
     }
 
     /** The reply being written, as last polled. */

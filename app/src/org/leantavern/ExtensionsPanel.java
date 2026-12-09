@@ -1,6 +1,5 @@
 package org.leantavern;
 
-import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
@@ -16,13 +15,10 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * "Extensions" (cubes icon): the built-in ones (summary, dice, memory), their settings, and what
+ * "Extensions" (cubes icon): the built-in ones (summary, dice), their settings, and what
  * they keep for the open chat. All of it is LeanTavern's own code.
  */
 final class ExtensionsPanel implements Shell.Panel {
-    private static final String MEMORY_CURATOR = "After replies";
-    private static final String MEMORY_INLINE = "Tools in replies";
-
     /**
      * A text the user may rewrite: its setting, the key of its built-in text in
      * {@code ext.defaults}, and what the editor says about it. Unset or blank, the core uses the
@@ -38,19 +34,12 @@ final class ExtensionsPanel implements Shell.Panel {
     private static final Text DICE_TEMPLATE = new Text("ext.dice.template", "Roll Template", "dice_template",
             "How the roll goes into the prompt, after the last message. {{roll}} is replaced by the roll, "
                     + "like 7/20.", 3);
-    private static final Text MEMORY_HEADER = new Text("ext.memory.header", "Notes Header", "memory_header",
-            "The line above the notes in the prompt.", 2);
-    private static final Text MEMORY_PROMPT = new Text("ext.memory.prompt", "Curator Prompt", "memory_prompt",
-            "Tells the curator how to keep the notes. {{char}} and {{user}} are filled in.", 10);
 
     private final Shell shell;
     private final App app;
     private final View view;
     private final TextView notice;
     private final LinearLayout summaryBox;
-    private final LinearLayout notesBox;
-    /** The notes are the story's secrets: hidden until asked for. */
-    private boolean notesShown;
     /** Redraws the text rows, once the built-in texts are known. */
     private final List<Runnable> textRows = new ArrayList<>();
     private JSONObject defaults = new JSONObject();
@@ -69,10 +58,8 @@ final class ExtensionsPanel implements Shell.Panel {
         Ui.clickable(notice, () -> state("ext.notice.clear", null));
 
         summaryBox = Ui.column(c);
-        notesBox = Ui.column(c);
         f.drawer("Summary", true, false, this::summary);
         f.drawer("Dice", true, false, this::dice);
-        f.drawer("Memory", true, false, this::memory);
         background(f);
         view = f.scroll();
         app.run(() -> new JSONObject(app.core.call("ext.defaults", "")), d -> {
@@ -170,93 +157,6 @@ final class ExtensionsPanel implements Shell.Panel {
         });
     }
 
-    // --- Memory ---
-
-    private void memory(Form f) {
-        gated(f, f.checkNote("ext.memory.enabled", "Let the AI keep private notes", false,
-                "Short notes for the AI alone, like secrets and plans you haven't learned yet, shown in every "
-                        + "prompt until removed or their turns run out. A note stays with the message that made it: "
-                        + "delete or swipe that message, or branch above it, and the note goes with it."), g -> {
-                    g.radio("ext.memory.mode", List.of(MEMORY_CURATOR, MEMORY_INLINE), List.of(
-                            "A small separate request reads the newest messages and edits the notes. It costs the "
-                                    + "same however long the chat is.",
-                            "The chat's model gets the memory tool itself. A reply that only calls it is asked "
-                                    + "again, which sends the whole prompt twice."), MEMORY_CURATOR);
-                    g.cells(new String[] {"Curator every (replies)", "Most notes"},
-                            g.numberField("ext.memory.every", "2", false, null),
-                            g.numberField("ext.memory.max", "24", false, null));
-                    textRow(g, MEMORY_HEADER);
-                    textRow(g, MEMORY_PROMPT);
-                    g.standout("This Chat's Notes");
-                    g.add(notesBox);
-                });
-    }
-
-    private void showNotes(JSONObject state) {
-        var c = shell.c;
-        notesBox.removeAllViews();
-        if (app.chatId == 0) {
-            notesBox.addView(muted("Open a chat to see its notes."), Ui.fill());
-            return;
-        }
-        long turn = state.optLong("turn");
-        JSONObject memory = state.optJSONObject("memory");
-        JSONArray notes = memory == null ? null : memory.optJSONArray("notes");
-        if (notes == null || notes.length() == 0) notesBox.addView(muted("No notes yet."), Ui.fill());
-        boolean hidden = notes != null && notes.length() > 0 && !notesShown;
-        if (notes != null && notes.length() > 0) {
-            String label = notesShown ? "Hide the notes"
-                    : "Show " + notes.length() + (notes.length() == 1 ? " note" : " notes") + " (spoilers)";
-            notesBox.addView(Ui.menuButton(c, notesShown ? Icon.EYE_SLASH : Icon.EYE, label, () -> {
-                notesShown = !notesShown;
-                showNotes(state);
-            }), Ui.buttonMargins(c));
-        }
-        for (int i = 0; !hidden && i < notes.length(); i++) {
-            JSONObject n = notes.optJSONObject(i);
-            int id = n.optInt("id");
-            LinearLayout texts = Ui.column(c);
-            texts.addView(Ui.text(c, n.optString("text"), Fluff.FONT * 0.9f, Fluff.BODY), Ui.fill());
-            String life = n.isNull("until") ? "#" + id + " · kept until removed"
-                    : "#" + id + " · " + turnsLeft(Math.max(0, n.optLong("until") - turn));
-            texts.addView(Ui.text(c, life, Fluff.FONT * 0.75f, Fluff.EM), Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
-            LinearLayout row = Ui.row(c);
-            row.addView(texts, Ui.weight(1));
-            row.addView(Ui.iconButton(c, Icon.TRASH, 16, () -> state("ext.memory",
-                    App.args("action", "remove", "id", id))));
-            if (i > 0) notesBox.addView(Ui.divider(c));
-            notesBox.addView(row, Ui.margins(c, Ui.fill(), 4, 5, 0, 5));
-        }
-        EditText text = Ui.textPole(c, "A new note", 1);
-        EditText turns = Ui.textPole(c, "Turns", 1);
-        turns.setInputType(InputType.TYPE_CLASS_NUMBER);
-        turns.setGravity(Gravity.CENTER);
-        LinearLayout add = Ui.row(c);
-        add.addView(text, Ui.weight(1));
-        add.addView(turns, Ui.margins(c, new LinearLayout.LayoutParams(Ui.dp(c, 64), -2), 4, 0, 4, 0));
-        add.addView(Ui.menuButton(c, Icon.PLUS, null, () -> {
-            String t = text.getText().toString().trim();
-            if (t.isEmpty()) return;
-            JSONObject args = App.args("action", "add", "text", t);
-            String n = turns.getText().toString().trim();
-            if (!n.isEmpty()) {
-                try {
-                    put(args, "turns", Long.parseLong(n));
-                } catch (NumberFormatException tooLong) {
-                    put(args, "turns", 10_000);
-                }
-            }
-            state("ext.memory", args);
-        }));
-        notesBox.addView(add, Ui.margins(c, Ui.fill(), 0, 6, 0, 0));
-        notesBox.addView(Ui.text(c, "Leave Turns empty to keep a note until it's removed.",
-                Fluff.FONT * 0.8f, Fluff.EM), Ui.margins(c, Ui.fill(), 0, 3, 0, 0));
-    }
-
-    private static String turnsLeft(long n) {
-        return n == 1 ? "1 more turn" : n + " more turns";
-    }
-
     // --- Background requests ---
 
     private void background(Form f) {
@@ -272,7 +172,7 @@ final class ExtensionsPanel implements Shell.Panel {
         Select side = new Select(f.c, names, Math.max(0, ids.indexOf(app.settings.string("ext.side_profile", ""))));
         side.setListener(i -> app.settings.put("ext.side_profile", ids.get(i)));
         f.add(side, Ui.poleMargins(f.c));
-        f.note("Summaries and the memory curator use it. A small, cheap model does well here.");
+        f.note("Summaries use it. A small, cheap model does well here.");
     }
 
     // --- Texts ---
@@ -373,12 +273,9 @@ final class ExtensionsPanel implements Shell.Panel {
         JSONObject a = args == null ? new JSONObject() : args;
         put(a, "chat_id", chat);
         String json = a.toString();
-        Consumer<JSONObject> done = r -> {
+        app.run(() -> new JSONObject(app.core.call(method, json)), r -> {
             if (chat == app.chatId) show(r.optJSONObject("state"));
-            Object result = r.opt("result");
-            if (result instanceof String s && s.startsWith("Error")) shell.error(s.substring(7).trim());
-        };
-        app.run(() -> new JSONObject(app.core.call(method, json)), done);
+        });
     }
 
     private void show(JSONObject state) {
@@ -388,7 +285,6 @@ final class ExtensionsPanel implements Shell.Panel {
         notice.setVisibility(n.isEmpty() ? View.GONE : View.VISIBLE);
         JSONObject summary = s.optJSONObject("summary");
         showSummary(summary == null ? new JSONObject() : summary);
-        showNotes(s);
     }
 
     private static void put(JSONObject o, String key, Object value) {
