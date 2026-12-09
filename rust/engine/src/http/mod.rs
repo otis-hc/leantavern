@@ -164,7 +164,12 @@ impl<'a> Client<'a> {
         loop {
             let opened = tokio::time::timeout(limit, self.open(url))
                 .await
-                .unwrap_or_else(|_| Err(Error::Http("connecting timed out".into())));
+                .unwrap_or_else(|_| {
+                    Err(Error::Http(
+                        "Connecting to the server timed out. Check your network and the API URL."
+                            .into(),
+                    ))
+                });
             match opened {
                 Err(e) if attempt < RETRIES && passing(&e) => {
                     attempt = attempt.saturating_add(1);
@@ -270,7 +275,7 @@ async fn connect(host: &Host, port: u16, pinned: &[SocketAddr]) -> Result<TcpStr
         _ if !pinned.is_empty() => pinned.to_vec(),
         Host::Domain(name) => tokio::net::lookup_host((name.as_str(), port))
             .await
-            .map_err(Error::Net)?
+            .map_err(|_| Error::Http(not_found(name)))?
             .collect(),
         ip => ip
             .ip()
@@ -281,7 +286,7 @@ async fn connect(host: &Host, port: u16, pinned: &[SocketAddr]) -> Result<TcpStr
     let mut queue = interleave(addrs).into_iter();
     // Dropped on return: the attempts still running are aborted.
     let mut attempts = JoinSet::new();
-    let mut last = Error::Http(format!("{host} has no addresses"));
+    let mut last = Error::Http(not_found(&host.to_string()));
     loop {
         if let Some(addr) = queue.next() {
             attempts.spawn(TcpStream::connect(addr));
@@ -297,7 +302,7 @@ async fn connect(host: &Host, port: u16, pinned: &[SocketAddr]) -> Result<TcpStr
                     return Ok(tcp);
                 }
                 Ok(Err(e)) => last = Error::Net(e),
-                Err(e) => last = Error::Http(format!("connecting failed: {e}")),
+                Err(_) => last = Error::Http("Connecting to the server failed.".into()),
             },
             () = tokio::time::sleep(ATTEMPT_DELAY), if more => {}
         }
@@ -344,7 +349,7 @@ impl Head {
         if matches!(self.status, 204 | 304) {
             return Ok(Framing::Done);
         }
-        let bad = |why: &str| Error::Http(format!("malformed reply: {why}"));
+        let bad = malformed;
         let codings: Vec<&str> = self.values("transfer-encoding").collect();
         match codings.as_slice() {
             [] => {}
@@ -370,7 +375,7 @@ impl Head {
 
 /// Reads a status line and headers, skipping a few interim (1xx) replies.
 async fn read_head<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Head> {
-    let bad = |why: &str| Error::Http(format!("malformed reply: {why}"));
+    let bad = malformed;
     let mut total: usize = 0;
     for _ in 0..=MAX_INTERIM {
         let line = read_line(reader).await?;
@@ -432,7 +437,9 @@ async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Vec<u8>> {
     loop {
         let buf = idle(reader.fill_buf()).await?;
         if buf.is_empty() {
-            return Err(Error::Http("the connection closed mid-reply".into()));
+            return Err(Error::Dropped(
+                "The connection closed partway through the reply.",
+            ));
         }
         let (taken, done) = buf
             .iter()
@@ -441,7 +448,7 @@ async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Vec<u8>> {
         line.extend_from_slice(buf.get(..taken).unwrap_or_default());
         reader.consume(taken);
         if line.len() > MAX_LINE {
-            return Err(Error::Http("malformed reply: line too long".into()));
+            return Err(malformed("line too long"));
         }
         if done {
             line.pop();
@@ -488,7 +495,7 @@ impl Response {
     /// Appends the next piece of the body to `out`: false, with nothing appended, once it has all
     /// arrived.
     pub(crate) async fn chunk(&mut self, out: &mut Vec<u8>) -> Result<bool> {
-        let bad = |why: &str| Error::Http(format!("malformed reply: {why}"));
+        let bad = malformed;
         loop {
             match self.framing {
                 Framing::Done | Framing::Length(0) => {
@@ -573,10 +580,22 @@ impl Response {
     async fn take_some(&mut self, max: u64, out: &mut Vec<u8>) -> Result<u64> {
         let n = self.take(max, out).await?;
         if n == 0 {
-            return Err(Error::Http("the connection closed mid-reply".into()));
+            return Err(Error::Dropped(
+                "The connection closed partway through the reply.",
+            ));
         }
         Ok(n)
     }
+}
+
+fn malformed(why: &str) -> Error {
+    Error::Http(format!(
+        "The server's reply isn't valid HTTP ({why}). Check the API URL and port."
+    ))
+}
+
+pub(crate) fn not_found(name: &str) -> String {
+    format!("Couldn't find {name}. Check the API URL, and that you're online.")
 }
 
 /// Server-sent `text` made safe to show, cut to `max` characters: control characters become
@@ -625,7 +644,7 @@ const fn is_token(b: u8) -> bool {
 async fn idle<T>(io: impl Future<Output = std::io::Result<T>>) -> Result<T> {
     tokio::time::timeout(IDLE_TIMEOUT, io)
         .await
-        .map_err(|_| Error::Http("the server went silent".into()))?
+        .map_err(|_| Error::Dropped("The server stopped sending."))?
         .map_err(Error::Net)
 }
 

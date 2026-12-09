@@ -45,13 +45,15 @@ pub(crate) struct Url {
 
 impl Url {
     pub(crate) fn parse(raw: &str) -> Result<Self> {
-        let bad = |why: &str| Error::Invalid(format!("bad URL: {why}"));
+        let bad = |why: &str| Error::Invalid(format!("The URL isn't valid: {why}."));
         if !raw.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(bad(
                 "only visible ASCII is allowed (punycode for international names)",
             ));
         }
-        let (scheme, rest) = raw.split_once("://").ok_or_else(|| bad("no scheme"))?;
+        let (scheme, rest) = raw
+            .split_once("://")
+            .ok_or_else(|| bad("it needs to start with https://"))?;
         let scheme_ok = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
             && scheme
                 .bytes()

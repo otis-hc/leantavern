@@ -92,7 +92,7 @@ pub(super) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
     let head = read_head(&mut reader).await?;
     if !head.is_success() {
         return Err(Error::Http(format!(
-            "the proxy refused the tunnel: {} {}",
+            "The proxy refused to connect to the server ({} {}). Check the proxy's settings.",
             head.status, head.reason
         )));
     }
@@ -104,7 +104,9 @@ pub(super) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 fn refused(why: &str) -> Error {
-    Error::Http(format!("the proxy {why}"))
+    Error::Http(format!(
+        "The proxy {why}. Check the proxy address in API Connections."
+    ))
 }
 
 #[cfg(test)]

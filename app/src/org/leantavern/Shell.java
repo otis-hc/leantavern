@@ -2,6 +2,10 @@ package org.leantavern;
 
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
@@ -56,8 +60,10 @@ final class Shell {
         }
     }
 
-    /** toastr's timings. */
+    /** toastr's timings, stretched for longer messages at a slow reading pace. */
     private static final long TOAST_MS = 4000;
+    private static final long TOAST_MAX_MS = 15000;
+    private static final long TOAST_MS_PER_CHAR = 60;
     private static final long TOAST_FADE_MS = 250;
 
     final Context c;
@@ -398,8 +404,9 @@ final class Shell {
         toast(message, 0xF22F96B4);
     }
 
+    /** The first line says what happened and what to do; the rest, smaller, is the detail behind it. */
     private void toast(String message, int color) {
-        TextView t = Ui.body(c, message);
+        TextView t = Ui.body(c, toastText(message));
         t.setTextColor(0xFFFFFFFF);
         t.setPadding(Ui.dp(c, 14), Ui.dp(c, 10), Ui.dp(c, 14), Ui.dp(c, 10));
         GradientDrawable bg = new GradientDrawable();
@@ -412,6 +419,16 @@ final class Shell {
             if (t.getParent() != null) Anim.fadeOut(t, TOAST_FADE_MS, () -> toasts.removeView(t));
         };
         Ui.clickable(t, hide);
-        t.postDelayed(hide, TOAST_MS);
+        t.postDelayed(hide, Math.min(TOAST_MAX_MS, Math.max(TOAST_MS, message.length() * TOAST_MS_PER_CHAR)));
+    }
+
+    private static CharSequence toastText(String message) {
+        int lineEnd = message.indexOf('\n');
+        if (lineEnd < 0) return message;
+        SpannableString text = new SpannableString(message);
+        int end = message.length();
+        text.setSpan(new RelativeSizeSpan(0.85f), lineEnd + 1, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        text.setSpan(new ForegroundColorSpan(0xD9FFFFFF), lineEnd + 1, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return text;
     }
 }

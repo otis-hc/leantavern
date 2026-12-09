@@ -99,7 +99,9 @@ impl Engine {
         // writes nothing, and a failed prepare takes back its writes (timed lore effects).
         let mut slot = lock(&self.job);
         if slot.as_ref().is_some_and(|j| !j.finished) {
-            return Err(Error::Invalid("already generating".into()));
+            return Err(Error::Invalid(
+                "A reply is already on its way. Wait for it, or stop it.".into(),
+            ));
         }
         let Request {
             job,
@@ -147,9 +149,14 @@ impl Engine {
                 }
             }
             if let Err(e) = &result {
-                live.log.write("error", || format!("generation: {e}"));
+                live.log
+                    .write("error", || format!("generation: {}", e.logged()));
             }
             let replied = result.is_ok();
+            let result = match result {
+                Err(e) if e.is_dropped() && live.keep_partial(&e) => Ok(()),
+                other => other,
+            };
             // A save in progress finishes first: the database blocks.
             tokio::task::block_in_place(|| live.finish(result.err()));
             progress.send_replace(());
@@ -270,7 +277,7 @@ impl Engine {
             .as_ref()
             .is_some_and(|j| !j.finished && (every_chat || j.chat_id == chat_id));
         if busy {
-            return Err(Error::Invalid("wait for the reply to finish".into()));
+            return Err(Error::Invalid("Wait for the reply to finish.".into()));
         }
         Ok(())
     }
@@ -361,6 +368,18 @@ impl Live {
                 }
             }
         }
+        true
+    }
+
+    /// Turns a reply cut short into a warning when part of it arrived; false when nothing did.
+    fn keep_partial(&self, cause: &Error) -> bool {
+        let mut slot = lock(&self.job);
+        let Some(job) = self.running(&mut slot).filter(|j| j.reply().is_some()) else {
+            return false;
+        };
+        job.warning = Some(format!(
+            "The reply was cut off. What arrived is kept: Continue picks it up.\n{cause}"
+        ));
         true
     }
 
@@ -510,7 +529,7 @@ pub(crate) fn side_request(
     with_lore: bool,
 ) -> Result<(api::Backend, Vec<ChatMessage>, Sampling)> {
     if chat_id == 0 {
-        return Err(Error::Invalid("open a chat first".into()));
+        return Err(Error::Invalid("Open a chat first.".into()));
     }
     let backend = config::backend(store)?;
     let s = Config::load(store)?;

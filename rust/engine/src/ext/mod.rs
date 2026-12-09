@@ -353,9 +353,8 @@ pub(crate) async fn after_reply(store: &Mutex<Store>, log: &Log, chat_id: i64) {
     let notice = match summarize(store, log, chat_id, false).await {
         Ok(_) => String::new(),
         Err(e) => {
-            let line = format!("Summary: {e}");
-            log.write("error", || line.clone());
-            line
+            log.write("error", || format!("summary: {}", e.logged()));
+            format!("Summary: {e}")
         }
     };
     let saved = block_in_place(|| {
@@ -412,7 +411,9 @@ pub(crate) async fn summarize(
     };
     let text = side_reply(&pass.backend, &pass.messages, pass.max_tokens, log).await?;
     if text.is_empty() {
-        return Err(Error::Invalid("the summary came back empty".into()));
+        return Err(Error::Invalid(
+            "The summary came back empty. Try again, or check the summary prompt.".into(),
+        ));
     }
     block_in_place(|| {
         let store = lock(store);

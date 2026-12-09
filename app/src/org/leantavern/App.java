@@ -678,6 +678,8 @@ final class App {
             return new Polled(state, next, reply);
         }, p -> {
             JSONObject state = p.state();
+            // Sent once, by whichever poll comes first after it's raised.
+            if (!state.isNull("warning")) onWarning.accept(state.optString("warning"));
             long nextAt = started + (background ? BACKGROUND_POLL_MS : POLL_MS);
             if (state.optBoolean("running")) {
                 live = p.live();
@@ -723,7 +725,6 @@ final class App {
         JSONObject state = p.state();
         ended();
         if (!state.isNull("error")) onError.accept(state.optString("error"));
-        if (!state.isNull("warning")) onWarning.accept(state.optString("warning"));
         if (!placed(p.reply())) reloadChat();
         onIdle.run();
     }

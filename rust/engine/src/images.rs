@@ -52,7 +52,7 @@ impl Generate {
     fn body(&self) -> Result<Value> {
         let prompt = self.prompt.trim();
         if prompt.is_empty() {
-            return Err(Error::Invalid("write a prompt first".into()));
+            return Err(Error::Invalid("Write a prompt first.".into()));
         }
         if prompt.chars().count() > MAX_PROMPT {
             return Err(Error::Invalid(format!(
@@ -118,7 +118,7 @@ impl Engine {
         let body = a.body()?;
         let mut slot = lock(&self.images);
         if slot.as_ref().is_some_and(|j| j.outcome.is_none()) {
-            return Err(Error::Invalid("already generating an image".into()));
+            return Err(Error::Invalid("An image is already on its way.".into()));
         }
         let backend = config::backend_for(&self.store(), &a.profile)?;
         let asked = a.n;
@@ -155,7 +155,7 @@ impl Engine {
                     })
                 });
             if let Err(e) = &outcome {
-                log.write("error", || format!("image generation: {e}"));
+                log.write("error", || format!("image generation: {}", e.logged()));
             }
             if let Some(job) = lock(&jobs).as_mut().filter(|j| j.serial == serial) {
                 job.outcome = Some(outcome.map_err(|e| e.to_string()));
@@ -205,7 +205,9 @@ async fn generate(
     let reply: Reply = serde_json::from_slice(&raw)?;
     drop(raw);
     if reply.data.is_empty() {
-        return Err(Error::Invalid("the server sent no images".into()));
+        return Err(Error::Invalid(
+            "The server sent no images. Check that the model makes images.".into(),
+        ));
     }
     // Each costs a decode that can't be stopped once started, and a place in the gallery.
     if reply.data.len() > usize::from(asked) {
@@ -227,12 +229,14 @@ async fn generate(
         };
         // Checked before decoding, so an oversized one isn't allocated for.
         if (b64.len() / 4).saturating_mul(3) > picture::MAX_ENCODED {
-            return Err(Error::Invalid("images are limited to 16 MiB".into()));
+            return Err(Error::Invalid(
+                "The image is over 16 MiB, more than the app accepts.".into(),
+            ));
         }
         let b64 = b64.trim();
         let mut bytes = Zeroizing::new(vec![0_u8; (b64.len() / 4).saturating_mul(3)]);
         let length = Base64::decode(b64, bytes.as_mut_slice())
-            .map_err(|_| Error::Invalid("the server sent an image that isn't base64".into()))?
+            .map_err(|_| Error::Invalid("The server sent an image that couldn't be read.".into()))?
             .len();
         bytes.truncate(length);
         let revised: String = item.revised_prompt.chars().take(MAX_PROMPT).collect();
@@ -245,7 +249,7 @@ async fn generate(
             .collect()
     })
     .await
-    .map_err(|_| Error::Invalid("image decoding stopped".into()))?
+    .map_err(|_| Error::Invalid("The image couldn't be decoded.".into()))?
 }
 
 /// What the chat's model is asked to describe for a prompt.

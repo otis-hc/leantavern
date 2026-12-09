@@ -71,6 +71,8 @@ impl fmt::Debug for Engine {
     }
 }
 
+const BUSY: &str = "The extensions are still working. Try again in a moment.";
+
 impl Engine {
     /// Opens the data in `dir`, encrypted with `key`, creating it on first use.
     ///
@@ -114,7 +116,8 @@ impl Engine {
     pub fn call(&self, method: &str, args: &str) -> Result<Value> {
         let result = self.dispatch(method, args);
         if let Err(e) = &result {
-            self.log.write("error", || format!("{method}: {e}"));
+            self.log
+                .write("error", || format!("{method}: {}", e.logged()));
         }
         result
     }
@@ -170,7 +173,7 @@ impl Engine {
             "upload.pixels" => {
                 let side = calls::arg::<Shown>(&args)?.side;
                 let png = lock(&self.upload).clone();
-                let png = png.ok_or_else(|| Error::Invalid("upload an image first".into()))?;
+                let png = png.ok_or_else(|| Error::Invalid("Upload an image first.".into()))?;
                 picture::pixels(&png, side)
             }
             _ => Err(Error::Invalid(format!("unknown export method {method}"))),
@@ -189,7 +192,7 @@ impl Engine {
         let source = if a.image == 0 {
             lock(&self.upload)
                 .clone()
-                .ok_or_else(|| Error::Invalid("upload an image first".into()))?
+                .ok_or_else(|| Error::Invalid("Upload an image first.".into()))?
         } else {
             Zeroizing::new(self.store().image(a.image, false)?)
         };
@@ -278,9 +281,10 @@ impl Engine {
                 args.get("chat_id").and_then(Value::as_i64).unwrap_or(0)
             )?)),
             "ext.summarize" => {
-                let _claim = self.busy.claim().ok_or_else(|| {
-                    Error::Invalid("the extensions are still working: try again in a moment".into())
-                })?;
+                let _claim = self
+                    .busy
+                    .claim()
+                    .ok_or_else(|| Error::Invalid(BUSY.into()))?;
                 let chat_id = calls::arg::<ChatOnly>(&args)?.chat_id;
                 let changed =
                     self.until_closing(ext::summarize(&self.store, &self.log, chat_id, true))?;
@@ -414,7 +418,8 @@ const DATABASE: &str = "tavern.tdb";
 ///
 /// When the generator refuses to draw.
 pub fn random(dest: &mut [u8]) -> Result<()> {
-    glomar::rand::fill(dest).map_err(|_| Error::Invalid("the random generator failed".into()))
+    glomar::rand::fill(dest)
+        .map_err(|_| Error::Invalid("The device's random generator failed.".into()))
 }
 
 /// Whether the panic in progress is an image decoder's, which the engine turns into an error
@@ -479,8 +484,10 @@ mod tests {
             let (a, b) = first.split_at(first.floor_char_boundary(first.len() / 2));
             write!(stream, "data: {}\n\ndata: {}\n\n", event(a), event(b)).unwrap();
             stream.flush().unwrap();
-            gate.recv().unwrap();
-            write!(stream, "data: {}\n\ndata: [DONE]\n\n", event(second)).unwrap();
+            // A gate dropped instead of opened cuts the reply off there.
+            if gate.recv().is_ok() {
+                write!(stream, "data: {}\n\ndata: [DONE]\n\n", event(second)).unwrap();
+            }
             head
         })
     }
@@ -584,6 +591,46 @@ mod tests {
                 "sent {header}: {head}"
             );
         }
+    }
+
+    #[test]
+    fn a_reply_cut_off_partway_is_kept_with_a_warning() {
+        let mut rng = rand::rng();
+        let reply: String = (0..rng.random_range(20..200))
+            .map(|_| rng.random_range('a'..='z'))
+            .collect();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (open, gate) = std::sync::mpsc::channel();
+        let server = serve_once(listener, reply.clone(), gate);
+        let (_dir, engine, chat) = replying(port);
+        drop(open);
+        let mut warnings = Vec::new();
+        let done = loop {
+            let state = engine
+                .call("generate.poll", &json!({"wait_ms": 20}).to_string())
+                .unwrap();
+            warnings.extend(
+                state
+                    .get("warning")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            );
+            if state.get("running") == Some(&json!(false)) {
+                break state;
+            }
+        };
+        assert_eq!(done.get("error"), Some(&Value::Null));
+        assert!(
+            matches!(&warnings[..], [w] if w.contains("cut off")),
+            "{warnings:?}"
+        );
+        let half = &reply[..reply.floor_char_boundary(reply.len() / 2)];
+        assert_eq!(
+            texts(&engine, &chat).0.last().map(String::as_str),
+            Some(half)
+        );
+        server.join().unwrap();
     }
 
     /// Answers one request after another with `replies` (whole JSON completions); returns each

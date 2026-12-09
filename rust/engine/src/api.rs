@@ -5,10 +5,11 @@
 //! operation gets a fresh client, so nothing (connections, TLS sessions) links one to the next.
 
 use crate::error::{Error, Result};
-use crate::http::{Client, Host, Request, Response, Url, printable};
+use crate::http::{Client, Host, Request, Response, Url, not_found, printable};
 use crate::log::{self, Log};
 use crate::proxy::Proxy;
 use glomar::zeroize::Zeroizing;
+use regex::Regex;
 use rustls::crypto::CryptoProvider;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -32,6 +33,7 @@ const MAX_REPLY_TIME: Duration = Duration::from_mins(30);
 const ERROR_BODY_TIME: Duration = Duration::from_secs(30);
 /// What a server's error message is cut to.
 const MAX_ERROR: usize = 300;
+const TOO_LARGE: &str = "The server's reply is larger than the app accepts.";
 /// Looking up a local name, which the system resolver could otherwise stall on for good.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// The certificate authorities the device trusts, as [`trust`] last set them.
@@ -162,7 +164,7 @@ pub(crate) async fn models(backend: &Backend, log: &Log, images: bool) -> Result
     })
     .await?;
     log.write("response body", || log::body(&body));
-    let parsed: Value = serde_json::from_slice(&body)?;
+    let parsed: Value = serde_json::from_slice(&body).map_err(unreadable)?;
     let mut ids: Vec<String> =
         parsed
             .get("data")
@@ -288,7 +290,7 @@ pub(crate) async fn images(
 pub(crate) async fn within<T>(limit: Duration, work: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::time::timeout(limit, work)
         .await
-        .map_err(|_| Error::Http("the server took too long".into()))?
+        .map_err(|_| Error::Dropped("The server took too long."))?
 }
 
 /// Runs one chat completion, handing the reply to `on_delta` piece by piece as it streams, or
@@ -359,7 +361,7 @@ async fn events(
         let chunk = pending.get(from..).unwrap_or_default();
         total = total.saturating_add(chunk.len());
         if total > MAX_BODY {
-            return Err(Error::Invalid("reply too large".into()));
+            return Err(Error::Invalid(TOO_LARGE.into()));
         }
         if let Some(raw) = raw.as_deref_mut() {
             let room = log::MAX_ENTRY.saturating_sub(raw.len());
@@ -406,7 +408,9 @@ async fn events(
     if finished {
         return Ok(());
     }
-    Err(Error::Invalid("reply stream ended before [DONE]".into()))
+    Err(Error::Dropped(
+        "The reply ended before the server finished it.",
+    ))
 }
 
 fn handle_event(
@@ -421,9 +425,12 @@ fn handle_event(
     if data == b"[DONE]" {
         return Ok(Step::Done);
     }
-    let event: Value = serde_json::from_slice(data)?;
+    let event: Value = serde_json::from_slice(data).map_err(unreadable)?;
     if let Some(e) = event.get("error") {
-        return Err(Error::Invalid(format!("server error: {}", error_text(e))));
+        return Err(Error::Invalid(format!(
+            "The server reported an error: {}",
+            error_text(e)
+        )));
     }
     if let Some(delta) = event.pointer("/choices/0/delta") {
         deliver(delta, budget, on_delta)?;
@@ -438,13 +445,16 @@ fn handle_event(
 
 /// A reply that came whole, not streamed.
 fn completion(body: &[u8], budget: &mut usize, on_delta: &mut impl FnMut(Delta<'_>)) -> Result<()> {
-    let reply: Value = serde_json::from_slice(body)?;
+    let reply: Value = serde_json::from_slice(body).map_err(unreadable)?;
     if let Some(e) = reply.get("error") {
-        return Err(Error::Invalid(format!("server error: {}", error_text(e))));
+        return Err(Error::Invalid(format!(
+            "The server reported an error: {}",
+            error_text(e)
+        )));
     }
-    let message = reply
-        .pointer("/choices/0/message")
-        .ok_or_else(|| Error::Invalid("the reply holds no message".into()))?;
+    let message = reply.pointer("/choices/0/message").ok_or_else(|| {
+        Error::Http("The server's reply holds no message. Check the API URL.".into())
+    })?;
     deliver(message, budget, on_delta)
 }
 
@@ -463,7 +473,7 @@ fn deliver(
         .saturating_add(reasoning.map_or(0, |(r, _)| r.len()));
     *budget = budget.checked_sub(size).ok_or_else(|| {
         Error::Invalid(format!(
-            "the reply grew past {} MiB, more than a reply can be",
+            "The reply grew past {} MiB, more than a reply can be.",
             MAX_REPLY >> 20
         ))
     })?;
@@ -577,7 +587,10 @@ async fn send(
     if !backend.key.is_empty() {
         let value = Zeroizing::new(format!("Bearer {}", backend.key.trim()));
         request.header("authorization", value, true).map_err(|_| {
-            Error::Invalid("the API key has characters a request can't carry".into())
+            Error::Invalid(
+                "The API key has characters a request can't carry. Check it for stray symbols."
+                    .into(),
+            )
         })?;
     }
     for (name, value) in &backend.extra.headers {
@@ -604,17 +617,47 @@ async fn send(
     if head.is_success() {
         return Ok(response);
     }
+    let (code, reason) = (head.status, head.reason.clone());
     let body = within(ERROR_BODY_TIME, read(response, MAX_BODY))
         .await
         .unwrap_or_default();
     log.write("response body", || log::body(&body));
-    let detail = serde_json::from_slice::<Value>(&body)
+    let mut detail = error_detail(&body);
+    if detail.eq_ignore_ascii_case(&status) {
+        detail.clear();
+    }
+    Err(Error::Status {
+        code,
+        reason,
+        detail,
+    })
+}
+
+fn unreadable(_: serde_json::Error) -> Error {
+    Error::Http("The server's reply isn't valid JSON. Check the API URL.".into())
+}
+
+/// What an error reply says: its JSON error message, an HTML page's title, or its text.
+fn error_detail(body: &[u8]) -> String {
+    if let Ok(v) = serde_json::from_slice::<Value>(body) {
+        return ["error", "detail", "message"]
+            .iter()
+            .find_map(|key| v.get(key))
+            .map_or_default(error_text);
+    }
+    let text = String::from_utf8_lossy(body);
+    let text = text.trim();
+    if !text.starts_with('<') {
+        return printable(text, MAX_ERROR);
+    }
+    let title = Regex::new(r"(?is)<title[^>]*>(.*?)</title")
         .ok()
-        .and_then(|v| v.get("error").map(error_text))
-        .unwrap_or_else(|| printable(&String::from_utf8_lossy(&body), MAX_ERROR));
-    Err(Error::Invalid(format!(
-        "server answered {status}: {detail}"
-    )))
+        .and_then(|r| r.captures(text)?.get(1))
+        .map_or("", |m| m.as_str());
+    printable(
+        &title.split_whitespace().collect::<Vec<_>>().join(" "),
+        MAX_ERROR,
+    )
 }
 
 /// The request as sent, minus what's marked sensitive (the API key) and the URL's query.
@@ -662,8 +705,8 @@ fn sensitive_header(name: &str) -> bool {
 
 fn error_text(e: &Value) -> String {
     let text = e
-        .get("message")
-        .and_then(Value::as_str)
+        .as_str()
+        .or_else(|| e.get("message").and_then(Value::as_str))
         .map_or_else(|| e.to_string(), str::to_owned);
     printable(&text, MAX_ERROR)
 }
@@ -672,7 +715,7 @@ async fn read(mut response: Response, max: usize) -> Result<Zeroizing<Vec<u8>>> 
     let mut body = Zeroizing::new(Vec::new());
     while response.chunk(&mut body).await? {
         if body.len() > max {
-            return Err(Error::Invalid("reply too large".into()));
+            return Err(Error::Invalid(TOO_LARGE.into()));
         }
     }
     Ok(body)
@@ -728,7 +771,11 @@ fn tls_config() -> Result<rustls::ClientConfig> {
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
         .filter(|r| !r.is_empty())
-        .ok_or_else(|| Error::Invalid("the device trusts no certificate authorities".into()))?;
+        .ok_or_else(|| {
+            Error::Invalid(
+                "The device trusts no certificate authorities, so https can't work.".into(),
+            )
+        })?;
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(tls_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| Error::Invalid(e.to_string()))?
@@ -764,12 +811,16 @@ async fn local_addrs(name: &str, port: u16) -> Result<Vec<SocketAddr>> {
     let addrs: Vec<SocketAddr> =
         tokio::time::timeout(LOOKUP_TIMEOUT, tokio::net::lookup_host((name, port)))
             .await
-            .map_err(|_| Error::Http(format!("looking up {name} timed out")))?
-            .map_err(Error::Net)?
+            .map_err(|_| {
+                Error::Http(format!(
+                    "Looking up {name} timed out. Check that you're online."
+                ))
+            })?
+            .map_err(|_| Error::Http(not_found(name)))?
             .collect();
     if addrs.is_empty() || !addrs.iter().all(|a| is_local(a.ip())) {
         return Err(Error::Invalid(format!(
-            "{name} doesn't resolve to this device or the local network, so plain http to it is refused"
+            "{name} isn't on this device or the local network, so plain http to it is refused. Use https."
         )));
     }
     Ok(addrs)
@@ -788,33 +839,35 @@ pub(crate) fn endpoint(raw: &str, proxy: Option<&Proxy>) -> Result<Url> {
     let overlay = tld == "onion" || tld == "i2p";
     if overlay && proxy.is_none() {
         return Err(Error::Invalid(format!(
-            ".{tld} addresses are only reachable through a proxy (Tor: socks5://127.0.0.1:9050, \
-             I2P: http://127.0.0.1:4444)"
+            ".{tld} addresses are only reachable through a proxy. Set one in API Connections (Tor: \
+             socks5://127.0.0.1:9050, I2P: http://127.0.0.1:4444)."
         )));
     }
     if url.has_login() {
         return Err(Error::Invalid(
-            "put the API key in its own field, not in the URL".into(),
+            "Put the API key in its own field, not in the URL.".into(),
         ));
     }
     match url.scheme() {
         "https" => Ok(url),
         "http" if overlay && proxy.is_some_and(is_local_proxy) => Ok(url),
         "http" if overlay => Err(Error::Invalid(
-            "plain http to .onion and .i2p needs a proxy on this device or the local network: \
-             on the way to one farther off, the request would be readable"
+            "Plain http to .onion and .i2p needs a proxy on this device or the local network: \
+             on the way to one farther off, the request would be readable."
                 .into(),
         )),
         "http" if is_local_host(&url) && proxy.is_none() => Ok(url),
         "http" if is_local_host(&url) => Err(Error::Invalid(
-            "plain http to the local network would leave through the proxy unencrypted: turn the \
-             proxy off for local servers, or use https"
+            "Plain http to the local network would leave through the proxy unencrypted. Turn the \
+             proxy off for local servers, or use https."
                 .into(),
         )),
         "http" => Err(Error::Invalid(
-            "plain http is only allowed to this device, the local network, .onion and .i2p".into(),
+            "Plain http is only allowed to this device, the local network, .onion and .i2p. Use https.".into(),
         )),
-        other => Err(Error::Invalid(format!("unsupported scheme {other}"))),
+        other => Err(Error::Invalid(format!(
+            "The API URL starts with {other}:, but only https and http work."
+        ))),
     }
 }
 
@@ -1078,6 +1131,27 @@ mod tests {
         assert_eq!(messages_json(&messages, &field), json!(messages));
     }
 
+    #[test]
+    fn error_replies_show_only_what_the_server_said() {
+        let mut rng = rand::rng();
+        let said: String = (0..rng.random_range(1..40))
+            .map(|_| rng.random_range('a'..='z'))
+            .collect();
+        let page = format!(
+            "\n<!DOCTYPE html><html><head><TITLE lang=en>\n  {said}\t</title>\
+             <style>p{{}}</style></head><body><h1>{said}</h1></body></html>"
+        );
+        assert_eq!(error_detail(page.as_bytes()), said);
+        assert_eq!(error_detail(b"<html><body>401</body></html>"), "");
+        for body in [
+            json!({"error": {"message": said, "code": 401}}),
+            json!({"error": said}),
+            json!({"detail": said}),
+        ] {
+            assert_eq!(error_detail(body.to_string().as_bytes()), said);
+        }
+    }
+
     /// The reply `wire` streams (or holds whole), its text and reasoning joined.
     async fn replied(wire: &[u8]) -> Result<(String, String)> {
         let mut head = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
@@ -1132,7 +1206,7 @@ mod tests {
         let expected = (format!("{a}{b}"), r.clone());
         assert_eq!(replied(done.as_bytes()).await.unwrap(), expected);
         assert_eq!(replied(finished.as_bytes()).await.unwrap(), expected);
-        assert!(replied(start.as_bytes()).await.is_err());
+        assert!(replied(start.as_bytes()).await.unwrap_err().is_dropped());
 
         let whole =
             json!({"choices": [{"message": {"content": format!("{a}{b}"), "reasoning": r}}]});
