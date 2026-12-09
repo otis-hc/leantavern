@@ -72,14 +72,16 @@ final class PromptManager {
         LinearLayout tools = Ui.row(f.c);
         picker = new Select(f.c, List.of(), 0);
         tools.addView(picker, Ui.weight(1));
-        tools.addView(tool(Icon.LINK, this::insert), Ui.margins(f.c, Ui.wrap(), 3, 0, 0, 0));
-        tools.addView(tool(Icon.TRASH, this::delete), Ui.margins(f.c, Ui.wrap(), 3, 0, 0, 0));
-        tools.addView(tool(Icon.RECYCLE, () -> Popups.confirm(shell, "Reset the prompt order to the default?",
-                "Reset", () -> {
+        tools.addView(tool(Icon.LINK, "Add the picked prompt back", this::insert),
+                Ui.margins(f.c, Ui.wrap(), 3, 0, 0, 0));
+        tools.addView(tool(Icon.TRASH, "Delete the picked prompt", this::delete),
+                Ui.margins(f.c, Ui.wrap(), 3, 0, 0, 0));
+        tools.addView(tool(Icon.RECYCLE, "Reset prompt order",
+                () -> Popups.confirm(shell, "Reset the prompt order to the default?", "Reset", () -> {
                     settings.remove(ORDER);
                     refresh();
                 })), Ui.margins(f.c, Ui.wrap(), 3, 0, 0, 0));
-        tools.addView(tool(Icon.PLUS, () -> edit(null)), Ui.margins(f.c, Ui.wrap(), 3, 0, 0, 0));
+        tools.addView(tool(Icon.PLUS, "New prompt", () -> edit(null)), Ui.margins(f.c, Ui.wrap(), 3, 0, 0, 0));
         f.add(tools, Ui.margins(f.c, Ui.fill(), 0, 4, 0, 4));
 
         LinearLayout header = Ui.row(f.c);
@@ -103,8 +105,8 @@ final class PromptManager {
         return new PromptManager(shell, f, edited);
     }
 
-    private TextView tool(char icon, Runnable action) {
-        return Ui.menuButton(shell.c, icon, null, action);
+    private TextView tool(char icon, String name, Runnable action) {
+        return Ui.toolButton(shell.c, icon, name, action);
     }
 
     // --- Data ---
@@ -207,9 +209,9 @@ final class PromptManager {
         if (text(id) == null) name.setTypeface(Fluff.font(false, true));
         name.setAlpha(on ? 1 : 0.5f);
         r.addView(name, Ui.weight(1));
-        if (custom(id) != null) r.addView(rowButton(Icon.UNLINK, () -> detach(id)));
-        r.addView(rowButton(Icon.PENCIL, () -> edit(id)));
-        TextView power = rowButton(Icon.POWER, null);
+        if (custom(id) != null) r.addView(rowButton(Icon.UNLINK, "Detach from preset", () -> detach(id)));
+        r.addView(rowButton(Icon.PENCIL, "Edit", () -> edit(id)));
+        TextView power = rowButton(Icon.POWER, "Turn on or off", null);
         power.setAlpha(on ? 0.9f : 0.3f);
         Ui.clickable(power, () -> {
             List<JSONObject> order = order();
@@ -260,8 +262,8 @@ final class PromptManager {
     }
 
     /** A row's icon button, with room around it for a finger. */
-    private TextView rowButton(char icon, Runnable action) {
-        TextView b = Ui.iconButton(shell.c, icon, 15, action);
+    private TextView rowButton(char icon, String name, Runnable action) {
+        TextView b = Ui.iconButton(shell.c, icon, 15, name, action);
         int pad = Ui.dp(shell.c, 9);
         b.setPadding(pad, pad, pad, pad);
         return b;

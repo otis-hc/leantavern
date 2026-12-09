@@ -533,3 +533,71 @@ fn a_search_finds_chats_by_the_words_in_them() {
         [target.chat_id]
     );
 }
+
+#[test]
+fn a_saved_chat_leads_whatever_state_the_recency_counter_is_in() {
+    let mut rng = rand::rng();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("t.tdb"), &rng.random()).unwrap();
+    random_chats(&store, &mut rng);
+    random_chats(&store, &mut rng);
+    let chats = store.recent_chats(usize::MAX, &[]).unwrap();
+    let send = |chat: i64| {
+        let m = Message {
+            chat_id: chat,
+            swipes: vec![random_text(&mut rand::rng(), 20)],
+            ..Default::default()
+        };
+        store.save_message(&m).unwrap();
+        assert_eq!(
+            store.recent_chats(1, &[]).unwrap().first().unwrap().id,
+            chat
+        );
+    };
+
+    // A database from before the counter was kept.
+    store
+        .write(|tx| Ok(tx.open(META)?.remove(LAST_USED)?))
+        .unwrap();
+    send(chats.last().unwrap().id);
+
+    // One left behind the chats' own is caught up by a scan.
+    store
+        .write(|tx| Ok(tx.open(META)?.insert(LAST_USED, 0)?))
+        .unwrap();
+    assert_eq!(store.scan().unwrap().repaired, 1);
+    send(chats.first().unwrap().id);
+}
+
+#[test]
+fn a_retag_changes_only_the_cards_with_the_tag() {
+    let mut rng = rand::rng();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("t.tdb"), &rng.random()).unwrap();
+    let (from, to, other) = (
+        random_text(&mut rng, 8),
+        random_text(&mut rng, 8),
+        random_text(&mut rng, 8),
+    );
+    let tagged = rng.random_range(1..6);
+    for n in 0..tagged + rng.random_range(1..6) {
+        let tags = if n < tagged {
+            vec![from.clone(), other.clone()]
+        } else {
+            vec![other.clone()]
+        };
+        let c = Character {
+            name: random_text(&mut rng, 10),
+            tags,
+            ..Default::default()
+        };
+        store.save_character(&c).unwrap();
+    }
+
+    assert_eq!(store.retag(&from, Some(&to)).unwrap(), tagged);
+    let mut expected = vec![other.clone(), to.clone()];
+    expected.sort();
+    assert_eq!(store.tags().unwrap(), expected);
+    assert_eq!(store.retag(&to, None).unwrap(), tagged);
+    assert_eq!(store.tags().unwrap(), [other]);
+}

@@ -48,7 +48,7 @@ final class PersonaPanel implements Shell.Panel {
                 NAME_AND_TITLE, List.of("", ""), v -> shell.app.savePersona(
                         Model.Persona.of(0, v.get(0), "").with("title", v.get(1)), true))),
                 Ui.margins(c, Ui.wrap(), 0, 0, 5, 0));
-        tools.addView(Ui.menuButton(c, Icon.FILE_IMPORT, null, this::importPersona),
+        tools.addView(Ui.toolButton(c, Icon.FILE_IMPORT, "Import persona", this::importPersona),
                 Ui.margins(c, Ui.wrap(), 0, 0, 5, 0));
         EditText find = Ui.textPole(c, "Search...", 1);
         find.addTextChangedListener(Ui.onText(text -> {
@@ -62,10 +62,12 @@ final class PersonaPanel implements Shell.Panel {
             fillList();
         });
         tools.addView(sort, Ui.margins(c, new LinearLayout.LayoutParams(Ui.dp(c, 64), -2), 5, 0, 0, 0));
-        TextView grid = Ui.menuButton(c, gridView() ? Icon.LIST : Icon.GRID, null, null);
+        TextView grid = Ui.toolButton(c, gridView() ? Icon.LIST : Icon.GRID,
+                gridView() ? "List view" : "Grid view", null);
         Ui.clickable(grid, () -> {
             shell.app.settings.put("persona.grid", !gridView());
             grid.setText(Markup.icon(gridView() ? Icon.LIST : Icon.GRID));
+            Ui.named(grid, gridView() ? "List view" : "Grid view");
             fillList();
         });
         tools.addView(grid, Ui.margins(c, Ui.wrap(), 5, 0, 0, 0));
@@ -234,10 +236,10 @@ final class PersonaPanel implements Shell.Panel {
         var c = f.c;
         LinearLayout r = Ui.row(c);
         r.addView(Ui.oneLine(Ui.bold(Ui.text(c, p.name(), 17, Fluff.BODY))), Ui.weight(1));
-        button(r, Icon.PENCIL, () -> Popups.fields(shell, "Rename Persona", List.of(
+        button(r, Icon.PENCIL, "Rename", () -> Popups.fields(shell, "Rename Persona", List.of(
                 NAME_AND_TITLE.get(0), NAME_AND_TITLE.get(1)), List.of(p.name(), p.title()),
                 v -> app.savePersona(latest(p).with("name", v.get(0)).with("title", v.get(1)), false)));
-        button(r, Icon.SYNC, () -> {
+        button(r, Icon.SYNC, "Use for all my messages in this chat", () -> {
             if (app.chatId == 0) {
                 shell.error("Open a chat first.");
                 return;
@@ -245,13 +247,14 @@ final class PersonaPanel implements Shell.Panel {
             Popups.confirm(shell, "Name all your messages in this chat " + p.name() + "?", "Re-assign",
                     app::syncUserNames);
         });
-        TextView picture = button(r, Icon.IMAGE, null);
+        TextView picture = button(r, Icon.IMAGE, "Change avatar", null);
         Ui.clickable(picture, () -> Cropper.avatarMenu(shell, picture, "persona", p.id(), p.avatar(), key -> {}));
-        button(r, Icon.GLOBE, () -> lorebook(p)).setTextColor(p.lorebook() != 0 ? Fluff.GOLDEN : Fluff.BODY);
-        button(r, Icon.CLONE, () -> app.savePersona(latest(p).with("id", 0), true));
-        button(r, Icon.FILE_EXPORT, () -> exportPersona(p, "json"));
-        button(r, Icon.PANORAMA, () -> exportPersona(p, "png"));
-        TextView delete = button(r, Icon.SKULL, () -> {
+        button(r, Icon.GLOBE, "Persona lorebook", () -> lorebook(p))
+                .setTextColor(p.lorebook() != 0 ? Fluff.GOLDEN : Fluff.BODY);
+        button(r, Icon.CLONE, "Duplicate", () -> app.savePersona(latest(p).with("id", 0), true));
+        button(r, Icon.FILE_EXPORT, "Export as JSON", () -> exportPersona(p, "json"));
+        button(r, Icon.PANORAMA, "Export as PNG", () -> exportPersona(p, "png"));
+        TextView delete = button(r, Icon.SKULL, "Delete persona", () -> {
             if (app.personas.size() <= 1) {
                 shell.error("You need at least one persona.");
                 return;
@@ -262,8 +265,8 @@ final class PersonaPanel implements Shell.Panel {
         f.add(r, Ui.margins(c, Ui.fill(), 0, 4, 0, 4));
     }
 
-    private TextView button(LinearLayout r, char icon, Runnable action) {
-        TextView b = Ui.menuButton(shell.c, icon, null, action);
+    private TextView button(LinearLayout r, char icon, String name, Runnable action) {
+        TextView b = Ui.toolButton(shell.c, icon, name, action);
         r.addView(b, Ui.margins(shell.c, Ui.wrap(), 4, 0, 0, 0));
         return b;
     }

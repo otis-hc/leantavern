@@ -10,10 +10,16 @@ import java.util.Map;
 
 /**
  * Font Awesome's people, as furries: each is Font Awesome's outline (CC BY 4.0) with its round head
- * swapped for {@link #HEAD}, drawn by {@link #span} where the font's glyph would be. See NOTICE.md.
+ * swapped for {@link #HEAD}, drawn by {@link #span} where the font's glyph would be. Opt-in ("Fluff up
+ * icons"); off, the font's own people show. See NOTICE.md.
  */
 final class Furry {
     private Furry() {}
+
+    static final String SETTING = "fluff_up";
+
+    /** Whether people are drawn as furries; set from {@link #SETTING} when the screen is built. */
+    static boolean on;
 
     /** The eared head with a tuft, on a circle of radius 128 at (224, 208); the ears reach y = 0. */
     private static final String HEAD = "M82.57 0c-.65.01-1.23.1-1.73.29-31.95 13.18-9.34 138.85 13.25 181.11.76 1.58 2.26 3.1 "
@@ -83,11 +89,22 @@ final class Furry {
                     + "s16-7.2 16-16V336z"));
 
     /** Font Awesome's "user", 448 wide, from the ears at y = -80 down to 512. */
-    static final Path USER = glyph(448, 224, 128, 128, USER_BODY).path();
+    private static final Path FURRY_USER = glyph(448, 224, 128, 128, USER_BODY).path();
+    /** The same with Font Awesome's round head, from y = 0. */
+    private static final Path HUMAN_USER = SvgPath.parse(USER_BODY);
 
-    /** Draws {@code glyph} in its furry form, or null for a glyph that isn't a person. */
+    static {
+        HUMAN_USER.addCircle(HEAD_X, 128, HEAD_R, Path.Direction.CW);
+    }
+
+    /** The default avatar's silhouette, 448 wide, its feet at y = 512. */
+    static Path user() {
+        return on ? FURRY_USER : HUMAN_USER;
+    }
+
+    /** Draws {@code glyph} in its furry form; null while off, or for a glyph that isn't a person. */
     static ReplacementSpan span(char glyph) {
-        Glyph g = GLYPHS.get(glyph);
+        Glyph g = on ? GLYPHS.get(glyph) : null;
         return g == null ? null : new Span(g);
     }
 

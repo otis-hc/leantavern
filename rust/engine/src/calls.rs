@@ -404,7 +404,10 @@ fn with_avatars(store: &Store, owner: Owner, mut records: Value) -> Result<Value
     let ids = store.with_avatars(owner)?;
     let mut tag = |record: &mut Value| {
         let id = record.get("id").and_then(Value::as_i64).unwrap_or(0);
-        if let Some(fields) = record.as_object_mut().filter(|_| ids.contains(&id)) {
+        if let Some(fields) = record
+            .as_object_mut()
+            .filter(|_| ids.binary_search(&id).is_ok())
+        {
             fields.insert("avatar".into(), json!(owner.key(id)));
         }
     };

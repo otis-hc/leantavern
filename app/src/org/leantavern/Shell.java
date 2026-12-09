@@ -22,27 +22,29 @@ import java.util.function.Function;
 final class Shell {
     /** The top bar, left to right. */
     enum Drawer {
-        AI_CONFIG(Icon.SLIDERS, AiConfigPanel::new),
-        API(Icon.PLUG_EXCLAMATION, ApiPanel::new),
-        FORMATTING(Icon.FONT, s -> new PlannedPanel(s, "AI Response Formatting",
+        AI_CONFIG(Icon.SLIDERS, "AI Response Configuration", AiConfigPanel::new),
+        API(Icon.PLUG_EXCLAMATION, "API Connection", ApiPanel::new),
+        FORMATTING(Icon.FONT, "AI Response Formatting", s -> new PlannedPanel(s, "AI Response Formatting",
                 "Context and instruct templates for Text Completion APIs. Chat Completion works without them.")),
-        WORLD_INFO(Icon.BOOK_ATLAS, WorldInfoPanel::new),
-        USER_SETTINGS(Icon.USER_GEAR, UserSettingsPanel::new),
-        IMAGES(Icon.PANORAMA, ImagesPanel::new),
-        EXTENSIONS(Icon.CUBES, ExtensionsPanel::new),
-        PERSONA(Icon.FACE_SMILE, PersonaPanel::new),
-        CHARACTERS(Icon.ADDRESS_CARD, CharactersPanel::new);
+        WORLD_INFO(Icon.BOOK_ATLAS, "Worlds/Lorebooks", WorldInfoPanel::new),
+        USER_SETTINGS(Icon.USER_GEAR, "User Settings", UserSettingsPanel::new),
+        IMAGES(Icon.PANORAMA, "Image Generation", ImagesPanel::new),
+        EXTENSIONS(Icon.CUBES, "Extensions", ExtensionsPanel::new),
+        PERSONA(Icon.FACE_SMILE, "Persona Management", PersonaPanel::new),
+        CHARACTERS(Icon.ADDRESS_CARD, "Characters", CharactersPanel::new);
 
         final char icon;
+        final String title;
         final Function<Shell, Panel> make;
 
         /** Unbuilt features keep their place in the bar, dimmer than the rest. */
         float idleAlpha() {
-            return this == FORMATTING ? 0.12f : 0.3f;
+            return this == FORMATTING ? 0.12f : 0.45f;
         }
 
-        Drawer(char icon, Function<Shell, Panel> make) {
+        Drawer(char icon, String title, Function<Shell, Panel> make) {
             this.icon = icon;
+            this.title = title;
             this.make = make;
         }
     }
@@ -86,6 +88,7 @@ final class Shell {
         this.app = app;
         Fluff.loadFonts(c);
         Anim.reduced = app.settings.flag("reduced_motion", false);
+        Furry.on = app.settings.flag(Furry.SETTING, false);
         root = new Overlay(c);
         root.setBackgroundColor(Fluff.BLUR_TINT);
 
@@ -159,7 +162,7 @@ final class Shell {
         LinearLayout bar = Ui.row(c);
         bar.setBackgroundColor(Fluff.BLUR_TINT);
         for (Drawer d : Drawer.values()) {
-            TextView icon = Ui.icon(c, d.icon, 29, Fluff.BODY);
+            TextView icon = Ui.named(Ui.icon(c, d.icon, 29, Fluff.BODY), d.title);
             icon.setAlpha(d.idleAlpha());
             icon.setShadowLayer(Ui.dp(c, 2), 0, 0, Fluff.SHADOW);
             Ui.clickable(icon, () -> toggle(d));
@@ -239,7 +242,7 @@ final class Shell {
         form.setBackground(bg);
         form.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView options = formButton(Icon.BARS, this::options);
+        TextView options = Ui.named(formButton(Icon.BARS, this::options), "Chat options");
         form.addView(options, new LinearLayout.LayoutParams(Ui.dp(c, Fluff.FORM_BLOCK), Ui.dp(c, Fluff.FORM_BLOCK)));
 
         input.setBackground(null);
@@ -261,6 +264,7 @@ final class Shell {
                 send();
             }
         });
+        Ui.named(sendButton, "Send");
         form.addView(sendButton, new LinearLayout.LayoutParams(Ui.dp(c, Fluff.FORM_BLOCK), Ui.dp(c, Fluff.FORM_BLOCK)));
         return form;
     }
@@ -348,7 +352,7 @@ final class Shell {
             root.dismiss();
             action.run();
         });
-        item.setAlpha(0.5f);
+        item.setAlpha(0.8f);
         menu.addView(item, Ui.fill());
     }
 
@@ -377,7 +381,9 @@ final class Shell {
     }
 
     private void updateSendButton() {
-        sendButton.setText(String.valueOf(app.generating != null ? Icon.CIRCLE_STOP : Icon.PAPER_PLANE));
+        boolean stop = app.generating != null;
+        sendButton.setText(String.valueOf(stop ? Icon.CIRCLE_STOP : Icon.PAPER_PLANE));
+        Ui.named(sendButton, stop ? "Stop" : "Send");
     }
 
     private void refreshAiConfig() {

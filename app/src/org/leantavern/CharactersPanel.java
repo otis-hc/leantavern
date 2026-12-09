@@ -41,10 +41,11 @@ final class CharactersPanel implements Shell.Panel {
         this.shell = shell;
         root = Ui.column(shell.c);
         LinearLayout top = Ui.row(shell.c);
-        TextView list = Ui.iconButton(shell.c, Icon.LIST_UL, 27, () -> show(false));
+        TextView list = Ui.iconButton(shell.c, Icon.LIST_UL, 27, "Character list", () -> show(false));
         list.setAlpha(0.9f);
         top.addView(list);
-        root.addView(top, Ui.margins(shell.c, Ui.fill(), 2, 0, 0, 4));
+        // The glyph, not its touch padding, lines up with the buttons under it.
+        root.addView(top, Ui.margins(shell.c, Ui.fill(), -3, 0, 0, 4));
         content = Ui.column(shell.c);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         editing = shell.app.character != null;
@@ -119,23 +120,38 @@ final class CharactersPanel implements Shell.Panel {
         Settings settings = shell.app.settings;
         LinearLayout col = Ui.column(c);
         LinearLayout bar = Ui.row(c);
-        bar.addView(Ui.menuButton(c, Icon.USER_PLUS, null, () -> edit(new JSONObject(), Model.DEFAULT_AVATAR)),
+        bar.addView(Ui.toolButton(c, Icon.USER_PLUS, "New character",
+                () -> edit(new JSONObject(), Model.DEFAULT_AVATAR)),
                 Ui.margins(c, Ui.wrap(), 0, 0, 4, 0));
-        bar.addView(Ui.menuButton(c, Icon.FILE_IMPORT, null, this::importCard),
+        bar.addView(Ui.toolButton(c, Icon.FILE_IMPORT, "Import character", this::importCard),
                 Ui.margins(c, Ui.wrap(), 0, 0, 4, 0));
         Select sort = new Select(c, SORTS, Math.max(0, SORTS.indexOf(settings.string("characters.sort", "A-Z"))));
         bar.addView(sort, Ui.weight(1));
         EditText find = Ui.textPole(c, "Search...", 1);
         find.setText(search);
-        find.setVisibility(settings.flag("characters.search_bar", true) ? View.VISIBLE : View.GONE);
-        bar.addView(Ui.iconButton(c, Icon.SEARCH, 18, () -> {
-            boolean show = find.getVisibility() != View.VISIBLE;
+        Reveal findBar = new Reveal(c, find);
+        findBar.setVisibility(settings.flag("characters.search_bar", true) ? View.VISIBLE : View.GONE);
+        TextView toggle = Ui.toolButton(c, Icon.SEARCH, "Search", null);
+        Runnable mark = () -> toggle.setBackground(Ui.box(c,
+                findBar.getVisibility() == View.VISIBLE ? Fluff.WHITE30 : Fluff.BLUR_TINT, 5));
+        mark.run();
+        Ui.clickable(toggle, () -> {
+            boolean show = findBar.getVisibility() != View.VISIBLE;
             settings.put("characters.search_bar", show);
-            Anim.slide(find, show);
-            if (!show && !search.isEmpty()) find.setText("");
-        }), Ui.margins(c, Ui.wrap(), 6, 0, 2, 0));
+            Anim.slide(findBar, show, Anim.DRAWER);
+            mark.run();
+            if (show) {
+                find.requestFocus();
+                Ui.showKeyboard(find);
+            } else {
+                Ui.hideKeyboard(find);
+                find.clearFocus();
+                if (!search.isEmpty()) find.setText("");
+            }
+        });
+        bar.addView(toggle, Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
         col.addView(bar, Ui.fill());
-        col.addView(find, Ui.poleMargins(c));
+        col.addView(findBar, Ui.poleMargins(c));
 
         Flow filters = new Flow(c);
         col.addView(filters, Ui.margins(c, Ui.fill(), 0, 2, 0, 2));
@@ -262,11 +278,11 @@ final class CharactersPanel implements Shell.Panel {
         App app = shell.app;
         bar.removeAllViews();
         boolean grid = app.settings.flag("characters.grid", false);
-        bar.addView(Ui.menuButton(c, grid ? Icon.LIST : Icon.GRID, null, () -> {
+        bar.addView(Ui.toolButton(c, grid ? Icon.LIST : Icon.GRID, grid ? "List view" : "Grid view", () -> {
             app.settings.put("characters.grid", !grid);
             refill.run();
         }), Ui.margins(c, Ui.wrap(), 3, 0, 3, 0));
-        TextView edit = Ui.menuButton(c, Icon.EDIT, null, () -> {
+        TextView edit = Ui.toolButton(c, Icon.EDIT, "Select several", () -> {
             bulk = !bulk;
             selected.clear();
             refill.run();
@@ -275,13 +291,13 @@ final class CharactersPanel implements Shell.Panel {
         bar.addView(edit, Ui.margins(c, Ui.wrap(), 3, 0, 3, 0));
         if (!bulk) return;
         bar.addView(Ui.small(c, selected.size() + " selected"), Ui.margins(c, Ui.wrap(), 6, 0, 6, 0));
-        bar.addView(Ui.menuButton(c, Icon.CHECK_DOUBLE, null, () -> {
+        bar.addView(Ui.toolButton(c, Icon.CHECK_DOUBLE, "Select all", () -> {
             for (Object e : entities(app.settings.string("characters.sort", "A-Z"))) {
                 if (e instanceof Model.Summary s) selected.add(s.id());
             }
             refill.run();
         }), Ui.margins(c, Ui.wrap(), 3, 0, 3, 0));
-        bar.addView(Ui.menuButton(c, Icon.TRASH, null, () -> {
+        bar.addView(Ui.toolButton(c, Icon.TRASH, "Delete selected", () -> {
             if (selected.isEmpty()) return;
             Popups.confirm(shell, "Delete " + selected.size() + " character(s) and all their chats?", "Delete", () -> {
                 for (long id : selected) app.deleteCharacter(id);
@@ -513,27 +529,28 @@ final class CharactersPanel implements Shell.Panel {
                 picture.setImage(key);
             }));
         }
-        head.addView(picture, Ui.margins(c, Ui.wrap(), 4, 4, 10, 0));
+        head.addView(picture, Ui.margins(c, Ui.wrap(), 0, 4, 10, 0));
         LinearLayout side = Ui.column(c);
         Flow buttons = new Flow(c, true);
-        if (creating) button(buttons, Icon.LEFT_LONG, () -> show(false));
-        TextView star = button(buttons, Icon.STAR, null);
+        if (creating) button(buttons, Icon.LEFT_LONG, "Back to the list", () -> show(false));
+        TextView star = button(buttons, Icon.STAR, "Favorite", null);
         star.setTextColor(card.flag("fav", false) ? Fluff.GOLDEN : Fluff.BODY);
         Ui.clickable(star, () -> {
             card.put("fav", !card.flag("fav", false));
             star.setTextColor(card.flag("fav", false) ? Fluff.GOLDEN : Fluff.BODY);
         });
-        button(buttons, Icon.BOOK, () -> Popups.advancedDefinitions(shell, card));
-        TextView world = button(buttons, Icon.GLOBE, () -> Popups.linkLorebook(shell, card));
+        button(buttons, Icon.BOOK, "Advanced definitions", () -> Popups.advancedDefinitions(shell, card));
+        TextView world = button(buttons, Icon.GLOBE, "Character lorebook", () -> Popups.linkLorebook(shell, card));
         world.setTextColor(card.number("world", 0) != 0 ? Fluff.GOLDEN : Fluff.BODY);
         if (creating) {
-            button(buttons, Icon.USER_CHECK, () -> create(card));
+            button(buttons, Icon.USER_CHECK, "Create character", () -> create(card));
         } else {
-            button(buttons, Icon.FILE_EXPORT, () -> exportCard(id, card.string("name", "Character"), "json"));
-            button(buttons, Icon.PANORAMA, () -> exportCard(id, card.string("name", "Character"), "png"));
-            button(buttons, Icon.FACE_SMILE, () -> connectedPersonas(id));
-            button(buttons, Icon.CLONE, () -> duplicate(card));
-            TextView delete = button(buttons, Icon.SKULL, () -> Popups.confirm(shell,
+            String name = card.string("name", "Character");
+            button(buttons, Icon.FILE_EXPORT, "Export as JSON", () -> exportCard(id, name, "json"));
+            button(buttons, Icon.PANORAMA, "Export as PNG", () -> exportCard(id, name, "png"));
+            button(buttons, Icon.FACE_SMILE, "Connected personas", () -> connectedPersonas(id));
+            button(buttons, Icon.CLONE, "Duplicate", () -> duplicate(card));
+            TextView delete = button(buttons, Icon.SKULL, "Delete character", () -> Popups.confirm(shell,
                     "Delete " + card.string("name", "this character") + " and all their chats?", "Delete", () -> {
                         shell.app.deleteCharacter(id);
                         show(false);
@@ -583,8 +600,8 @@ final class CharactersPanel implements Shell.Panel {
         return f.scroll();
     }
 
-    private TextView button(Flow row, char icon, Runnable action) {
-        TextView b = Ui.menuButton(shell.c, icon, null, action);
+    private TextView button(Flow row, char icon, String name, Runnable action) {
+        TextView b = Ui.toolButton(shell.c, icon, name, action);
         row.addView(b);
         return b;
     }
@@ -673,7 +690,7 @@ final class CharactersPanel implements Shell.Panel {
         EditText input = Ui.textPole(c, "Search / Create tags", 1);
         input.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         controls.addView(input, new LinearLayout.LayoutParams(0, -1, 1));
-        TextView list = Ui.menuButton(c, Icon.TAGS, null, null);
+        TextView list = Ui.toolButton(c, Icon.TAGS, "All tags", null);
         controls.addView(list, Ui.margins(c, new LinearLayout.LayoutParams(-2, -1), 5, 0, 0, 0));
         f.add(controls, Ui.margins(c, Ui.fill(), 0, 6, 0, 2));
         Flow suggestions = f.add(new Flow(c));

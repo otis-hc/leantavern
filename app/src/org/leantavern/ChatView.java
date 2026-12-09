@@ -30,7 +30,8 @@ final class ChatView extends ScrollView {
     /** Between the name and the text. */
     private static final int TEXT_GAP = 5;
     private static final float MESSAGE_META_ALPHA = 0.78f;
-    private static final float MES_BUTTON_ALPHA = 0.22f;
+    private static final float MES_BUTTON_ALPHA = 0.4f;
+    private static final float SWIPE_ALPHA = 0.45f;
     /** Around each message button: a finger-sized touch area. */
     private static final int MES_BUTTON_PAD = 8;
     /** Tells the user's messages from the character's at a glance. */
@@ -78,7 +79,7 @@ final class ChatView extends ScrollView {
         list = Ui.column(c);
         list.setPadding(0, 0, 0, Ui.dp(c, 10));
         addView(list, new LayoutParams(-1, -2));
-        jump = Ui.icon(c, Icon.CHEVRON_DOWN, 16, Fluff.BODY);
+        jump = Ui.named(Ui.icon(c, Icon.CHEVRON_DOWN, 16, Fluff.BODY), "Jump to the newest message");
         jump.setBackground(Ui.box(c, Fluff.GREY30, 20));
         jump.setLayoutParams(new FrameLayout.LayoutParams(Ui.dp(c, 40), Ui.dp(c, 40)));
         jump.setVisibility(GONE);
@@ -465,24 +466,24 @@ final class ChatView extends ScrollView {
     private View swipes(Model.Message m) {
         Context c = getContext();
         LinearLayout swipes = Ui.row(c);
-        TextView left = swipeButton(Icon.CHEVRON_LEFT, () -> turn(-1));
+        TextView left = swipeButton(Icon.CHEVRON_LEFT, "Previous reply", () -> turn(-1));
         // Kept in place, so the counter and the right arrow don't move between swipes.
         if (m.swipeId() == 0) left.setVisibility(INVISIBLE);
         swipes.addView(left);
         if (m.swipes().size() > 1) {
             TextView counter = Ui.text(c, (m.swipeId() + 1) + "/" + m.swipes().size(), 12, Fluff.BODY);
-            counter.setAlpha(0.32f);
+            counter.setAlpha(SWIPE_ALPHA);
             swipes.addView(counter);
         }
-        swipes.addView(swipeButton(Icon.CHEVRON_RIGHT, () -> turn(1)));
+        swipes.addView(swipeButton(Icon.CHEVRON_RIGHT, "Next reply, or a new one", () -> turn(1)));
         return swipes;
     }
 
-    private TextView swipeButton(char glyph, Runnable action) {
-        TextView t = Ui.iconButton(getContext(), glyph, 18, action);
+    private TextView swipeButton(char glyph, String name, Runnable action) {
+        TextView t = Ui.iconButton(getContext(), glyph, 18, name, action);
         int pad = Ui.dp(getContext(), 10);
         t.setPadding(pad, pad, pad, pad);
-        t.setAlpha(0.32f);
+        t.setAlpha(SWIPE_ALPHA);
         return t;
     }
 
@@ -728,21 +729,23 @@ final class ChatView extends ScrollView {
         LinearLayout buttons = Ui.row(c);
         LinearLayout actions = Ui.row(c);
         actions.setVisibility(GONE);
-        actions.addView(mesButton(m.isSystem() ? Icon.EYE_SLASH : Icon.EYE, () -> app.hideMessage(m.id(), !m.isSystem())));
-        actions.addView(mesButton(Icon.CODE_BRANCH, () -> app.branchChat(m.id())));
-        actions.addView(mesButton(Icon.COPY, () -> copy(m.text())));
+        String hide = m.isSystem() ? "Unhide from the AI" : "Hide from the AI";
+        char eye = m.isSystem() ? Icon.EYE_SLASH : Icon.EYE;
+        actions.addView(mesButton(eye, hide, () -> app.hideMessage(m.id(), !m.isSystem())));
+        actions.addView(mesButton(Icon.CODE_BRANCH, "Branch from here", () -> app.branchChat(m.id())));
+        actions.addView(mesButton(Icon.COPY, "Copy", () -> copy(m.text())));
         buttons.addView(actions);
-        TextView hint = mesButton(Icon.ELLIPSIS, null);
+        TextView hint = mesButton(Icon.ELLIPSIS, "More actions", null);
         Ui.clickable(hint, () -> openActions(hint, actions));
         buttons.addView(hint);
-        buttons.addView(mesButton(Icon.PENCIL, () -> edit(m)));
+        buttons.addView(mesButton(Icon.PENCIL, "Edit", () -> edit(m)));
         // The buttons' padding is their touch area: it overhangs the header instead of growing it.
         buttons.setLayoutParams(Ui.margins(c, Ui.wrap(), 0, -MES_BUTTON_PAD, -MES_BUTTON_PAD, -MES_BUTTON_PAD));
         return buttons;
     }
 
-    private TextView mesButton(char glyph, Runnable onClick) {
-        TextView t = Ui.roomy(Ui.icon(getContext(), glyph, 16, Fluff.BODY));
+    private TextView mesButton(char glyph, String name, Runnable onClick) {
+        TextView t = Ui.named(Ui.roomy(Ui.icon(getContext(), glyph, 16, Fluff.BODY)), name);
         int pad = Ui.dp(getContext(), MES_BUTTON_PAD);
         t.setPadding(pad, pad, pad, pad);
         t.setAlpha(MES_BUTTON_ALPHA);
@@ -948,7 +951,6 @@ final class ChatView extends ScrollView {
                 Shell.Drawer.CHARACTERS), Ui.fill());
         LinearLayout privacy = Ui.row(c);
         privacy.setGravity(Gravity.TOP);
-        privacy.setPadding(Ui.dp(c, 4), 0, Ui.dp(c, 4), 0);
         TextView shield = Ui.icon(c, Icon.SHIELD_HALVED, Fluff.FONT, Fluff.QUOTE);
         privacy.addView(shield, Ui.margins(c, Ui.wrap(), 0, 2, 10, 0));
         privacy.addView(Ui.text(c, "Stays on this device, encrypted. Only your API sees chats.", Fluff.FONT * 0.85f, Fluff.EM), Ui.weight(1));
@@ -1044,7 +1046,7 @@ final class ChatView extends ScrollView {
             list.addView(row, Ui.margins(c, Ui.fill(), 0, 3, 0, 3));
         }
         if (extra.isEmpty()) return;
-        TextView more = Ui.menuButton(c, Icon.CHEVRON_DOWN, null, null);
+        TextView more = Ui.toolButton(c, Icon.CHEVRON_DOWN, "More chats", null);
         more.setRotation(expanded ? 180 : 0);
         Ui.clickable(more, () -> {
             expanded = !expanded;
@@ -1070,7 +1072,7 @@ final class ChatView extends ScrollView {
         LinearLayout head = Ui.row(c);
         CharSequence title = TextUtils.concat(Markup.bold(who.name()), " – ", chat.title());
         head.addView(Ui.oneLine(Ui.body(c, title)), Ui.weight(1));
-        TextView more = Ui.roomy(Ui.icon(c, Icon.ELLIPSIS, 16, Fluff.BODY));
+        TextView more = Ui.named(Ui.roomy(Ui.icon(c, Icon.ELLIPSIS, 16, Fluff.BODY)), "Chat actions");
         more.setAlpha(0.5f);
         more.setPadding(Ui.dp(c, 10), Ui.dp(c, 2), Ui.dp(c, 10), Ui.dp(c, 2));
         Ui.clickable(more, () -> Popups.menu(shell, more, List.of(

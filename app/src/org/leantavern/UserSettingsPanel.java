@@ -1,6 +1,7 @@
 package org.leantavern;
 
 import android.view.View;
+import android.widget.LinearLayout;
 
 import java.util.List;
 import java.util.function.BiConsumer;
@@ -22,30 +23,34 @@ final class UserSettingsPanel implements Shell.Panel {
         security(shell, f);
 
         f.standout("Interface");
-        f.checkNote("reduced_motion", "Reduced Motion", false,
-                "No animations.").setListener(on -> {
-                    shell.app.settings.put("reduced_motion", on);
-                    Anim.reduced = on;
+        f.checkNote("reduced_motion", "Reduced motion", false, "No animations.").setListener(on -> {
+            shell.app.settings.put("reduced_motion", on);
+            Anim.reduced = on;
+        });
+        f.checkNote(Furry.SETTING, "Fluff up icons", false, "People icons and blank avatars get ears.")
+                .setListener(on -> {
+                    shell.app.settings.put(Furry.SETTING, on);
+                    // Every icon and avatar is drawn again; Settings stays open.
+                    if (shell.c instanceof MainActivity activity) activity.redraw().show(Shell.Drawer.USER_SETTINGS);
                 });
 
         f.standout("Characters");
-        f.checkNote("bogus_folders", "Tags as Folders", true,
-                "Folder tags (Manage Tags) group characters.");
+        f.checkNote("bogus_folders", "Tags as folders", true, "Folder tags group characters (Manage Tags).");
 
         f.standout("Backup");
-        f.buttons(Ui.menuButton(f.c, Icon.DOWNLOAD, "Back Up", () -> Backups.create(shell)),
-                Ui.menuButton(f.c, Icon.UPLOAD, "Restore", () -> Backups.restore(shell)));
-        f.note("One file with everything but your API keys. It isn't encrypted: keep it somewhere safe.");
+        f.spread(f.button(Icon.DOWNLOAD, "Back up", () -> Backups.create(shell)),
+                f.button(Icon.UPLOAD, "Restore", () -> Backups.restore(shell)));
+        f.note("Everything but API keys. Not encrypted: keep it safe.");
 
         f.standout("Diagnostics");
-        f.checkNote("debug.log", "Debug Log", false,
-                "In memory only. Wiped when turned off.");
-        f.buttons(Ui.menuButton(f.c, Icon.LIST_UL, "View Debug Log", () -> Popups.debugLog(shell)),
-                Ui.menuButton(f.c, Icon.REPEAT, "Reload Chat", shell.app::reloadChat));
-        f.buttons(Ui.menuButton(f.c, Icon.SHIELD_HALVED, "Self Scan", () -> selfScan(shell)));
-        f.note("Deletes what can't be read or belongs to nothing, then shrinks the data.");
-        f.standout("About");
-        f.buttons(Ui.menuButton(f.c, Icon.CIRCLE_INFO, "About LeanTavern", () -> About.show(shell)));
+        f.checkNote("debug.log", "Debug log", false, "In memory only. Wiped when turned off.");
+        f.spread(f.button(Icon.LIST_UL, "View log", () -> Popups.debugLog(shell)),
+                f.button(Icon.REPEAT, "Reload chat", shell.app::reloadChat),
+                f.button(Icon.SHIELD_HALVED, "Self scan", () -> selfScan(shell)));
+        f.note("Self scan clears broken leftovers and shrinks the data.");
+
+        LinearLayout about = f.spread(f.button(Icon.CIRCLE_INFO, "About LeanTavern", () -> About.show(shell)));
+        ((LinearLayout.LayoutParams) about.getLayoutParams()).topMargin = Ui.dp(f.c, 12);
         view = f.scroll();
     }
 
@@ -82,8 +87,7 @@ final class UserSettingsPanel implements Shell.Panel {
                             if (shell.c instanceof MainActivity activity) activity.allowScreenshots(on);
                         });
         f.checkNote(Core.USER_CAS, "Trust user-added certificates", false,
-                "For your own servers with a CA you installed. Any app or profile able to add one "
-                        + "(work profile, MDM) could then read your API traffic.").setListener(on -> {
+                "For your own CA. Any other added CA could read API traffic.").setListener(on -> {
                             shell.app.settings.put(Core.USER_CAS, on);
                             Async.run(() -> {
                                 Core.trust(on);
@@ -95,16 +99,14 @@ final class UserSettingsPanel implements Shell.Panel {
             f.note("Key protection is only available on the phone.");
             return;
         }
-        f.note("Keys are kept in: " + security.level());
         Protection now = security.protection();
         Check auth = f.checkNote(null, "Require fingerprint, face or screen lock", now != Protection.NONE,
-                "Asked on every open. Removing the screen lock makes the data unreadable.");
+                "Asked on every open. Removing the screen lock loses the data.");
         Check biometric = f.checkNote(null, "Biometrics only", now == Protection.BIOMETRIC_ONLY,
-                "No screen lock fallback. Adding or removing a fingerprint or face makes the data unreadable: "
-                        + "turn this off first.");
+                "No screen lock fallback.\nChanging a fingerprint or face loses the data.");
         View biometricRow = (View) biometric.getParent();
         // Under the setting it narrows.
-        ((android.widget.LinearLayout.LayoutParams) biometricRow.getLayoutParams()).leftMargin = Ui.dp(f.c, 23);
+        ((LinearLayout.LayoutParams) biometricRow.getLayoutParams()).leftMargin = Ui.dp(f.c, 23);
         biometricRow.setVisibility(now != Protection.NONE ? View.VISIBLE : View.GONE);
         // Shows what the key needs now, whether the change went through or not.
         Runnable sync = () -> {
@@ -126,11 +128,12 @@ final class UserSettingsPanel implements Shell.Panel {
                 on ? "Your data now needs you to unlock it." : "Your data no longer asks you to unlock it."));
         biometric.setListener(on -> protect.accept(on ? Protection.BIOMETRIC_ONLY : Protection.ANY_UNLOCK,
                 on ? "Only a fingerprint or face opens your data now." : "The screen lock opens your data again."));
-        f.labeledSelect("Lock after leaving:", "security.lock_timeout",
+        f.labeledSelect("Lock after leaving", "security.lock_timeout",
                 List.of("Immediately", "1 minute", "5 minutes", "15 minutes", "30 minutes", "1 hour",
                         "Until restart"),
                 "5 minutes");
-        f.note("Out of sight, a reply finishes unless the lock comes first.");
+        f.note("A reply in progress keeps going until the lock.");
+        f.note("Keys are kept in " + security.level() + ".");
     }
 
     @Override

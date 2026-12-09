@@ -11,4 +11,8 @@ class MainActivity extends android.app.Activity {
     void allowScreenshots(boolean on) {}
 
     void restore(java.io.File backup) {}
+
+    Shell redraw() {
+        return null;
+    }
 }

@@ -169,10 +169,10 @@ final class ApiPanel implements Shell.Panel {
         Select select = new Select(c, names, selected);
         select.setListener(i -> app.selectProfile(all.optJSONObject(i).optString("id")));
         r.addView(select, Ui.weight(1));
-        r.addView(Ui.menuButton(c, Icon.PLUS, null, () -> Popups.text(shell, "New connection", "", 1, n -> {
+        r.addView(Ui.toolButton(c, Icon.PLUS, "New connection", () -> Popups.text(shell, "New connection", "", 1, n -> {
             if (!n.isBlank()) app.addProfile(n.trim());
         })), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
-        TextView more = Ui.menuButton(c, Icon.ELLIPSIS, null, null);
+        TextView more = Ui.toolButton(c, Icon.ELLIPSIS, "Connection actions", null);
         Ui.clickable(more, () -> Popups.menu(shell, more, List.of(
                 new Popups.Item(Icon.PENCIL, "Rename", () -> Popups.text(shell, "Rename connection", name(profile), 1,
                         n -> {
@@ -225,7 +225,7 @@ final class ApiPanel implements Shell.Panel {
         Select select = new Select(c, labels, selected);
         select.setListener(i -> useKey(keys.optJSONObject(i).optString("id"), true));
         r.addView(select, new LinearLayout.LayoutParams(0, -1, 1));
-        r.addView(Ui.menuButton(c, Icon.PENCIL, null, () -> {
+        r.addView(Ui.toolButton(c, Icon.PENCIL, "Rename key", () -> {
             JSONObject k = keys.optJSONObject(select.selected());
             Popups.text(shell, "Rename key", k.optString("label"), 1, n -> {
                 if (n.isBlank()) return;
@@ -234,7 +234,7 @@ final class ApiPanel implements Shell.Panel {
                 build();
             });
         }), Ui.margins(c, new LinearLayout.LayoutParams(-2, -1), 4, 0, 0, 0));
-        r.addView(Ui.menuButton(c, Icon.TRASH, null, () -> {
+        r.addView(Ui.toolButton(c, Icon.TRASH, "Delete key", () -> {
             JSONObject k = keys.optJSONObject(select.selected());
             Popups.confirm(shell, "Delete the key \"" + k.optString("label") + "\"?", "Delete",
                     () -> deleteKey(k.optString("id")));
@@ -245,7 +245,7 @@ final class ApiPanel implements Shell.Panel {
     private View newKeyRow(android.content.Context c) {
         newKey = passwordField(c);
         newKey.setHint(keys().length() == 0 ? "Paste a key" : "Paste another key");
-        return withButton(c, newKey, Icon.PLUS, () -> addKey(null));
+        return withButton(c, newKey, Icon.PLUS, "Add key", () -> addKey(null));
     }
 
     private void useKey(String id, boolean changed) {
@@ -370,10 +370,12 @@ final class ApiPanel implements Shell.Panel {
     }
 
     /** A field and a button sharing one height. */
-    private static LinearLayout withButton(android.content.Context c, EditText field, char icon, Runnable action) {
+    private static LinearLayout withButton(android.content.Context c, EditText field, char icon, String name,
+            Runnable action) {
         LinearLayout r = Ui.row(c);
         r.addView(field, new LinearLayout.LayoutParams(0, -1, 1));
-        r.addView(Ui.menuButton(c, icon, null, action), Ui.margins(c, new LinearLayout.LayoutParams(-2, -1), 4, 0, 0, 0));
+        r.addView(Ui.toolButton(c, icon, name, action),
+                Ui.margins(c, new LinearLayout.LayoutParams(-2, -1), 4, 0, 0, 0));
         return r;
     }
 

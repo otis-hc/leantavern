@@ -7,9 +7,9 @@
 
 use super::{
     CHARACTER_DATA, CHARACTERS, CHAT_EXTENSIONS, CHATS, CharacterRow, Children, ENTRIES,
-    IMAGE_FILES, IMAGE_THUMBS, IMAGES, LOREBOOKS, MESSAGES, Owner, PERSONAS, SECRETS, SETTINGS,
-    Store, Stored, TABLES, decode, pack, pack_record, remove_character, remove_chat,
-    remove_children, remove_image, remove_persona, unpack,
+    IMAGE_FILES, IMAGE_THUMBS, IMAGES, LAST_USED, LOREBOOKS, MESSAGES, META, Owner, PERSONAS,
+    SECRETS, SETTINGS, Store, Stored, TABLES, decode, max_used, pack, pack_record,
+    remove_character, remove_chat, remove_children, remove_image, remove_persona, unpack,
 };
 use crate::config;
 use crate::error::{Error, Result};
@@ -207,7 +207,7 @@ impl Scan {
     }
 
     /// The chats kept: those whose row reads and whose character is still there. A locked persona
-    /// or a parent chat that's gone is let go.
+    /// or a parent chat that's gone is let go, and a recency counter behind theirs catches up.
     fn chats(
         &mut self,
         tx: &WriteTxn,
@@ -244,6 +244,12 @@ impl Scan {
                 chats.insert(*id, &row)?;
                 self.repaired();
             }
+        }
+        let top = u64::try_from(max_used(&tx.open(CHATS)?)?).unwrap_or(0);
+        let mut meta = tx.open(META)?;
+        if meta.get(LAST_USED)?.is_some_and(|last| last < top) {
+            meta.insert(LAST_USED, top)?;
+            self.repaired();
         }
         Ok(live)
     }

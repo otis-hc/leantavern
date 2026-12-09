@@ -53,7 +53,7 @@ final class ImageViewer {
         top.setPadding(Ui.dp(c, 12), Ui.dp(c, 6), Ui.dp(c, 6), 0);
         counter = Ui.small(c, "");
         top.addView(counter, Ui.weight(1));
-        top.addView(Ui.roomy(Ui.iconButton(c, Icon.CIRCLE_XMARK, 24, shell.root::dismiss)));
+        top.addView(Ui.roomy(Ui.iconButton(c, Icon.CIRCLE_XMARK, 24, "Close", shell.root::dismiss)));
         col.addView(top, Ui.fill());
 
         zoom = new Zoom(c, step -> {

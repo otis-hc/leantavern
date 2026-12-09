@@ -486,7 +486,7 @@ final class Markup {
         return s;
     }
 
-    /** One Font Awesome glyph (people drawn as {@link Furry}), for mixing icons into a label. */
+    /** One Font Awesome glyph (people as {@link Furry} when that's on), for mixing icons into a label. */
     static CharSequence icon(char glyph) {
         SpannableStringBuilder s = new SpannableStringBuilder(String.valueOf(glyph));
         Object furry = Furry.span(glyph);

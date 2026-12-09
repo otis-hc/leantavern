@@ -229,13 +229,14 @@ final class Tags {
             replace(app, t.name(), new Tag(t.name(), t.color(), next, t.hidden()));
             changed.run();
         });
-        r.addView(folderButton, Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
-        TextView hidden = Ui.menuButton(c, t.hidden() ? Icon.EYE_SLASH : Icon.EYE, null, () -> {
+        r.addView(Ui.named(folderButton, "Folder mode"), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+        String hide = t.hidden() ? "Show tag" : "Hide tag";
+        TextView hidden = Ui.toolButton(c, t.hidden() ? Icon.EYE_SLASH : Icon.EYE, hide, () -> {
             replace(app, t.name(), new Tag(t.name(), t.color(), t.folder(), !t.hidden()));
             changed.run();
         });
         r.addView(hidden, Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
-        r.addView(Ui.menuButton(c, Icon.TRASH, null, () -> Popups.confirm(shell, "Delete the tag " + t.name()
+        r.addView(Ui.toolButton(c, Icon.TRASH, "Delete tag", () -> Popups.confirm(shell, "Delete the tag " + t.name()
                 + "? It comes off every character.", "Delete", () -> {
                     List<Tag> tags = all(app);
                     tags.removeIf(x -> x.name().equals(t.name()));

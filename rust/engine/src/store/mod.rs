@@ -11,8 +11,6 @@ use crate::model::{
 use crate::picture::Clean;
 use crate::world::Timed;
 use glomar::zeroize::Zeroizing;
-use ruzstd::decoding::StreamingDecoder;
-use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::cell::{Cell, RefCell};
@@ -24,12 +22,16 @@ use std::path::Path;
 use tachyon_db::{
     Db, Encryption, EncryptionKey, Options, Provider, TableDef, TableMut, Value, WriteTxn, record,
 };
+use zstd_turbo::Level;
+use zstd_turbo::io::Decoder;
 
 /// Length of the database key: 256 bits, used raw by tachyon-db.
 pub const KEY_BYTES: usize = 32;
 
 const EXCERPT_CHARS: usize = 120;
 const SCHEMA_VERSION: u64 = 1;
+/// `meta` key of the last recency counter given out ([`ChatRow::used`]).
+const LAST_USED: &str = "last_used";
 /// The most a record may hold, packed or not: past any reply or card, short of exhausting memory.
 const MAX_RECORD: u64 = 256 << 20;
 
@@ -398,11 +400,12 @@ impl Store {
     pub(crate) fn characters(&self) -> Result<Vec<CharacterSummary>> {
         self.read(|tx| {
             let mut stats: HashMap<i64, (i64, i64)> = HashMap::new();
-            for entry in &tx.open(CHATS)? {
-                let (_, chat) = entry?;
-                let (count, recent) = stats.entry(chat.character_id).or_default();
+            for entry in tx.open(CHATS)?.iter().refs() {
+                let entry = entry?;
+                let chat = entry.value()?;
+                let (count, recent) = stats.entry(chat.character_id()).or_default();
                 *count = count.saturating_add(1);
-                *recent = (*recent).max(chat.used);
+                *recent = (*recent).max(chat.used());
             }
             let data = tx.open(CHARACTER_DATA)?;
             let mut list = Vec::new();
@@ -457,14 +460,24 @@ impl Store {
 
     /// Renames a tag on every character (`to` `None`: takes it off them); returns how many changed.
     pub(crate) fn retag(&self, from: &str, to: Option<&str>) -> Result<usize> {
-        let all: Vec<Character> =
-            self.read(|tx| self.records(&tx.open(CHARACTER_DATA)?, Broken::Character))?;
+        let tagged: Vec<i64> = self.read(|tx| {
+            let mut ids = Vec::new();
+            for entry in &tx.open(CHARACTERS)? {
+                let (id, row) = entry?;
+                if row.tags.iter().any(|t| t == from) {
+                    ids.push(id);
+                }
+            }
+            Ok(ids)
+        })?;
         self.atomic(|| {
             let mut changed = 0_usize;
-            for mut c in all {
-                if !c.tags.iter().any(|t| t == from) {
+            for id in tagged {
+                let card = self
+                    .read(|tx| self.record(&tx.open(CHARACTER_DATA)?, id, Broken::Character(id)))?;
+                let Some(mut c): Option<Character> = card else {
                     continue;
-                }
+                };
                 c.tags.retain(|t| t != from);
                 if let Some(to) = to
                     && !c.tags.iter().any(|t| t == to)
@@ -487,18 +500,22 @@ impl Store {
 
     /// The character's chats, most recently used first.
     pub(crate) fn chats(&self, character_id: i64) -> Result<Vec<Chat>> {
-        self.read(|tx| self.chat_list(tx, |_, row| row.character_id == character_id))
+        self.read(|tx| self.chat_list(tx, |_, row| row.character_id() == character_id))
     }
 
     /// The most recently used chats of any character, `max` of them, plus the `pinned` ones.
     pub(crate) fn recent_chats(&self, max: usize, pinned: &[i64]) -> Result<Vec<Chat>> {
         self.read(|tx| {
-            let mut rows = chat_rows(tx)?;
-            rows.sort_by_key(|(_, row)| Reverse(row.used));
+            let mut rows = Vec::new();
+            for entry in tx.open(CHATS)?.iter().refs() {
+                let entry = entry?;
+                rows.push((entry.key()?, entry.value()?.used()));
+            }
+            rows.sort_by_key(|&(_, used)| Reverse(used));
             let keep: HashSet<i64> = rows
                 .iter()
                 .take(max)
-                .map(|(id, _)| *id)
+                .map(|&(id, _)| id)
                 .chain(pinned.iter().copied())
                 .collect();
             self.chat_list(tx, |id, _| keep.contains(&id))
@@ -560,11 +577,17 @@ impl Store {
 
     pub(crate) fn latest_chat(&self, character_id: i64) -> Result<Option<i64>> {
         self.read(|tx| {
-            Ok(chat_rows(tx)?
-                .into_iter()
-                .filter(|(_, row)| row.character_id == character_id)
-                .max_by_key(|(_, row)| row.used)
-                .map(|(id, _)| id))
+            let mut latest = None;
+            for entry in tx.open(CHATS)?.iter().refs() {
+                let entry = entry?;
+                let row = entry.value()?;
+                if row.character_id() == character_id
+                    && latest.is_none_or(|(_, used)| row.used() > used)
+                {
+                    latest = Some((entry.key()?, row.used()));
+                }
+            }
+            Ok(latest.map(|(id, _)| id))
         })
     }
 
@@ -582,7 +605,7 @@ impl Store {
             let row = ChatRow {
                 character_id,
                 name: name.to_owned(),
-                used: next_used(&chats)?,
+                used: next_used(tx, &chats)?,
                 timed: "{}".into(),
                 ..ChatRow::default()
             };
@@ -627,7 +650,7 @@ impl Store {
             let row = ChatRow {
                 character_id: source.character_id,
                 name: name.to_owned(),
-                used: next_used(&chats)?,
+                used: next_used(tx, &chats)?,
                 persona: source.persona,
                 timed: "{}".into(),
                 pristine: false,
@@ -757,13 +780,7 @@ impl Store {
 
     /// The character's chats still marked pristine.
     pub(crate) fn pristine_chats(&self, character_id: i64) -> Result<Vec<i64>> {
-        self.read(|tx| {
-            Ok(chat_rows(tx)?
-                .into_iter()
-                .filter(|(_, row)| row.character_id == character_id && row.pristine)
-                .map(|(id, _)| id)
-                .collect())
-        })
+        self.read(|tx| character_chats(tx, character_id, true))
     }
 
     /// Replaces a pristine chat's greeting with `greetings` (none: the chat goes empty), keeping
@@ -899,7 +916,7 @@ impl Store {
         })
     }
 
-    /// The ids that have an avatar.
+    /// The ids that have an avatar, ascending.
     pub(crate) fn with_avatars(&self, owner: Owner) -> Result<Vec<i64>> {
         self.read(|tx| {
             Ok(tx
@@ -1104,12 +1121,18 @@ impl Store {
 
     /// The chats `keep` picks, most recently used first, each numbered by when it was started among
     /// its character's chats.
-    fn chat_list(&self, tx: &WriteTxn, keep: impl Fn(i64, &ChatRow) -> bool) -> Result<Vec<Chat>> {
+    fn chat_list(
+        &self,
+        tx: &WriteTxn,
+        keep: impl Fn(i64, &ChatRowRef<'_>) -> bool,
+    ) -> Result<Vec<Chat>> {
         let messages = tx.open(MESSAGES.items)?;
         let mut numbers: HashMap<i64, i64> = HashMap::new();
         let mut chats = Vec::new();
-        for (id, row) in chat_rows(tx)? {
-            let started = numbers.entry(row.character_id).or_default();
+        for entry in tx.open(CHATS)?.iter().refs() {
+            let entry = entry?;
+            let (id, row) = (entry.key()?, entry.value()?);
+            let started = numbers.entry(row.character_id()).or_default();
             *started = started.saturating_add(1);
             if !keep(id, &row) {
                 continue;
@@ -1129,11 +1152,11 @@ impl Store {
                 None => String::new(),
             };
             chats.push((
-                row.used,
+                row.used(),
                 Chat {
                     id,
-                    character_id: row.character_id,
-                    name: row.name,
+                    character_id: row.character_id(),
+                    name: row.name()?.to_owned(),
                     number: *started,
                     messages: size(count),
                     size: size(bytes),
@@ -1208,24 +1231,46 @@ fn size(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
-fn chat_rows(tx: &WriteTxn) -> Result<Vec<(i64, ChatRow)>> {
-    Ok(tx.open(CHATS)?.iter().collect::<tachyon_db::Result<_>>()?)
+/// The character's chats, or only those still pristine.
+fn character_chats(tx: &WriteTxn, character_id: i64, pristine_only: bool) -> Result<Vec<i64>> {
+    let mut ids = Vec::new();
+    for entry in tx.open(CHATS)?.iter().refs() {
+        let entry = entry?;
+        let row = entry.value()?;
+        if row.character_id() == character_id && (row.pristine() || !pristine_only) {
+            ids.push(entry.key()?);
+        }
+    }
+    Ok(ids)
 }
 
-/// The recency counter after every chat's.
-fn next_used(chats: &TableMut<'_, i64, ChatRow>) -> Result<i64> {
+/// The recency counter after every chat's, kept in `meta` so a save doesn't read every chat; a
+/// database without it counts once.
+fn next_used(tx: &WriteTxn, chats: &TableMut<'_, i64, ChatRow>) -> Result<i64> {
+    let mut meta = tx.open(META)?;
+    let last = match meta.get(LAST_USED)? {
+        Some(last) => last,
+        None => u64::try_from(max_used(chats)?).unwrap_or(0),
+    };
+    let next = last.saturating_add(1);
+    meta.insert(LAST_USED, next)?;
+    Ok(size(next))
+}
+
+/// The highest recency counter of any chat.
+fn max_used(chats: &TableMut<'_, i64, ChatRow>) -> Result<i64> {
     let mut used = 0_i64;
-    for entry in chats {
-        used = used.max(entry?.1.used);
+    for entry in chats.iter().refs() {
+        used = used.max(entry?.value()?.used());
     }
-    Ok(used.saturating_add(1))
+    Ok(used)
 }
 
 /// Moves the chat to the front of the recently used, and changes its row.
 fn touch(tx: &WriteTxn, id: i64, change: impl FnOnce(&mut ChatRow)) -> Result<()> {
     let mut chats = tx.open(CHATS)?;
     if let Some(mut row) = chats.get(id)? {
-        row.used = next_used(&chats)?;
+        row.used = next_used(tx, &chats)?;
         change(&mut row);
         chats.insert(id, &row)?;
     }
@@ -1256,12 +1301,7 @@ impl CharacterRow {
 
 /// The character with its chats and avatar.
 fn remove_character(tx: &WriteTxn, id: i64) -> Result<()> {
-    let chats: Vec<i64> = chat_rows(tx)?
-        .into_iter()
-        .filter(|(_, row)| row.character_id == id)
-        .map(|(chat, _)| chat)
-        .collect();
-    for chat in chats {
+    for chat in character_chats(tx, id, false)? {
         remove_chat(tx, chat)?;
     }
     tx.open(CHARACTERS)?.remove(id)?;
@@ -1398,17 +1438,19 @@ pub(crate) fn pack(json: &str) -> Result<Zeroizing<Vec<u8>>> {
     if u64::try_from(json.len()).unwrap_or(u64::MAX) >= MAX_RECORD {
         return Err(Error::Invalid("the record is too large to store".into()));
     }
-    Ok(Zeroizing::new(compress_to_vec(
+    Ok(Zeroizing::new(zstd_turbo::compress(
         json.as_bytes(),
-        CompressionLevel::Fastest,
+        Level::DEFAULT,
     )))
 }
 
 fn unpack(frame: &[u8]) -> Result<Zeroizing<String>> {
     let bad = |e: &dyn std::fmt::Display| Error::Invalid(format!("bad record: {e}"));
-    let decoder = StreamingDecoder::new(frame).map_err(|e| bad(&e))?;
     let mut json = Zeroizing::new(Vec::new());
-    decoder.take(MAX_RECORD).read_to_end(&mut json)?;
+    Decoder::new(frame)
+        .take(MAX_RECORD)
+        .read_to_end(&mut json)
+        .map_err(|e| bad(&e))?;
     if u64::try_from(json.len()).unwrap_or(u64::MAX) >= MAX_RECORD {
         return Err(Error::Invalid("the record is too large to read".into()));
     }

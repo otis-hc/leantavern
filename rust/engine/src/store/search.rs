@@ -29,7 +29,9 @@ impl Store {
     /// or character's name, or in one message's shown text, ignoring case; most recently used
     /// first.
     pub(crate) fn search(&self, query: &str, character_id: i64) -> Result<Vec<Found>> {
-        let words: Vec<String> = lower(query).split_whitespace().map(str::to_owned).collect();
+        let mut lowered = String::new();
+        lower_into(query, &mut lowered);
+        let words: Vec<&str> = lowered.split_whitespace().collect();
         if words.is_empty() {
             return Ok(Vec::new());
         }
@@ -40,15 +42,17 @@ impl Store {
                 .map(|entry| entry.map(|(id, row)| (id, row.name)))
                 .collect::<tachyon_db::Result<_>>()?;
             let chats = self.chat_list(tx, |_, row| {
-                character_id == 0 || row.character_id == character_id
+                character_id == 0 || row.character_id() == character_id
             })?;
             let messages = tx.open(MESSAGES.items)?;
+            let mut text = String::new();
             let mut found = Vec::new();
             for chat in chats {
                 let character = character_names
                     .get(&chat.character_id)
                     .map_or("", String::as_str);
-                let by_name = has_all(&lower(&format!("{} {character}", chat.name)), &words);
+                lower_into(&format!("{} {character}", chat.name), &mut text);
+                let by_name = has_all(&text, &words);
                 let (mut hits, mut newest) = (0_usize, None);
                 for (after, entry) in messages.range(of(chat.id)).refs().rev().enumerate() {
                     let entry = entry?;
@@ -57,7 +61,7 @@ impl Store {
                     let Some(m) = self.decoded::<Message>(entry.value()?, broken) else {
                         continue;
                     };
-                    let text = lower(m.text());
+                    lower_into(m.text(), &mut text);
                     if has_all(&text, &words) {
                         hits = hits.saturating_add(1);
                         newest =
@@ -81,22 +85,40 @@ impl Store {
     }
 }
 
-/// Lowercased a character at a time: unlike `str::to_lowercase`, a word lowercases the same alone
-/// as inside a text (no final sigma).
-fn lower(text: &str) -> String {
-    text.chars().flat_map(char::to_lowercase).collect()
+/// `text` lowercased into `out` a character at a time: unlike `str::to_lowercase`, a word
+/// lowercases the same alone as inside a text (no final sigma). ASCII runs go in whole.
+fn lower_into(text: &str, out: &mut String) {
+    out.clear();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (ascii, tail) = rest.split_at(
+            rest.bytes()
+                .position(|b| !b.is_ascii())
+                .unwrap_or(rest.len()),
+        );
+        let start = out.len();
+        out.push_str(ascii);
+        if let Some(run) = out.get_mut(start..) {
+            run.make_ascii_lowercase();
+        }
+        let mut chars = tail.chars();
+        if let Some(c) = chars.next() {
+            out.extend(c.to_lowercase());
+        }
+        rest = chars.as_str();
+    }
 }
 
-fn has_all(text: &str, words: &[String]) -> bool {
-    words.iter().all(|w| text.contains(w.as_str()))
+fn has_all(text: &str, words: &[&str]) -> bool {
+    words.iter().all(|w| text.contains(w))
 }
 
 /// `text` around the first of `words` in `lower` (`text` lowercased), on one line. Lowercasing
 /// can change a character's length, so the place is found by characters, close enough here.
-fn snippet(text: &str, lower: &str, words: &[String]) -> String {
+fn snippet(text: &str, lower: &str, words: &[&str]) -> String {
     let at = words
         .iter()
-        .filter_map(|w| lower.find(w.as_str()))
+        .filter_map(|w| lower.find(w))
         .min()
         .map_or(0, |byte| lower.get(..byte).map_or(0, |s| s.chars().count()));
     let start = at.saturating_sub(BEFORE);
@@ -113,4 +135,25 @@ fn snippet(text: &str, lower: &str, words: &[String]) -> String {
         flat.trim(),
         if cut_end { "…" } else { "" }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use rand::RngExt;
+
+    #[test]
+    fn lowering_matches_char_by_char_on_mixed_text() {
+        let mut rng = rand::rng();
+        let text: String = (0..4096)
+            .map(|_| rng.random_range('\u{20}'..='\u{2fff}'))
+            .collect();
+        let mut out = String::from("left over");
+        super::lower_into(&text, &mut out);
+        assert_eq!(
+            out,
+            text.chars()
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        );
+    }
 }

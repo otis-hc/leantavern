@@ -136,7 +136,7 @@ final class ImagesPanel implements Shell.Panel {
         LinearLayout model = Ui.row(c);
         EditText modelName = f.bind(Ui.textPole(c, "Model (e.g. gpt-image-1, dall-e-3)", 1), "images.model");
         model.addView(modelName, Ui.weight(1));
-        model.addView(Ui.menuButton(c, Icon.LIST_UL, null, () -> pickModel(modelName)),
+        model.addView(Ui.toolButton(c, Icon.LIST_UL, "Pick a model", () -> pickModel(modelName)),
                 Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
         f.add(model, Ui.poleMargins(c));
 
@@ -146,7 +146,8 @@ final class ImagesPanel implements Shell.Panel {
         for (String[] subject : SUBJECTS) {
             subjects.addView(Ui.menuButton(c, (char) 0, subject[1], () -> describe(subject[0])), Ui.buttonMargins(c));
         }
-        subjects.addView(Ui.menuButton(c, Icon.PENCIL, null, this::editInstructions), Ui.buttonMargins(c));
+        subjects.addView(Ui.toolButton(c, Icon.PENCIL, "Edit instructions", this::editInstructions),
+                Ui.buttonMargins(c));
         LinearLayout chatRow = Ui.column(c);
         chatRow.addView(Ui.small(c, "Write the prompt from the chat:"), Ui.fill());
         chatRow.addView(subjects, Ui.fill());
@@ -308,7 +309,7 @@ final class ImagesPanel implements Shell.Panel {
             search.postDelayed(searchLater, 300);
         }));
         bar.addView(search, Ui.weight(1));
-        favFilter = Ui.menuButton(c, Icon.STAR, null, () -> {
+        favFilter = Ui.toolButton(c, Icon.STAR, "Favorites only", () -> {
             favOnly = !favOnly;
             favFilter.setTextColor(favOnly ? Fluff.GOLDEN : Fluff.BODY);
             reload();

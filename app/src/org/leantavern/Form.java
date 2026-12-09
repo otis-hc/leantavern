@@ -68,8 +68,14 @@ final class Form {
 
     /** Muted helper text ({@code <small>} / {@code .toggle-description}). */
     TextView note(String text) {
-        TextView t = Ui.text(c, text, Fluff.FONT * 0.85f, Fluff.EM);
+        TextView t = balanced(Ui.text(c, text, Fluff.FONT * 0.85f, Fluff.EM));
         return add(t, Ui.margins(c, Ui.fill(), 0, 2, 0, 4));
+    }
+
+    /** Wraps into even lines, so a narrow screen doesn't leave one word on a line of its own. */
+    private static TextView balanced(TextView t) {
+        t.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED);
+        return t;
     }
 
     /** A section title bar; {@code end} views sit on its right. */
@@ -102,9 +108,10 @@ final class Form {
         r.setGravity(Gravity.TOP);
         r.addView(box, Ui.margins(c, new LinearLayout.LayoutParams(-2, -2), 0, 3, 8, 0));
         LinearLayout texts = Ui.column(c);
-        texts.addView(Ui.text(c, label, Fluff.FONT * 0.9f, Fluff.BODY));
+        texts.addView(balanced(Ui.text(c, label, Fluff.FONT * 0.9f, Fluff.BODY)));
         if (note != null) {
-            texts.addView(Ui.text(c, note, Fluff.FONT * 0.8f, Fluff.EM), Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
+            TextView small = balanced(Ui.text(c, note, Fluff.FONT * 0.8f, Fluff.EM));
+            texts.addView(small, Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
         }
         r.addView(texts, Ui.weight(1));
         Ui.clickable(r, () -> box.setChecked(!box.isChecked(), true));
@@ -328,7 +335,10 @@ final class Form {
         TextView chevron = Ui.icon(c, open ? Icon.CIRCLE_CHEVRON_UP : Icon.CIRCLE_CHEVRON_DOWN, 22, Fluff.BODY);
         chevron.setAlpha(0.75f);
         Ui.roomy(chevron);
-        header.addView(chevron);
+        LinearLayout.LayoutParams at = Ui.wrap();
+        // roomy() leaves a tenth of the glyph free on each side; a plain title's chevron still ends at the edge.
+        if (!standout) at.rightMargin = -Math.round(chevron.getTextSize() * 0.1f);
+        header.addView(chevron, at);
         LinearLayout content = inner.view();
         content.setVisibility(open ? View.VISIBLE : View.GONE);
         boolean[] shown = {open};
@@ -358,6 +368,15 @@ final class Form {
         LinearLayout r = Ui.row(c);
         for (View b : buttons) r.addView(b, Ui.buttonMargins(c));
         return add(r);
+    }
+
+    /** Menu buttons sharing the row's width equally, so they line up instead of wrapping. */
+    LinearLayout spread(View... buttons) {
+        LinearLayout r = Ui.row(c);
+        for (int i = 0; i < buttons.length; i++) {
+            r.addView(buttons[i], Ui.margins(c, Ui.weight(1), i == 0 ? 0 : 3, 5, i == buttons.length - 1 ? 0 : 3, 5));
+        }
+        return add(r, Ui.fill());
     }
 
     TextView button(char icon, String label, Runnable onClick) {

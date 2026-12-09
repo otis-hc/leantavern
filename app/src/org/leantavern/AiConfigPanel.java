@@ -68,17 +68,17 @@ final class AiConfigPanel implements Shell.Panel {
         Select select = new Select(f.c, names, Math.max(0, names.indexOf(current())));
         select.setListener(i -> apply(names.get(i)));
         r.addView(select, Ui.weight(1));
-        button(f, r, Icon.SAVE, () -> {
+        button(f, r, Icon.SAVE, "Update preset", () -> {
             presets.store(current(), presets.snapshot());
             shell.info("Preset \"" + current() + "\" updated.");
         });
-        button(f, r, Icon.FILE_PLUS, () -> Popups.text(shell, "Save preset as", "", 1, n -> {
+        button(f, r, Icon.FILE_PLUS, "Save preset as", () -> Popups.text(shell, "Save preset as", "", 1, n -> {
             String name = n.trim();
             if (name.isEmpty()) return;
             presets.store(name, presets.snapshot());
             apply(name);
         }));
-        TextView more = Ui.menuButton(f.c, Icon.ELLIPSIS, null, null);
+        TextView more = Ui.toolButton(f.c, Icon.ELLIPSIS, "Preset actions", null);
         Model.Character character = shell.app.character;
         boolean pinned = character != null && current().equals(presets.pinned(character.id()));
         List<Popups.Item> items = new ArrayList<>();
@@ -183,8 +183,8 @@ final class AiConfigPanel implements Shell.Panel {
         });
     }
 
-    private static void button(Form f, LinearLayout r, char icon, Runnable action) {
-        r.addView(Ui.menuButton(f.c, icon, null, action), Ui.margins(f.c, Ui.wrap(), 4, 0, 0, 0));
+    private static void button(Form f, LinearLayout r, char icon, String name, Runnable action) {
+        r.addView(Ui.toolButton(f.c, icon, name, action), Ui.margins(f.c, Ui.wrap(), 4, 0, 0, 0));
     }
 
     // --- Settings ---

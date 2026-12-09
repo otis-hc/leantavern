@@ -85,12 +85,12 @@ final class LoreEntry {
         grip = Ui.text(c, "☰", Fluff.FONT * 1.1f, Fluff.BODY);
         grip.setPadding(0, Ui.dp(c, 4), Ui.dp(c, 6), Ui.dp(c, 4));
         header.addView(grip);
-        chevron = Ui.roomy(Ui.icon(c, Icon.CIRCLE_CHEVRON_DOWN, 18, Fluff.BODY));
+        chevron = Ui.named(Ui.roomy(Ui.icon(c, Icon.CIRCLE_CHEVRON_DOWN, 18, Fluff.BODY)), "Open or close");
         chevron.setAlpha(0.75f);
         chevron.setPadding(0, Ui.dp(c, 4), Ui.dp(c, 4), Ui.dp(c, 4));
         Ui.clickable(chevron, () -> setOpen(!open));
         header.addView(chevron);
-        TextView kill = Ui.roomy(Ui.icon(c, Icon.TOGGLE_ON, 18, Fluff.BODY));
+        TextView kill = Ui.named(Ui.roomy(Ui.icon(c, Icon.TOGGLE_ON, 18, Fluff.BODY)), "Turn entry on or off");
         kill.setPadding(0, Ui.dp(c, 4), Ui.dp(c, 4), Ui.dp(c, 4));
         Runnable showKill = () -> {
             boolean on = entry.flag("enabled", true);
@@ -115,7 +115,7 @@ final class LoreEntry {
             summarize();
         });
         header.addView(strategy, Ui.margins(c, new LinearLayout.LayoutParams(Ui.dp(c, 50), -2), 4, 0, 0, 0));
-        TextView more = Ui.menuButton(c, Icon.ELLIPSIS, null, null);
+        TextView more = Ui.toolButton(c, Icon.ELLIPSIS, "Entry actions", null);
         Ui.clickable(more, () -> Popups.menu(shell, more, List.of(
                 new Popups.Item(Icon.RIGHT_LEFT, "Move or copy to another lorebook", () -> host.moveOrCopy(entry)),
                 new Popups.Item(Icon.PASTE, "Duplicate", () -> host.duplicate(entry.copy())),

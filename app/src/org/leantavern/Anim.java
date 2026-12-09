@@ -26,7 +26,23 @@ final class Anim {
     /** jQuery's default for {@code slideToggle}. */
     static final long SLIDE = 400;
 
-    private record Height(ValueAnimator animator, int natural) {}
+    /** A view's own height mode and vertical margins, which a slide takes from and gives back. */
+    private record Height(ValueAnimator animator, int natural, int top, int bottom) {
+        /** How much of its margins the view has now: 0 none, 1 all. */
+        float share(ViewGroup.LayoutParams lp) {
+            int all = top + bottom;
+            if (all == 0 || !(lp instanceof ViewGroup.MarginLayoutParams m)) return 1;
+            return (float) (m.topMargin + m.bottomMargin) / all;
+        }
+
+        void apply(ViewGroup.LayoutParams lp, int height, float share) {
+            lp.height = height;
+            if (lp instanceof ViewGroup.MarginLayoutParams m) {
+                m.topMargin = Math.round(top * share);
+                m.bottomMargin = Math.round(bottom * share);
+            }
+        }
+    }
 
     /** Height animations in progress, at most one per view. */
     private static final Map<View, Height> HEIGHTS = new WeakHashMap<>();
@@ -67,16 +83,22 @@ final class Anim {
 
     /** {@code follow}: measured again each frame, so content still arriving is followed, not cut off. */
     private static void grow(View v, int width, int max, long ms, boolean follow) {
-        int from = v.getVisibility() == View.VISIBLE ? v.getHeight() : 0;
+        boolean shown = v.getVisibility() == View.VISIBLE;
+        int from = shown ? v.getHeight() : 0;
         ViewGroup.LayoutParams lp = v.getLayoutParams();
-        int natural = stop(v, lp);
+        Height own = stop(v, lp);
+        float share = shown ? own.share(lp) : 0;
         v.setVisibility(View.VISIBLE);
-        if (width <= 0 || reduced) return;
+        if (width <= 0 || reduced) {
+            own.apply(lp, own.natural(), 1);
+            v.setLayoutParams(lp);
+            return;
+        }
         int widthSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
         int heightSpec = max > 0 ? View.MeasureSpec.makeMeasureSpec(max, View.MeasureSpec.AT_MOST)
                 : View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
         IntSupplier target = () -> {
-            if (natural == ViewGroup.LayoutParams.MATCH_PARENT && max > 0) return max;
+            if (own.natural() == ViewGroup.LayoutParams.MATCH_PARENT && max > 0) return max;
             v.measure(widthSpec, heightSpec);
             return v.getMeasuredHeight();
         };
@@ -84,44 +106,58 @@ final class Anim {
             int fixed = target.getAsInt();
             target = () -> fixed;
         }
-        height(v, lp, from, target, natural, ms, null);
+        height(v, lp, own, from, target, share, 1, ms, null);
     }
 
     /** Height from where it is now to 0, then {@code end}. */
     static void shrink(View v, long ms, Runnable end) {
         int from = v.getHeight();
         ViewGroup.LayoutParams lp = v.getLayoutParams();
-        int natural = stop(v, lp);
+        Height own = stop(v, lp);
         if (from == 0 || reduced) {
+            own.apply(lp, own.natural(), 1);
+            v.setLayoutParams(lp);
             end.run();
             return;
         }
-        height(v, lp, from, () -> 0, natural, ms, end);
+        height(v, lp, own, from, () -> 0, own.share(lp), 0, ms, end);
     }
 
-    /** Animates the height; at the end it's {@code natural} again (wrap or match) and {@code end} runs. */
-    private static void height(View v, ViewGroup.LayoutParams lp, int from, IntSupplier to, int natural, long ms,
-            Runnable end) {
-        lp.height = Math.max(1, from);
+    /**
+     * Animates the height, and the vertical margins with it as jQuery's slide does, so neither jumps
+     * when the view appears or goes; at the end both are the view's own again and {@code end} runs.
+     */
+    private static void height(View v, ViewGroup.LayoutParams lp, Height own, int from, IntSupplier to,
+            float fromShare, float toShare, long ms, Runnable end) {
+        own.apply(lp, Math.max(1, from), fromShare);
         v.setLayoutParams(lp);
         ValueAnimator a = run(ms, f -> {
-            lp.height = f >= 1 ? natural : Math.max(1, Math.round(from + (to.getAsInt() - from) * f));
+            if (f >= 1) {
+                own.apply(lp, own.natural(), 1);
+            } else {
+                own.apply(lp, Math.max(1, Math.round(from + (to.getAsInt() - from) * f)),
+                        fromShare + (toShare - fromShare) * f);
+            }
             v.setLayoutParams(lp);
         }, () -> {
             HEIGHTS.remove(v);
             if (end != null) end.run();
         });
-        if (a != null) HEIGHTS.put(v, new Height(a, natural));
+        if (a != null) HEIGHTS.put(v, new Height(a, own.natural(), own.top(), own.bottom()));
     }
 
-    /** Cancels the view's height animation without its ending; returns the view's own height mode. */
-    private static int stop(View v, ViewGroup.LayoutParams lp) {
+    /** Cancels the view's slide without its ending; returns the view's own height and margins. */
+    private static Height stop(View v, ViewGroup.LayoutParams lp) {
         Height running = HEIGHTS.remove(v);
-        if (running == null) return lp.height;
+        if (running == null) {
+            return lp instanceof ViewGroup.MarginLayoutParams m
+                    ? new Height(null, lp.height, m.topMargin, m.bottomMargin)
+                    : new Height(null, lp.height, 0, 0);
+        }
         running.animator().removeAllListeners();
         running.animator().removeAllUpdateListeners();
         running.animator().cancel();
-        return running.natural();
+        return running;
     }
 
     /** {@code slideToggle}: in or out of the layout, pushing what follows. */

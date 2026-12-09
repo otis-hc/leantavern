@@ -18,7 +18,7 @@ carry their own copyright and license notices, as Font Awesome's attribution ter
 
 | Work | Author | License |
 |---|---|---|
-| Furry people icons (`Furry.java`): user (the default avatar), user-gear, face-smile, address-card, user-plus, user-check, person-circle-question, address-book | Hacer, based on those Font Awesome Free 6.5.2 icons by Fonticons, Inc. | The icons: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changed: each round head replaced with an eared head, drawn as a path instead of the font's glyph; face-smile's mouth redrawn. |
+| Furry people icons (`Furry.java`, opt-in as *Fluff up icons*): user (the default avatar), user-gear, face-smile, address-card, user-plus, user-check, person-circle-question, address-book | Hacer, based on those Font Awesome Free 6.5.2 icons by Fonticons, Inc. | The icons: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changed: each round head replaced with an eared head, drawn as a path instead of the font's glyph; face-smile's mouth redrawn. |
 | Launcher icon and logo (tavern mug) | Hacer | [LICENSE](LICENSE) |
 | `tools/preview/assets/img/sample-avatar.png` (preview tool only, not in the APK) | Generated for this project | [LICENSE](LICENSE) |
 

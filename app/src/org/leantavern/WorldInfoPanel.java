@@ -135,8 +135,9 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         Select pick = new Select(c, names, selected);
         pick.setListener(i -> edit(i == 0 ? 0 : app.lorebooks.get(i - 1).id()));
         bar.addView(pick, Ui.weight(1));
-        bar.addView(Ui.menuButton(c, Icon.FILE_PLUS, null, this::createBook), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
-        TextView more = Ui.menuButton(c, Icon.ELLIPSIS, null, null);
+        bar.addView(Ui.toolButton(c, Icon.FILE_PLUS, "New lorebook", this::createBook),
+                Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+        TextView more = Ui.toolButton(c, Icon.ELLIPSIS, "Lorebook actions", null);
         Ui.clickable(more, () -> Popups.menu(shell, more, bookActions()));
         bar.addView(more, Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
         bookBar.addView(bar, Ui.margins(c, Ui.fill(), 0, 0, 0, 2));
@@ -248,9 +249,11 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
 
         LinearLayout tools = Ui.row(c);
         tools.addView(Ui.menuButton(c, Icon.PLUS, "New Entry", this::newEntry), Ui.weight(1));
-        tools.addView(Ui.menuButton(c, Icon.EXPAND, null, () -> openAll(true)), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
-        tools.addView(Ui.menuButton(c, Icon.COMPRESS, null, () -> openAll(false)), Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
-        TextView more = Ui.menuButton(c, Icon.ELLIPSIS, null, null);
+        tools.addView(Ui.toolButton(c, Icon.EXPAND, "Open all entries", () -> openAll(true)),
+                Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+        tools.addView(Ui.toolButton(c, Icon.COMPRESS, "Close all entries", () -> openAll(false)),
+                Ui.margins(c, Ui.wrap(), 4, 0, 0, 0));
+        TextView more = Ui.toolButton(c, Icon.ELLIPSIS, "Entry tools", null);
         Ui.clickable(more, () -> Popups.menu(shell, more, List.of(
                 new Popups.Item(Icon.NOTES_MEDICAL, "Fill empty titles with keywords", this::backfillMemos),
                 new Popups.Item(Icon.SORT_9_1, "Apply current sorting as Order", this::applySorting),
@@ -350,7 +353,7 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         LinearLayout r = Ui.row(c);
         r.setGravity(Gravity.CENTER_VERTICAL);
         int size = pageSize();
-        TextView prev = Ui.menuButton(c, Icon.CHEVRON_LEFT, null, () -> {
+        TextView prev = Ui.toolButton(c, Icon.CHEVRON_LEFT, "Previous page", () -> {
             page--;
             showEntries();
         });
@@ -360,7 +363,7 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         TextView where = Ui.small(c, (page * size + 1) + "-" + Math.min(total, (page + 1) * size) + " of " + total);
         where.setGravity(Gravity.CENTER);
         r.addView(where, Ui.weight(1));
-        TextView next = Ui.menuButton(c, Icon.CHEVRON_RIGHT, null, () -> {
+        TextView next = Ui.toolButton(c, Icon.CHEVRON_RIGHT, "Next page", () -> {
             page++;
             showEntries();
         });

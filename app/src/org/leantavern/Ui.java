@@ -88,12 +88,19 @@ final class Ui {
     }
 
     /** A bare, half-transparent icon button. */
-    static TextView iconButton(Context c, char glyph, float sp, Runnable onClick) {
-        TextView t = icon(c, glyph, sp, Fluff.BODY);
+    static TextView iconButton(Context c, char glyph, float sp, CharSequence name, Runnable onClick) {
+        TextView t = named(icon(c, glyph, sp, Fluff.BODY), name);
         t.setAlpha(0.5f);
         t.setPadding(dp(c, 3), dp(c, 3), dp(c, 3), dp(c, 3));
         clickable(t, onClick);
         return t;
+    }
+
+    /** Names an icon-only control: TalkBack reads it, a long press shows it. */
+    static <V extends View> V named(V v, CharSequence name) {
+        v.setContentDescription(name);
+        v.setTooltipText(name);
+        return v;
     }
 
     // --- Layout ---
@@ -171,6 +178,11 @@ final class Ui {
         field.getContext().getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(field, 0);
     }
 
+    static void hideKeyboard(View field) {
+        field.getContext().getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .hideSoftInputFromWindow(field.getWindowToken(), 0);
+    }
+
     static <V extends View> V clickable(V v, Runnable onClick) {
         if (onClick != null) v.setOnClickListener(x -> onClick.run());
         v.setClickable(true);
@@ -211,6 +223,11 @@ final class Ui {
         t.setMinWidth(dp(c, label == null ? 30 : 0));
         t.setMinHeight(dp(c, 28));
         return clickable(t, onClick);
+    }
+
+    /** A menu button with only an icon, named for what it does. */
+    static TextView toolButton(Context c, char glyph, CharSequence name, Runnable onClick) {
+        return named(menuButton(c, glyph, null, onClick), name);
     }
 
     static LinearLayout.LayoutParams buttonMargins(Context c) {

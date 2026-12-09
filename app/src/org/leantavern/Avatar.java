@@ -100,7 +100,7 @@ final class Avatar extends View {
             canvas.translate((size - SILHOUETTE_WIDTH * scale) / 2, size * 1.04f - SILHOUETTE_BOTTOM * scale);
             canvas.scale(scale, scale);
             paint.setColor(0xFF000000);
-            canvas.drawPath(Furry.USER, paint);
+            canvas.drawPath(Furry.user(), paint);
         }
         canvas.restore();
         paint.setStyle(Paint.Style.STROKE);

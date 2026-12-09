@@ -51,7 +51,8 @@ final class Popups {
         // Clear of the close button on both sides, so it stays centered.
         h.setPadding(Ui.dp(c, 30), 0, Ui.dp(c, 30), 0);
         header.addView(h, Ui.frame(-1, -2, Gravity.CENTER));
-        header.addView(Ui.roomy(Ui.iconButton(c, Icon.CIRCLE_XMARK, 20, shell.root::dismiss)), Ui.frame(-2, -2, Gravity.END));
+        header.addView(Ui.roomy(Ui.iconButton(c, Icon.CIRCLE_XMARK, 20, "Close", shell.root::dismiss)),
+                Ui.frame(-2, -2, Gravity.END));
         col.addView(header, Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
         ScrollView scroll = new ScrollView(c);
         scroll.setVerticalScrollBarEnabled(false);
@@ -99,7 +100,7 @@ final class Popups {
         String name = chat.name().isEmpty() ? "Chat #" + chat.number() : chat.name();
         head.addView(Ui.oneLine(Ui.bold(Ui.body(c, name))), Ui.weight(1));
         head.addView(Ui.small(c, chat.messages() + " 💬"), Ui.margins(c, Ui.wrap(), 6, 0, 6, 0));
-        head.addView(Ui.iconButton(c, Icon.SKULL, 14, () -> confirm(shell, "Delete this chat?", "Delete",
+        head.addView(Ui.iconButton(c, Icon.SKULL, 14, "Delete chat", () -> confirm(shell, "Delete this chat?", "Delete",
                 () -> shell.app.deleteChat(chat.id(), () -> {
                     shell.root.dismiss();
                     chatHistory(shell);
@@ -210,7 +211,7 @@ final class Popups {
                 int index = i;
                 LinearLayout head = Ui.row(c);
                 head.addView(Ui.bold(Ui.body(c, "Alternate Greeting #" + (i + 1))), Ui.weight(1));
-                head.addView(Ui.iconButton(c, Icon.TRASH, 15, () -> {
+                head.addView(Ui.iconButton(c, Icon.TRASH, 15, "Delete greeting", () -> {
                     list.remove(index);
                     save.run();
                     fill[0].run();

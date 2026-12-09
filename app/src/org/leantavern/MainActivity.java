@@ -3,6 +3,7 @@ package org.leantavern;
 import android.app.Activity;
 import android.graphics.Rect;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.content.Intent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -13,6 +14,7 @@ import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 
 import org.json.JSONObject;
 
@@ -35,6 +37,8 @@ public final class MainActivity extends Activity {
     /** A backup to restore over the data before it opens again. */
     private File restoring;
     private float downX, downY;
+    /** When Back last asked to be pressed again to leave; 0 once something else used it. */
+    private long leaveAskedAt;
 
     /** How an unlock went; {@code restoreError} is null when a restore asked for worked. */
     private record Opened(App app, boolean restored, String restoreError) {}
@@ -162,6 +166,13 @@ public final class MainActivity extends Activity {
         shell = new Shell(this, app);
         show(shell.view());
         allowScreenshots(app.settings.flag(SCREENSHOTS, false));
+    }
+
+    /** Builds the main screen again from the app's state: for changes every view draws, like the icons. */
+    Shell redraw() {
+        shell = new Shell(this, shell.app);
+        show(shell.view());
+        return shell;
     }
 
     private void show(View page) {
@@ -307,6 +318,17 @@ public final class MainActivity extends Activity {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (shell == null || !shell.back()) super.onBackPressed();
+        if (shell != null && shell.back()) {
+            leaveAskedAt = 0;
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        // As long as the toast shows (LENGTH_SHORT).
+        if (shell != null && (leaveAskedAt == 0 || now - leaveAskedAt > 2000)) {
+            leaveAskedAt = now;
+            Toast.makeText(this, "Press back again to leave", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        super.onBackPressed();
     }
 }
