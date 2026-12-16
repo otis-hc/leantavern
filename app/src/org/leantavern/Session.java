@@ -79,7 +79,7 @@ final class Session {
 
     /** A reply or an image is on its way. */
     static boolean writing() {
-        return app != null && (app.generating != null || app.images.running);
+        return app != null && (app.replying() || app.images.running);
     }
 
     static long lockAt() {
@@ -118,7 +118,8 @@ final class Session {
 
     private static void idle(App which) {
         if (which != app) return;
-        if (!screen) {
+        // Another reply or an image can still be on its way.
+        if (!screen && !writing()) {
             lockNow();
         } else {
             update();
@@ -146,7 +147,7 @@ final class Session {
 
     private static void update() {
         if (context == null) return;
-        if (app != null) app.background = !visible;
+        if (app != null) app.setBackground(!visible);
         Background.sync(context, needsBackground());
     }
 

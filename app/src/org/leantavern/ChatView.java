@@ -251,7 +251,7 @@ final class ChatView extends ScrollView {
         }
         firstRow = list.getChildCount();
         addRows(shown, 0);
-        if (app.generating == null) loadRecent();
+        if (!app.writingHere()) loadRecent();
         // Before the rebuilt chat is first drawn; otherwise the scroll stays where it was.
         keepFromEnd = anchor;
         anchor = -1;
@@ -308,7 +308,7 @@ final class ChatView extends ScrollView {
         list.removeViews(firstRow + keep, list.getChildCount() - firstRow - keep);
         forgetRows();
         addRows(shown, keep);
-        if (app.generating == null) loadRecent();
+        if (!app.writingHere()) loadRecent();
         follow = down;
         toEnd = down;
     }
@@ -483,7 +483,7 @@ final class ChatView extends ScrollView {
         TextView t = Ui.iconButton(getContext(), glyph, 18, name, action);
         int pad = Ui.dp(getContext(), 10);
         t.setPadding(pad, pad, pad, pad);
-        t.setAlpha(SWIPE_ALPHA);
+        Ui.dim(t, SWIPE_ALPHA);
         return t;
     }
 
@@ -530,7 +530,7 @@ final class ChatView extends ScrollView {
         if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
             float y = e.getY() + getScrollY();
             View page = swipePage;
-            dragging = page != null && swipeAnim == null && !turning && app.generating == null
+            dragging = page != null && swipeAnim == null && !turning && !app.writingHere()
                     && y >= page.getTop() && y < page.getBottom();
             downX = e.getX();
             downY = e.getY();
@@ -748,7 +748,7 @@ final class ChatView extends ScrollView {
         TextView t = Ui.named(Ui.roomy(Ui.icon(getContext(), glyph, 16, Fluff.BODY)), name);
         int pad = Ui.dp(getContext(), MES_BUTTON_PAD);
         t.setPadding(pad, pad, pad, pad);
-        t.setAlpha(MES_BUTTON_ALPHA);
+        Ui.dim(t, MES_BUTTON_ALPHA);
         return Ui.clickable(t, onClick);
     }
 
@@ -760,9 +760,14 @@ final class ChatView extends ScrollView {
 
     /** The ellipsis fades out, then the actions fade in. One message at a time. */
     private void openActions(View hint, View actions) {
+        // A second tap while the ellipsis fades would close what's still opening.
+        if (hint == openHint) return;
         closeActions();
         openHint = hint;
         openActions = actions;
+        // Settle its press glow first, or that and the fade pull its alpha both ways.
+        hint.setPressed(false);
+        hint.getStateListAnimator().jumpToCurrentState();
         Anim.fadeOut(hint, Anim.FAST, () -> {
             hint.setVisibility(GONE);
             actions.setVisibility(VISIBLE);
@@ -778,6 +783,8 @@ final class ChatView extends ScrollView {
         openActions = null;
         Anim.fadeOut(actions, Anim.FAST, () -> {
             actions.setVisibility(GONE);
+            // Its release brightened it back mid-fade: start the fade-in from nothing.
+            hint.setAlpha(0);
             hint.setVisibility(VISIBLE);
             hint.animate().alpha(MES_BUTTON_ALPHA).setDuration(Anim.reduced ? 0 : Anim.FAST).start();
         });
@@ -828,6 +835,17 @@ final class ChatView extends ScrollView {
         refresh(false);
     }
 
+    /** Back: cancels an edit, else closes open message actions; false when neither is there. */
+    boolean back() {
+        if (editingId != 0) {
+            cancel();
+            return true;
+        }
+        if (openActions == null) return false;
+        closeActions();
+        return true;
+    }
+
     private Model.Message editing() {
         for (Model.Message m : app.chat) if (m.id() == editingId) return m;
         return null;
@@ -873,7 +891,8 @@ final class ChatView extends ScrollView {
         TextView t = Ui.icon(c, glyph, Fluff.FONT, Fluff.BODY);
         t.setBackground(Ui.box(c, Fluff.BLUR_TINT, 5));
         int size = Ui.dp(c, 34);
-        t.setAlpha(enabled ? 0.7f : 0.25f);
+        if (enabled) Ui.dim(t, 0.7f);
+        else t.setAlpha(0.25f);
         t.setLayoutParams(Ui.margins(c, new LinearLayout.LayoutParams(size, size), 0, 0, 5, 0));
         return enabled ? Ui.clickable(t, action) : t;
     }
@@ -999,8 +1018,7 @@ final class ChatView extends ScrollView {
     }
 
     private TextView headerButton(char glyph, Runnable action) {
-        TextView t = Ui.roomy(Ui.icon(getContext(), glyph, 18, Fluff.BODY));
-        t.setAlpha(0.7f);
+        TextView t = Ui.dim(Ui.roomy(Ui.icon(getContext(), glyph, 18, Fluff.BODY)), 0.7f);
         t.setPadding(Ui.dp(getContext(), 6), Ui.dp(getContext(), 4), Ui.dp(getContext(), 6), Ui.dp(getContext(), 4));
         return Ui.clickable(t, action);
     }
@@ -1072,8 +1090,9 @@ final class ChatView extends ScrollView {
         LinearLayout head = Ui.row(c);
         CharSequence title = TextUtils.concat(Markup.bold(who.name()), " – ", chat.title());
         head.addView(Ui.oneLine(Ui.body(c, title)), Ui.weight(1));
+        if (app.replyingIn(chat.id())) head.addView(replyingMark(c), Ui.margins(c, Ui.wrap(), 6, 2, 0, 0));
         TextView more = Ui.named(Ui.roomy(Ui.icon(c, Icon.ELLIPSIS, 16, Fluff.BODY)), "Chat actions");
-        more.setAlpha(0.5f);
+        Ui.dim(more, 0.5f);
         more.setPadding(Ui.dp(c, 10), Ui.dp(c, 2), Ui.dp(c, 10), Ui.dp(c, 2));
         Ui.clickable(more, () -> Popups.menu(shell, more, List.of(
                 new Popups.Item(Icon.THUMBTACK, pinned ? "Unpin" : "Pin to top", () -> togglePin(chat.id())),
@@ -1087,7 +1106,7 @@ final class ChatView extends ScrollView {
         head.addView(more);
         info.addView(head, Ui.fill());
 
-        TextView last = Ui.text(c, Markup.format(excerpt(chat)), Fluff.FONT * 0.85f, Fluff.BODY);
+        TextView last = Ui.text(c, excerpt(app, chat, who.name()), Fluff.FONT * 0.85f, Fluff.BODY);
         last.setMaxLines(2);
         last.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(last, Ui.margins(c, Ui.fill(), 0, 2, 8, 0));
@@ -1103,11 +1122,27 @@ final class ChatView extends ScrollView {
         return Ui.clickable(row, () -> app.openChat(chat.characterId(), chat.id()));
     }
 
-    /** One paragraph, so line breaks and code fences don't spend the two lines it gets. */
-    private static String excerpt(Model.Chat chat) {
+    /**
+     * A chat card's last message as one paragraph, so line breaks and code fences don't spend the
+     * lines it gets; or what stands in for it while {@code who} writes a reply, or when there's none.
+     */
+    static CharSequence excerpt(App app, Model.Chat chat, String who) {
         String text = chat.last().strip().replaceAll("\\s+", " ");
-        if (!text.isEmpty()) return text;
-        return chat.messages() == 0 ? "*No messages yet.*" : "*Empty message.*";
+        if (app.replyingIn(chat.id())) text = "*" + who + " is writing...*";
+        else if (text.isEmpty()) text = chat.messages() == 0 ? "*No messages yet.*" : "*Empty message.*";
+        return Markup.format(text);
+    }
+
+    /** Marks a chat card whose chat a reply is being written to. */
+    static TextView replyingMark(Context c) {
+        return Ui.named(Ui.icon(c, Icon.COMMENT_DOTS, 14, Fluff.UNDERLINE), "Replying");
+    }
+
+    /** A reply started or ended somewhere: the recent chats show which are being written to. */
+    void repliesChanged() {
+        if (app.character != null || app.recent == null) return;
+        showRecent(app.recent);
+        loadRecent();
     }
 
     private void togglePin(long chat) {

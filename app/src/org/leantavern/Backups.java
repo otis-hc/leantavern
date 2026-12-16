@@ -53,7 +53,7 @@ final class Backups {
     }
 
     private static boolean busy(Shell shell) {
-        if (shell.app.generating == null) return false;
+        if (!shell.app.replying()) return false;
         shell.error("Wait for the reply to finish first.");
         return true;
     }

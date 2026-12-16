@@ -132,9 +132,9 @@ final class PersonaPanel implements Shell.Panel {
                 row.setGravity(Gravity.TOP);
                 list.addView(row, Ui.fill());
             }
-            row.addView(tile(p, on), Ui.margins(shell.c, Ui.weight(1), 2, 2, 2, 2));
+            row.addView(tile(p, on), Ui.gridCell(shell.c, i % perRow, perRow));
         }
-        if (row != null) for (int i = shown.size() % perRow; i > 0 && i < perRow; i++) row.addView(new View(shell.c), Ui.weight(1));
+        if (row != null) for (int i = shown.size() % perRow; i > 0 && i < perRow; i++) row.addView(new View(shell.c), Ui.gridCell(shell.c, i, perRow));
     }
 
     /** List view: avatar, then one line of name, title and badges over the start of the description. */

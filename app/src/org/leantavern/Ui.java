@@ -1,7 +1,10 @@
 package org.leantavern;
 
+import android.animation.StateListAnimator;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -90,10 +93,46 @@ final class Ui {
     /** A bare, half-transparent icon button. */
     static TextView iconButton(Context c, char glyph, float sp, CharSequence name, Runnable onClick) {
         TextView t = named(icon(c, glyph, sp, Fluff.BODY), name);
-        t.setAlpha(0.5f);
+        dim(t, 0.5f);
         t.setPadding(dp(c, 3), dp(c, 3), dp(c, 3), dp(c, 3));
         clickable(t, onClick);
         return t;
+    }
+
+    /**
+     * Rests at {@code alpha}, and lights up fully while pressed, hovered, focused or activated, in
+     * place of a ripple: on a bare icon that's a box around it, and too faint to see at its alpha.
+     */
+    static <V extends View> V dim(V v, float alpha) {
+        v.setAlpha(alpha);
+        if (v.getForeground() instanceof RippleDrawable) v.setForeground(null);
+        StateListAnimator states = new StateListAnimator();
+        for (int lit : new int[] {android.R.attr.state_pressed, android.R.attr.state_hovered,
+                android.R.attr.state_focused, android.R.attr.state_activated}) {
+            states.addState(new int[] {lit}, new Fade(v, 1));
+        }
+        states.addState(new int[0], new Fade(v, alpha));
+        v.setStateListAnimator(states);
+        return v;
+    }
+
+    /** Reads Reduced Motion as it starts: the setting can change while the view lives on. */
+    private static final class Fade extends ValueAnimator {
+        private final View view;
+        private final float to;
+
+        Fade(View view, float to) {
+            this.view = view;
+            this.to = to;
+            addUpdateListener(a -> view.setAlpha((float) a.getAnimatedValue()));
+        }
+
+        @Override
+        public void start() {
+            setFloatValues(view.getAlpha(), to);
+            setDuration(Anim.reduced ? 0 : Anim.FAST);
+            super.start();
+        }
     }
 
     /** Names an icon-only control: TalkBack reads it, a long press shows it. */
@@ -133,6 +172,11 @@ final class Ui {
     static <T extends ViewGroup.MarginLayoutParams> T margins(Context c, T lp, int l, int t, int r, int b) {
         lp.setMargins(dp(c, l), dp(c, t), dp(c, r), dp(c, b));
         return lp;
+    }
+
+    /** A grid tile (or the blank filling a last row): gutters between tiles, none at the edges. */
+    static LinearLayout.LayoutParams gridCell(Context c, int column, int perRow) {
+        return margins(c, weight(1), column == 0 ? 0 : 2, 2, column == perRow - 1 ? 0 : 2, 2);
     }
 
     static FrameLayout.LayoutParams frame(int w, int h, int gravity) {
@@ -186,16 +230,20 @@ final class Ui {
     static <V extends View> V clickable(V v, Runnable onClick) {
         if (onClick != null) v.setOnClickListener(x -> onClick.run());
         v.setClickable(true);
-        if (v.getForeground() == null) v.setForeground(pressed(v));
+        // A dimmed control lights up instead (see dim).
+        if (v.getForeground() == null && v.getStateListAnimator() == null) v.setForeground(pressed(v));
         return v;
     }
 
-    /** A light ripple on touch, inside the view's rounded box when it has one. */
-    private static android.graphics.drawable.RippleDrawable pressed(View v) {
+    /**
+     * A light ripple on touch or hover, inside the view's rounded box; without one, rounded to nest
+     * inside a menu's corners (10dp, less its 2dp padding).
+     */
+    private static RippleDrawable pressed(View v) {
         GradientDrawable mask = new GradientDrawable();
         mask.setColor(0xFFFFFFFF);
-        if (v.getBackground() instanceof GradientDrawable bg) mask.setCornerRadius(bg.getCornerRadius());
-        return new android.graphics.drawable.RippleDrawable(
+        mask.setCornerRadius(v.getBackground() instanceof GradientDrawable bg ? bg.getCornerRadius() : dp(v.getContext(), 8));
+        return new RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x26FFFFFF), null, mask);
     }
 

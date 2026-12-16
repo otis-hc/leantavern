@@ -30,8 +30,13 @@ final class UserSettingsPanel implements Shell.Panel {
         f.checkNote(Furry.SETTING, "Fluff up icons", false, "People icons and blank avatars get ears.")
                 .setListener(on -> {
                     shell.app.settings.put(Furry.SETTING, on);
-                    // Every icon and avatar is drawn again; Settings stays open.
-                    if (shell.c instanceof MainActivity activity) activity.redraw().show(Shell.Drawer.USER_SETTINGS);
+                    // Every icon and avatar is drawn again; Settings stays open, scrolled where it was.
+                    if (!(shell.c instanceof MainActivity activity)) return;
+                    int y = view().getScrollY();
+                    Shell next = activity.redraw();
+                    next.show(Shell.Drawer.USER_SETTINGS);
+                    View again = next.panels[Shell.Drawer.USER_SETTINGS.ordinal()].view();
+                    again.post(() -> again.scrollTo(0, y));
                 });
 
         f.standout("Characters");

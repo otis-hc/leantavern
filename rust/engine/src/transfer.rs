@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::model::{Character, Logic, LoreEntry, Persona, Position, Source};
 use crate::picture;
 use crate::store::{Owner, Store};
-use base64ct::{Base64, Encoding};
+use base64_turbo::STANDARD;
 use serde_json::{Map, Value, json};
 
 const MAX_NAME: usize = 200;
@@ -134,10 +134,10 @@ pub(crate) fn document(bytes: &[u8]) -> Result<Document> {
         let encoded = png_text(bytes, &["ccv3"])?
             .or(png_text(bytes, &["chara"])?)
             .ok_or_else(|| Error::Invalid("PNG has no character metadata".into()))?;
-        let mut decoded = vec![0_u8; (encoded.len() / 4).saturating_mul(3)];
-        let length = Base64::decode(encoded, &mut decoded)
-            .map_err(|_| Error::Invalid("PNG character metadata is not valid base64".into()))?
-            .len();
+        let mut decoded = vec![0_u8; STANDARD.decoded_len_estimate(encoded.len())];
+        let length = STANDARD
+            .decode_slice(encoded, &mut decoded)
+            .map_err(|_| Error::Invalid("PNG character metadata is not valid base64".into()))?;
         decoded.truncate(length);
         let value = serde_json::from_slice(&decoded)
             .map_err(|error| Error::Invalid(format!("invalid PNG metadata: {error}")))?;
@@ -174,7 +174,7 @@ fn encode_document(
     let png = image
         .filter(|data| data.starts_with(PNG_SIGNATURE))
         .unwrap_or(BLANK_PNG);
-    png_clean(png, keyword, &Base64::encode_string(&json))
+    png_clean(png, keyword, &STANDARD.encode(&json))
 }
 
 fn png_text<'a>(png: &'a [u8], keywords: &[&str]) -> Result<Option<&'a [u8]>> {

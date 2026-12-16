@@ -20,11 +20,12 @@ final class LockScreen {
     static final String ERASE_WORD = "ERASE";
     /** A quick open (no authentication) shows nothing; a slower one, the logo. */
     private static final long LOGO_DELAY_MS = 400;
+    private static final int LOGO_DP = 72;
 
     /** While the data opens. */
     static View opening(Context c) {
         FrameLayout page = new FrameLayout(c);
-        Logo logo = new Logo(c, 72);
+        Logo logo = new Logo(c, LOGO_DP);
         logo.setAlpha(0);
         page.addView(logo, Ui.frame(-2, -2, Gravity.CENTER));
         logo.postDelayed(() -> Anim.fadeIn(logo, Anim.DRAWER), LOGO_DELAY_MS);
@@ -38,22 +39,30 @@ final class LockScreen {
     static View locked(Context c, String problem, Runnable unlock, Runnable erase) {
         FrameLayout screen = new FrameLayout(c);
         FrameLayout page = new FrameLayout(c);
-        LinearLayout col = centered(c);
         boolean failed = problem != null;
-        col.addView(Ui.icon(c, failed ? Icon.TRIANGLE_EXCLAMATION : Icon.LOCK, 44, failed ? Fluff.QUOTE : Fluff.BODY),
-                Ui.margins(c, Ui.wrap(), 0, 0, 0, 18));
-        col.addView(centeredText(Ui.h3(c, failed ? "Couldn't open your data" : "LeanTavern is locked")),
-                Ui.margins(c, Ui.fill(), 0, 0, 0, failed ? 8 : 28));
+        // Equal spacers keep the logo dead center, where opening showed it: only what's under it is new.
+        LinearLayout col = Ui.column(c);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.addView(new View(c), new LinearLayout.LayoutParams(-1, 0, 1));
+        col.addView(new Logo(c, LOGO_DP), Ui.wrap());
+        LinearLayout below = centered(c);
+        below.addView(centeredText(Ui.h3(c, "LeanTavern is locked")), Ui.margins(c, Ui.fill(), 0, 24, 0, 0));
         if (failed) {
-            col.addView(centeredText(Ui.text(c, problem, Fluff.FONT * 0.9f, Fluff.EM)), Ui.margins(c, Ui.fill(), 0, 0, 0, 28));
+            android.text.SpannableStringBuilder why = new android.text.SpannableStringBuilder(
+                    Markup.icon(Icon.TRIANGLE_EXCLAMATION));
+            why.setSpan(new android.text.style.ForegroundColorSpan(Fluff.QUOTE), 0, 1, 0);
+            why.append("  ").append(problem);
+            below.addView(centeredText(Ui.text(c, why, Fluff.FONT * 0.9f, Fluff.EM)), Ui.margins(c, Ui.fill(), 0, 8, 0, 0));
         }
-        TextView button = Ui.menuButton(c, failed ? Icon.REPEAT : Icon.UNLOCK,
-                failed ? "Try again" : "Unlock", unlock);
+        TextView button = Ui.menuButton(c, failed ? Icon.REPEAT : Icon.UNLOCK, failed ? "Try again" : "Unlock", unlock);
+        button.setBackground(Ui.box(c, Fluff.GREY30, 10));
         button.setTextSize(Fluff.FONT * 1.1f);
-        button.setMinWidth(Ui.dp(c, 200));
+        button.setMinWidth(Ui.dp(c, 220));
         button.setMinHeight(Ui.dp(c, 48));
-        col.addView(button, Ui.wrap());
-        page.addView(col, Ui.frame(-1, -2, Gravity.CENTER));
+        below.addView(button, Ui.margins(c, Ui.wrap(), 0, 28, 0, 0));
+        col.addView(below, new LinearLayout.LayoutParams(-1, 0, 1));
+        page.addView(col, new FrameLayout.LayoutParams(-1, -1));
+        Anim.fadeIn(below, Anim.DRAWER);
 
         TextView cant = Ui.text(c, "Can't unlock?", Fluff.FONT * 0.85f, Fluff.EM);
         cant.setPadding(Ui.dp(c, 16), Ui.dp(c, 12), Ui.dp(c, 16), Ui.dp(c, 12));
@@ -74,8 +83,8 @@ final class LockScreen {
                 Ui.margins(c, Ui.wrap(), 0, 0, 0, 16));
         col.addView(centeredText(Ui.h3(c, "Erase all data?")), Ui.margins(c, Ui.fill(), 0, 0, 0, 10));
         col.addView(centeredText(Ui.text(c, "Deletes every character, chat, setting and API key. No undo.", Fluff.FONT * 0.9f, Fluff.BODY)), Ui.margins(c, Ui.fill(), 0, 0, 0, 20));
-        col.addView(Ui.text(c, "Type " + ERASE_WORD + " to confirm:", Fluff.FONT * 0.85f, Fluff.EM),
-                Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
+        col.addView(centeredText(Ui.text(c, "Type " + ERASE_WORD + " to confirm:", Fluff.FONT * 0.85f, Fluff.EM)),
+                Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
         EditText word = Ui.textPole(c, ERASE_WORD, 1);
         word.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -106,8 +115,10 @@ final class LockScreen {
         return col;
     }
 
+    /** Centered, in even lines: no word left alone on the last one. */
     private static TextView centeredText(TextView t) {
         t.setGravity(Gravity.CENTER);
+        t.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED);
         return t;
     }
 

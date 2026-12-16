@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="20 20 68 68" width="512" height="512">
+  <title>LeanTavern</title>
+  <rect x="20" y="20" width="68" height="68" rx="15" fill="white"/>
+  <path fill="black" fill-rule="evenodd" d="
+    M33 45 Q33 35 42 34 C46 26 56 26 61 33 Q71 33 71 45
+    H73 C88 45 83 68 69 68 Q67 72 61 72 H48 L36 79 Q33 80.75 33 77.25 Z
+    M38 44 H66 Q65.5 37 58 38 C55 31 47 31 45 39 Q38.5 38 38 44 Z
+    M71 50 V62.5 C77 60.5 80 50 73 50 Z
+    M40 58 A3 3 0 1 0 46 58 A3 3 0 1 0 40 58 Z
+    M49 58 A3 3 0 1 0 55 58 A3 3 0 1 0 49 58 Z
+    M58 58 A3 3 0 1 0 64 58 A3 3 0 1 0 58 58 Z"/>
+</svg>

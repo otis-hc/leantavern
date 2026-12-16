@@ -394,7 +394,7 @@ final class ApiPanel implements Shell.Panel {
         f.textarea("include_headers", "X-Example: value", 3);
         LinearLayout done = Ui.row(f.c);
         done.setGravity(Gravity.CENTER);
-        done.addView(Ui.menuButton(f.c, (char) 0, "Close", shell.root::dismiss), Ui.buttonMargins(f.c));
+        done.addView(Ui.menuButton(f.c, (char) 0, "Close", shell.root::dismiss), Ui.margins(f.c, Ui.wrap(), 0, 5, 0, 5));
         f.add(done);
         shell.root.show(Popups.frame(shell, "Additional Parameters", f.view()), false);
     }

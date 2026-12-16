@@ -7,6 +7,7 @@ import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -70,6 +71,8 @@ final class Shell {
 
     final Context c;
     final App app;
+    /** Shows the replies that started or ended in the chat history, while it's open. */
+    Runnable onChatsShown = () -> {};
     final Overlay root;
     private final TextView[] icons = new TextView[Drawer.values().length];
     final Panel[] panels = new Panel[Drawer.values().length];
@@ -109,7 +112,10 @@ final class Shell {
         input = Ui.textPole(c, "", 1);
         form = sendForm();
         form.setVisibility(app.character != null ? View.VISIBLE : View.GONE);
+        // Built again (Fluff mode, a recreated activity) while connected or replying: show that, not the defaults.
         updateHint();
+        updateApiIcon();
+        updateSendButton();
         sheld.addView(form, Ui.margins(c, Ui.fill(), 0, 1, 0, 0));
         page.addView(sheld, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(page, new FrameLayout.LayoutParams(-1, -1));
@@ -120,6 +126,10 @@ final class Shell {
         app.onChat = this::chatChanged;
         app.onCharacters = this::charactersChanged;
         app.onStream = chat::stream;
+        app.onReplies = () -> {
+            chat.repliesChanged();
+            onChatsShown.run();
+        };
         app.onTail = () -> {
             chat.refreshTail();
             updateSendButton();
@@ -133,8 +143,7 @@ final class Shell {
         };
         app.onConnection = () -> {
             updateHint();
-            TextView apiIcon = icons[Drawer.API.ordinal()];
-            apiIcon.setText(String.valueOf(app.connected ? Icon.PLUG : Icon.PLUG_EXCLAMATION));
+            updateApiIcon();
             if (panels[Drawer.API.ordinal()] instanceof ApiPanel p) p.refresh();
         };
         app.onError = this::error;
@@ -163,7 +172,7 @@ final class Shell {
         bar.setBackgroundColor(Fluff.BLUR_TINT);
         for (Drawer d : Drawer.values()) {
             TextView icon = Ui.named(Ui.icon(c, d.icon, 29, Fluff.BODY), d.title);
-            icon.setAlpha(d.idleAlpha());
+            Ui.dim(icon, d.idleAlpha());
             icon.setShadowLayer(Ui.dp(c, 2), 0, 0, Fluff.SHADOW);
             Ui.clickable(icon, () -> toggle(d));
             icons[d.ordinal()] = icon;
@@ -183,7 +192,7 @@ final class Shell {
     void show(Drawer d) {
         close();
         open = d;
-        icons[d.ordinal()].setAlpha(1f);
+        icons[d.ordinal()].setActivated(true);
         Panel panel = panels[d.ordinal()];
         if (panel == null) {
             panel = panels[d.ordinal()] = d.make.apply(this);
@@ -210,7 +219,7 @@ final class Shell {
 
     void close() {
         if (open == null) return;
-        icons[open.ordinal()].setAlpha(open.idleAlpha());
+        icons[open.ordinal()].setActivated(false);
         FrameLayout frame = drawerFrame;
         Anim.shrink(frame, Anim.DRAWER, () -> drawerLayer.removeView(frame));
         drawerFrame = null;
@@ -227,6 +236,11 @@ final class Shell {
         }
         if (open != null) {
             close();
+            return true;
+        }
+        if (chat.back()) return true;
+        if (app.character != null) {
+            app.closeChat();
             return true;
         }
         return false;
@@ -258,7 +272,7 @@ final class Shell {
         input.addTextChangedListener(Ui.onText(app::setDraft));
 
         sendButton = formButton(Icon.PAPER_PLANE, () -> {
-            if (app.generating != null) {
+            if (app.writingHere()) {
                 app.stop();
             } else if (!app.coolingDown()) {
                 send();
@@ -276,9 +290,7 @@ final class Shell {
     }
 
     private TextView formButton(char glyph, Runnable onClick) {
-        TextView t = Ui.icon(c, glyph, 26, Fluff.BODY);
-        t.setAlpha(0.6f);
-        return Ui.clickable(t, onClick);
+        return Ui.clickable(Ui.dim(Ui.icon(c, glyph, 26, Fluff.BODY), 0.6f), onClick);
     }
 
     /** Adds {@code text} to the message being written, on a line of its own. */
@@ -352,8 +364,7 @@ final class Shell {
             root.dismiss();
             action.run();
         });
-        item.setAlpha(0.8f);
-        menu.addView(item, Ui.fill());
+        menu.addView(Ui.dim(item, 0.8f), Ui.fill());
     }
 
     // --- Updates ---
@@ -380,9 +391,13 @@ final class Shell {
         if (open == Drawer.EXTENSIONS && panels[Drawer.EXTENSIONS.ordinal()] instanceof ExtensionsPanel p) p.shown();
     }
 
+    private void updateApiIcon() {
+        icons[Drawer.API.ordinal()].setText(Markup.icon(app.connected ? Icon.PLUG : Icon.PLUG_EXCLAMATION));
+    }
+
     private void updateSendButton() {
-        boolean stop = app.generating != null;
-        sendButton.setText(String.valueOf(stop ? Icon.CIRCLE_STOP : Icon.PAPER_PLANE));
+        boolean stop = app.writingHere();
+        sendButton.setText(Markup.icon(stop ? Icon.CIRCLE_STOP : Icon.PAPER_PLANE));
         Ui.named(sendButton, stop ? "Stop" : "Send");
     }
 
@@ -424,7 +439,21 @@ final class Shell {
         Runnable hide = () -> {
             if (t.getParent() != null) Anim.fadeOut(t, TOAST_FADE_MS, () -> toasts.removeView(t));
         };
-        Ui.clickable(t, hide);
+        // Held, it stays (even mid-fade); let go, it closes.
+        t.setOnClickListener(v -> hide.run());
+        t.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    t.removeCallbacks(hide);
+                    t.animate().cancel();
+                    t.setAlpha(1);
+                }
+                case MotionEvent.ACTION_UP -> v.performClick();
+                case MotionEvent.ACTION_CANCEL -> hide.run();
+                default -> {}
+            }
+            return true;
+        });
         t.postDelayed(hide, Math.min(TOAST_MAX_MS, Math.max(TOAST_MS, message.length() * TOAST_MS_PER_CHAR)));
     }
 

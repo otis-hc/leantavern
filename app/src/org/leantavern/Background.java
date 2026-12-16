@@ -95,7 +95,7 @@ public final class Background extends Service {
                 new NotificationChannel(CHANNEL, "Finishing replies and locking", NotificationManager.IMPORTANCE_LOW));
         boolean locks = Session.lockAt() != Long.MAX_VALUE;
         String title = !Session.writing() ? "LeanTavern is unlocked"
-                : Session.app().generating != null ? "Finishing a reply" : "Finishing an image";
+                : Session.app().replying() ? "Finishing a reply" : "Finishing an image";
         String text = locks ? "Locks when the timer runs out." : "Closes once it's saved.";
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.icon_glyph)

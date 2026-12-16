@@ -42,7 +42,7 @@ final class CharactersPanel implements Shell.Panel {
         root = Ui.column(shell.c);
         LinearLayout top = Ui.row(shell.c);
         TextView list = Ui.iconButton(shell.c, Icon.LIST_UL, 27, "Character list", () -> show(false));
-        list.setAlpha(0.9f);
+        Ui.dim(list, 0.9f);
         top.addView(list);
         // The glyph, not its touch padding, lines up with the buttons under it.
         root.addView(top, Ui.margins(shell.c, Ui.fill(), -3, 0, 0, 4));
@@ -180,17 +180,16 @@ final class CharactersPanel implements Shell.Panel {
                     entries.addView(v, Ui.margins(c, Ui.fill(), 0, 2, 0, 2));
                     continue;
                 }
-                if (n++ % perRow == 0) {
+                int column = n++ % perRow;
+                if (column == 0) {
                     row = Ui.row(c);
                     row.setGravity(Gravity.TOP);
                     entries.addView(row, Ui.fill());
                 }
-                row.addView(v, Ui.margins(c, Ui.weight(1), 2, 2, 2, 2));
+                row.addView(v, Ui.gridCell(c, column, perRow));
             }
             if (row != null) {
-                for (int i = n % perRow; i > 0 && i < perRow; i++) {
-                    row.addView(new View(c), Ui.margins(c, Ui.weight(1), 2, 2, 2, 2));
-                }
+                for (int i = n % perRow; i > 0 && i < perRow; i++) row.addView(new View(c), Ui.gridCell(c, i, perRow));
             }
             if (shown.isEmpty()) {
                 TextView empty = Ui.text(c, shell.app.characters.isEmpty()

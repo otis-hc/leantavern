@@ -16,6 +16,7 @@ import com.android.ide.common.rendering.api.SessionParams;
 import com.android.layoutlib.bridge.Bridge;
 import com.android.org.kxml2.io.KXmlParser;
 import com.android.resources.Density;
+import com.android.resources.ResourceType;
 import com.android.resources.ScreenOrientation;
 import com.android.resources.ScreenRound;
 import com.android.resources.ScreenSize;
@@ -38,7 +39,7 @@ import javax.imageio.ImageIO;
 /**
  * Renders the app's screens to PNG with layoutlib, on the JVM, without an emulator.
  *
- *   Preview <layoutlib runtime dir> <assets dirs, ':'-separated> <out dir> <screen ...>
+ *   Preview <layoutlib runtime dir> <app res dir> <assets dirs, ':'-separated> <out dir> <screen ...>
  *   Preview --list
  *
  * Run one screen per JVM: later sessions in the same process clip EditText hints.
@@ -53,10 +54,11 @@ public final class Preview {
             return;
         }
         File runtime = new File(args[0]);
-        String assets = args[1];
-        File out = new File(args[2]);
+        File appRes = new File(args[1]);
+        String assets = args[2];
+        File out = new File(args[3]);
         out.mkdirs();
-        List<String> screens = List.of(args).subList(3, args.length);
+        List<String> screens = List.of(args).subList(4, args.length);
 
         ILayoutLog log = new ILayoutLog() {
             @Override
@@ -83,6 +85,7 @@ public final class Preview {
         if (!ok) throw new IllegalStateException("layoutlib init failed");
 
         FrameworkResources resources = new FrameworkResources(new File(runtime, "res"), "Theme.Material.NoActionBar");
+        resources.addAppDrawables(new File(appRes, "drawable"));
         HardwareConfig hardware = new HardwareConfig(WIDTH, HEIGHT, new Density(DPI), DPI, DPI,
                 ScreenSize.NORMAL, ScreenOrientation.PORTRAIT, ScreenRound.NOTROUND, false);
 
@@ -102,6 +105,9 @@ public final class Preview {
                 // The host tag's XML size attributes don't survive layoutlib's parsing; size it here.
                 android.view.View root = (android.view.View) session.getRootViews().get(0).getViewObject();
                 session.execute(() -> root.setLayoutParams(new android.widget.FrameLayout.LayoutParams(-1, -1)));
+                // As a phone starts out: in touch mode, so no control shows keyboard focus.
+                session.render(true);
+                session.execute(() -> root.requestFocusFromTouch());
                 // Two passes: the first lays out, the second draws what posted callbacks changed.
                 session.render(true);
                 session.executeCallbacks(System.nanoTime());
@@ -157,8 +163,14 @@ public final class Preview {
         private final Map<Integer, ResourceReference> ids = new HashMap<>();
         private final Map<ResourceReference, Integer> refs = new HashMap<>();
 
-        Callback(String screen) {
+        Callback(String screen) throws IllegalAccessException {
             this.screen = screen;
+            // render.sh's R stub: each id stands for the app drawable its field is named after.
+            for (java.lang.reflect.Field f : org.leantavern.R.drawable.class.getFields()) {
+                ResourceReference ref = new ResourceReference(ResourceNamespace.RES_AUTO, ResourceType.DRAWABLE, f.getName());
+                ids.put(f.getInt(null), ref);
+                refs.put(ref, f.getInt(null));
+            }
         }
 
         @Override

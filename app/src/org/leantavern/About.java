@@ -26,7 +26,7 @@ final class About {
         col.addView(centered(Ui.body(c, "© 2026 Hacer-Bark")), Ui.margins(c, Ui.wrap(), 0, 10, 0, 0));
         col.addView(centered(Ui.text(c, "Free software under the 0BSD license.",
                 Fluff.FONT * 0.85f, Fluff.EM)), Ui.margins(c, Ui.wrap(), 0, 10, 0, 12));
-        col.addView(Ui.menuButton(c, Icon.SCALE_BALANCED, "License & Credits", () -> credits(shell)), Ui.buttonMargins(c));
+        col.addView(Ui.menuButton(c, Icon.SCALE_BALANCED, "License & Credits", () -> credits(shell)), Ui.margins(c, Ui.wrap(), 0, 5, 0, 5));
         shell.root.show(Popups.frame(shell, "About", col), true);
     }
 

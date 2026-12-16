@@ -212,7 +212,7 @@ final class PromptManager {
         if (custom(id) != null) r.addView(rowButton(Icon.UNLINK, "Detach from preset", () -> detach(id)));
         r.addView(rowButton(Icon.PENCIL, "Edit", () -> edit(id)));
         TextView power = rowButton(Icon.POWER, "Turn on or off", null);
-        power.setAlpha(on ? 0.9f : 0.3f);
+        Ui.dim(power, on ? 0.9f : 0.3f);
         Ui.clickable(power, () -> {
             List<JSONObject> order = order();
             for (JSONObject p : order) {

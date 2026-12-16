@@ -114,7 +114,8 @@ final class Form {
             texts.addView(small, Ui.margins(c, Ui.fill(), 0, 2, 0, 0));
         }
         r.addView(texts, Ui.weight(1));
-        Ui.clickable(r, () -> box.setChecked(!box.isChecked(), true));
+        // No ripple: unbounded by a box, it washes over the whole note. The tick is the feedback.
+        r.setOnClickListener(v -> box.setChecked(!box.isChecked(), true));
         add(r, Ui.margins(c, Ui.fill(), 0, 3, 0, 3));
     }
 

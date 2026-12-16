@@ -45,6 +45,8 @@ public final class PreviewScreens {
 
     public static View build(String screen, Context c) throws JSONException {
         Fluff.loadFonts(c);
+        // A still frame: everything already where it ends up.
+        Anim.reduced = true;
         switch (screen) {
             case "locked" -> {
                 return page(c, LockScreen.locked(c, null, () -> {}, () -> {}));
@@ -170,13 +172,14 @@ public final class PreviewScreens {
             case "about" -> About.show(shell);
             default -> { }
         }
-        return shell.view();
+        return page(c, shell.view());
     }
 
-    /** As the activity shows it, on the theme's background. */
+    /** As the activity shows it: on the theme's background, in a host that takes the first focus. */
     private static View page(Context c, View content) {
         android.widget.FrameLayout host = new android.widget.FrameLayout(c);
         host.setBackgroundColor(Fluff.BLUR_TINT);
+        host.setFocusableInTouchMode(true);
         host.addView(content, new android.widget.FrameLayout.LayoutParams(-1, -1));
         return host;
     }

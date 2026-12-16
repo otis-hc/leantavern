@@ -37,6 +37,8 @@ final class FrameworkResources extends RenderResources {
             "nodpi", 10_000, "anydpi", 0);
 
     private final Map<ResourceType, Map<String, ResourceValue>> values = new HashMap<>();
+    /** The app's own drawables by name, which its code reaches through the R stub render.sh writes. */
+    private final Map<String, ResourceValue> appDrawables = new HashMap<>();
     private final Map<ResourceType, Map<String, Integer>> fileRank = new HashMap<>();
     private final List<StyleResourceValue> themes = new ArrayList<>();
     private final StyleResourceValue defaultTheme;
@@ -54,6 +56,16 @@ final class FrameworkResources extends RenderResources {
         }
         defaultTheme = getStyle(ResourceReference.style(NS, theme));
         themes.add(defaultTheme);
+    }
+
+    void addAppDrawables(File dir) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            String name = f.getName().replaceAll("\\..*$", "");
+            appDrawables.put(name, new ResourceValueImpl(ResourceNamespace.RES_AUTO, ResourceType.DRAWABLE, name,
+                    f.getAbsolutePath()));
+        }
     }
 
     private void readValues(File file) throws Exception {
@@ -185,6 +197,9 @@ final class FrameworkResources extends RenderResources {
 
     @Override
     public ResourceValue getUnresolvedResource(ResourceReference ref) {
+        if (ResourceNamespace.RES_AUTO.equals(ref.getNamespace())) {
+            return ref.getResourceType() == ResourceType.DRAWABLE ? appDrawables.get(ref.getName()) : null;
+        }
         if (!NS.equals(ref.getNamespace())) return null;
         Map<String, ResourceValue> byName = values.get(ref.getResourceType());
         return byName == null ? null : byName.get(ref.getName());

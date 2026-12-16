@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::model::ImageInfo;
 use crate::picture::{self, Clean};
 use crate::{Engine, generation, lock};
-use base64ct::{Base64, Encoding};
+use base64_turbo::STANDARD;
 use glomar::zeroize::Zeroizing;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -234,10 +234,12 @@ async fn generate(
             ));
         }
         let b64 = b64.trim();
-        let mut bytes = Zeroizing::new(vec![0_u8; (b64.len() / 4).saturating_mul(3)]);
-        let length = Base64::decode(b64, bytes.as_mut_slice())
-            .map_err(|_| Error::Invalid("The server sent an image that couldn't be read.".into()))?
-            .len();
+        let mut bytes = Zeroizing::new(vec![0_u8; STANDARD.decoded_len_estimate(b64.len())]);
+        let length = STANDARD
+            .decode_slice(b64, bytes.as_mut_slice())
+            .map_err(|_| {
+                Error::Invalid("The server sent an image that couldn't be read.".into())
+            })?;
         bytes.truncate(length);
         let revised: String = item.revised_prompt.chars().take(MAX_PROMPT).collect();
         encoded.push((bytes, revised));
@@ -432,7 +434,7 @@ mod tests {
                         ExtendedColorType::Rgba8,
                     )
                     .unwrap();
-                json!({"b64_json": Base64::encode_string(&png), "revised_prompt": "a fox"})
+                json!({"b64_json": STANDARD.encode(&png), "revised_prompt": "a fox"})
             })
             .collect();
         let (port, server) = serve_once(json!({ "data": data }).to_string());

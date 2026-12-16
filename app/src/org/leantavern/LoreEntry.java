@@ -523,7 +523,8 @@ final class LoreEntry {
         r.addView(box, Ui.margins(c, Ui.wrap(), 0, 0, 6, 0));
         r.addView(Ui.text(c, label, Fluff.FONT * 0.85f, Fluff.BODY), Ui.weight(1));
         r.setPadding(0, Ui.dp(c, 3), Ui.dp(c, 4), Ui.dp(c, 3));
-        Ui.clickable(r, () -> box.setChecked(!box.isChecked(), true));
+        // As in Form: the tick is the feedback, not a box washing over the row.
+        r.setOnClickListener(v -> box.setChecked(!box.isChecked(), true));
         return r;
     }
 

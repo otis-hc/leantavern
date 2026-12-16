@@ -62,7 +62,7 @@ final class AiConfigPanel implements Shell.Panel {
     }
 
     private void presets(Form f) {
-        f.add(Ui.bold(Ui.body(f.c, "Chat Completion Presets")), Ui.margins(f.c, Ui.fill(), 2, 2, 2, 0));
+        f.add(Ui.bold(Ui.body(f.c, "Chat Completion Presets")), Ui.margins(f.c, Ui.fill(), 0, 2, 0, 0));
         LinearLayout r = Ui.row(f.c);
         List<String> names = presets.names();
         Select select = new Select(f.c, names, Math.max(0, names.indexOf(current())));

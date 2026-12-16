@@ -119,7 +119,7 @@ final class Chips extends Flow {
         chip.setBackground(Ui.box(c, Fluff.BLUR_TINT, 5));
         chip.setPadding(0, 0, Ui.dp(c, 6), 0);
         TextView remove = Ui.icon(c, Icon.XMARK, Fluff.FONT * 0.75f, Fluff.BODY);
-        remove.setAlpha(0.7f);
+        Ui.dim(remove, 0.7f);
         remove.setPadding(Ui.dp(c, 6), Ui.dp(c, 3), Ui.dp(c, 5), Ui.dp(c, 3));
         Ui.clickable(remove, () -> {
             chosen.remove(value);

@@ -1,6 +1,6 @@
-//! The reply being generated: at most one at a time, streamed into memory and saved to the chat as
-//! it arrives, so a crash or a broken stream keeps what came. The app polls it, and a poll can
-//! wait for news.
+//! The replies being generated: at most one per chat, each streamed into memory and saved to its
+//! chat as it arrives, so a crash or a broken stream keeps what came. The app polls each by its
+//! chat, and a poll can wait for news.
 //!
 //! Saving is a database commit, slow next to the stream: it runs on its own task from a copy of
 //! the reply, so neither the stream nor a poll ever waits on it.
@@ -15,6 +15,7 @@ use crate::{Engine, ext, lock, prompt, world};
 use glomar::zeroize::Zeroizing;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -46,17 +47,21 @@ pub(crate) struct Generate {
     mode: Mode,
 }
 
-/// How much of the reply the app already has (the byte lengths its last poll reported), and how
-/// long to wait for more.
+/// How much of a chat's reply the app already has (the byte lengths its last poll reported), and
+/// how long to wait for more.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Seen {
+    chat_id: i64,
     text: usize,
     reasoning: usize,
     wait_ms: u64,
 }
 
-/// The generation in flight, until the app has seen it finish.
+/// The generations in flight by chat, each until the app has seen it finish.
+pub(crate) type Jobs = HashMap<i64, Job>;
+
+/// A generation in flight, until the app has seen it finish.
 pub(crate) struct Job {
     serial: u64,
     chat_id: i64,
@@ -95,12 +100,12 @@ struct Request {
 
 impl Engine {
     pub(crate) fn start(&self, a: Generate) -> Result<()> {
-        // Held from the check to the new job (job before store, as everywhere): a refused start
+        // Held from the check to the new job (jobs before store, as everywhere): a refused start
         // writes nothing, and a failed prepare takes back its writes (timed lore effects).
-        let mut slot = lock(&self.job);
-        if slot.as_ref().is_some_and(|j| !j.finished) {
+        let mut jobs = lock(&self.jobs);
+        if jobs.get(&a.chat_id).is_some_and(|j| !j.finished) {
             return Err(Error::Invalid(
-                "A reply is already on its way. Wait for it, or stop it.".into(),
+                "A reply is already on its way in this chat. Wait for it, or stop it.".into(),
             ));
         }
         let Request {
@@ -115,26 +120,26 @@ impl Engine {
         let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
         let live = Live {
             serial,
-            job: Arc::clone(&self.job),
+            chat_id: a.chat_id,
+            jobs: Arc::clone(&self.jobs),
             saving: Arc::clone(&self.saving),
             store: Arc::clone(&self.store),
             log: Arc::clone(&self.log),
         };
         let progress = self.progress.clone();
         let busy = Arc::clone(&self.busy);
-        let chat_id = a.chat_id;
         let task = self.runtime.spawn(async move {
             let autosave = tokio::spawn(live.clone().autosave());
             let mut seen_field = None;
             let result = api::chat(&backend, &messages, &sampling, &live.log, |delta| {
-                let mut slot = lock(&live.job);
-                let Some(job) = live.running(&mut slot) else {
+                let mut jobs = lock(&live.jobs);
+                let Some(job) = live.running(&mut jobs) else {
                     return;
                 };
                 if let Some(field) = job.add(delta) {
                     seen_field = Some(field);
                 }
-                drop(slot);
+                drop(jobs);
                 progress.send_replace(());
             })
             .await;
@@ -161,21 +166,24 @@ impl Engine {
             tokio::task::block_in_place(|| live.finish(result.err()));
             progress.send_replace(());
             if replied && let Some(_claim) = busy.claim() {
-                ext::after_reply(&live.store, &live.log, chat_id).await;
+                ext::after_reply(&live.store, &live.log, live.chat_id).await;
             }
         });
-        *slot = Some(Job {
-            serial,
-            task: Some(task.abort_handle()),
-            ..job
-        });
-        drop(slot);
+        jobs.insert(
+            a.chat_id,
+            Job {
+                serial,
+                task: Some(task.abort_handle()),
+                ..job
+            },
+        );
+        drop(jobs);
         Ok(())
     }
 
-    /// What arrived of the reply since `seen`: each piece with the byte offset it starts at (0
-    /// when the app's copy can't be extended) and the new length. With nothing new, it first waits
-    /// up to `seen.wait_ms` for something to come. Once it reports finishing, the job is gone.
+    /// What arrived of the chat's reply since `seen`: each piece with the byte offset it starts at
+    /// (0 when the app's copy can't be extended) and the new length. With nothing new, it first
+    /// waits up to `seen.wait_ms` for something to come. Once it reports finishing, the job is gone.
     pub(crate) fn poll(&self, seen: Seen) -> Value {
         // Subscribed before looking: news that comes in between still wakes the wait.
         let mut progress = self.progress.subscribe();
@@ -183,12 +191,15 @@ impl Engine {
         if !wait.is_zero() && !self.has_news(seen) {
             // Closing ends the wait like news does; the answer is the same either way.
             let _ = self.until_closing(async {
-                let _ = tokio::time::timeout(wait, progress.changed()).await;
+                // Woken by every chat's replies: only this one's news ends the wait.
+                let news =
+                    async { while progress.changed().await.is_ok() && !self.has_news(seen) {} };
+                let _ = tokio::time::timeout(wait, news).await;
                 Ok(())
             });
         }
-        let mut slot = lock(&self.job);
-        let Some(job) = slot.as_mut() else {
+        let mut jobs = lock(&self.jobs);
+        let Some(job) = jobs.get_mut(&seen.chat_id) else {
             return json!({ "running": false });
         };
         let (text_at, text) = since(&job.text, seen.text);
@@ -210,14 +221,14 @@ impl Engine {
             "message": job.message,
         });
         if job.finished {
-            *slot = None;
+            jobs.remove(&seen.chat_id);
         }
-        drop(slot);
+        drop(jobs);
         out
     }
 
     fn has_news(&self, seen: Seen) -> bool {
-        lock(&self.job).as_ref().is_none_or(|j| {
+        lock(&self.jobs).get(&seen.chat_id).is_none_or(|j| {
             j.finished
                 || j.warning.is_some()
                 || j.text.len() != seen.text
@@ -225,39 +236,39 @@ impl Engine {
         })
     }
 
-    /// The reply in flight is saved again and again by its id: a change to it, or its chat going,
-    /// stops it first (keeping what arrived), so a later save can't undo the change or bring the
-    /// reply back.
+    /// The replies in flight are saved again and again by their ids: a change to one, or its chat
+    /// going, stops it first (keeping what arrived), so a later save can't undo the change or bring
+    /// the reply back.
     pub(crate) fn stop_if_touched(&self, method: &str, args: &Value) {
-        // A save in progress has committed the reply but not yet noted its id: wait for it.
-        let target = {
+        // A save in progress has committed its reply but not yet noted the id: wait for it.
+        let replies: Vec<(i64, i64)> = {
             let _saving = lock(&self.saving);
-            lock(&self.job)
-                .as_ref()
+            lock(&self.jobs)
+                .values()
                 .filter(|j| !j.finished)
                 .map(|j| (j.chat_id, j.id))
-        };
-        let Some((chat_id, reply)) = target else {
-            return;
+                .collect()
         };
         let id = args.get("id").and_then(Value::as_i64).unwrap_or(0);
-        let touched = match method {
-            "messages.delete"
-            | "messages.delete_swipe"
-            | "messages.edit"
-            | "messages.hide"
-            | "messages.swipe" => reply != 0 && id == reply,
-            // Its neighbour can be the reply.
-            "messages.move" => self.store().message(id).is_ok_and(|m| m.chat_id == chat_id),
-            "chats.delete" => id == chat_id,
-            "characters.delete" => self
-                .store()
-                .chat_character(chat_id)
-                .is_ok_and(|character| character == id),
-            _ => false,
-        };
-        if touched {
-            self.stop();
+        for (chat_id, reply) in replies {
+            let touched = match method {
+                "messages.delete"
+                | "messages.delete_swipe"
+                | "messages.edit"
+                | "messages.hide"
+                | "messages.swipe" => reply != 0 && id == reply,
+                // Its neighbour can be the reply.
+                "messages.move" => self.store().message(id).is_ok_and(|m| m.chat_id == chat_id),
+                "chats.delete" => id == chat_id,
+                "characters.delete" => self
+                    .store()
+                    .chat_character(chat_id)
+                    .is_ok_and(|character| character == id),
+                _ => false,
+            };
+            if touched {
+                self.stop(chat_id);
+            }
         }
     }
 
@@ -273,30 +284,36 @@ impl Engine {
         }
         let chat_id = args.get("chat_id").and_then(Value::as_i64).unwrap_or(0);
         let every_chat = matches!(method, "store.scan" | "backup.create");
-        let busy = lock(&self.job)
-            .as_ref()
-            .is_some_and(|j| !j.finished && (every_chat || j.chat_id == chat_id));
+        let busy = lock(&self.jobs)
+            .values()
+            .any(|j| !j.finished && (every_chat || j.chat_id == chat_id));
         if busy {
             return Err(Error::Invalid("Wait for the reply to finish.".into()));
         }
         Ok(())
     }
 
-    /// Stops the generation, keeping what arrived.
-    pub(crate) fn stop(&self) {
+    /// Stops the chat's generation, keeping what arrived.
+    pub(crate) fn stop(&self, chat_id: i64) {
         let _saving = lock(&self.saving);
-        let mut slot = lock(&self.job);
-        if let Some(job) = slot.as_mut()
-            && !job.finished
-        {
+        let mut jobs = lock(&self.jobs);
+        if let Some(job) = jobs.get_mut(&chat_id).filter(|j| !j.finished) {
             if let Some(task) = job.task.take() {
                 task.abort();
             }
             self.log.write("event", || "generation stopped".into());
             finish(job, &self.store(), None);
         }
-        drop(slot);
+        drop(jobs);
         self.progress.send_replace(());
+    }
+
+    /// Stops every generation, keeping what arrived.
+    pub(crate) fn stop_all(&self) {
+        let chats: Vec<i64> = lock(&self.jobs).keys().copied().collect();
+        for chat_id in chats {
+            self.stop(chat_id);
+        }
     }
 }
 
@@ -309,7 +326,8 @@ fn since(s: &str, from: usize) -> (usize, &str) {
 #[derive(Clone)]
 struct Live {
     serial: u64,
-    job: Arc<Mutex<Option<Job>>>,
+    chat_id: i64,
+    jobs: Arc<Mutex<Jobs>>,
     saving: Arc<Mutex<()>>,
     store: Arc<Mutex<Store>>,
     log: Arc<Log>,
@@ -318,8 +336,8 @@ struct Live {
 impl Live {
     /// This task's job, while it runs: a stopped task still running to its next await point
     /// mustn't touch the next one's.
-    fn running<'a>(&self, slot: &'a mut Option<Job>) -> Option<&'a mut Job> {
-        slot.as_mut()
+    fn running<'a>(&self, jobs: &'a mut Jobs) -> Option<&'a mut Job> {
+        jobs.get_mut(&self.chat_id)
             .filter(|j| j.serial == self.serial && !j.finished)
     }
 
@@ -345,8 +363,8 @@ impl Live {
     fn save(&self) -> bool {
         let _saving = lock(&self.saving);
         let reply = {
-            let mut slot = lock(&self.job);
-            let Some(job) = self.running(&mut slot) else {
+            let mut jobs = lock(&self.jobs);
+            let Some(job) = self.running(&mut jobs) else {
                 return false;
             };
             if !std::mem::take(&mut job.unsaved) {
@@ -358,8 +376,8 @@ impl Live {
             return true;
         };
         let saved = lock(&self.store).save_message(&reply);
-        let mut slot = lock(&self.job);
-        if let Some(job) = self.running(&mut slot) {
+        let mut jobs = lock(&self.jobs);
+        if let Some(job) = self.running(&mut jobs) {
             match saved {
                 Ok(id) => job.id = id,
                 Err(e) => {
@@ -373,8 +391,8 @@ impl Live {
 
     /// Turns a reply cut short into a warning when part of it arrived; false when nothing did.
     fn keep_partial(&self, cause: &Error) -> bool {
-        let mut slot = lock(&self.job);
-        let Some(job) = self.running(&mut slot).filter(|j| j.reply().is_some()) else {
+        let mut jobs = lock(&self.jobs);
+        let Some(job) = self.running(&mut jobs).filter(|j| j.reply().is_some()) else {
             return false;
         };
         job.warning = Some(format!(
@@ -385,7 +403,10 @@ impl Live {
 
     fn finish(&self, error: Option<Error>) {
         let _saving = lock(&self.saving);
-        if let Some(job) = lock(&self.job).as_mut().filter(|j| j.serial == self.serial) {
+        if let Some(job) = lock(&self.jobs)
+            .get_mut(&self.chat_id)
+            .filter(|j| j.serial == self.serial)
+        {
             finish(job, &lock(&self.store), error);
         }
     }

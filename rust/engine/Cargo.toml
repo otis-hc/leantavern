@@ -6,9 +6,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-base64ct = { version = "1", features = ["alloc"] }
-glomar = "0.5"
-glomar-rustls = "0.5"
+base64-turbo = "0.6"
+glomar = "0.6"
+glomar-rustls = "0.6"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 regex = "1"
 rustls = { version = "0.23", default-features = false, features = ["std"] }

@@ -84,14 +84,22 @@ final class Popups {
         EditText search = ChatSearch.field(shell, ch.id(), list, showAll);
         body.addView(search, Ui.margins(c, Ui.fill(), 0, 4, 0, 4));
         body.addView(list, Ui.fill());
-        shell.app.chats(chats -> {
-            for (Model.Chat chat : chats) all.add(chatEntry(shell, chat));
-            if (search.getText().toString().isBlank()) showAll.run();
+        Runnable load = () -> shell.app.chats(chats -> {
+            all.clear();
+            for (Model.Chat chat : chats) all.add(chatEntry(shell, chat, ch.name()));
+            if (!search.getText().toString().isBlank()) return;
+            list.removeAllViews();
+            showAll.run();
         });
+        load.run();
+        // Replies starting and ending show while it's open.
+        shell.onChatsShown = () -> {
+            if (list.isAttachedToWindow()) load.run();
+        };
         shell.root.show(frame(shell, "Chat History: " + ch.name(), body), true);
     }
 
-    private static View chatEntry(Shell shell, Model.Chat chat) {
+    private static View chatEntry(Shell shell, Model.Chat chat, String who) {
         var c = shell.c;
         LinearLayout block = Ui.column(c);
         block.setBackground(Ui.box(c, chat.id() == shell.app.chatId ? Fluff.WHITE30 : Fluff.BLACK30, 10));
@@ -99,6 +107,9 @@ final class Popups {
         LinearLayout head = Ui.row(c);
         String name = chat.name().isEmpty() ? "Chat #" + chat.number() : chat.name();
         head.addView(Ui.oneLine(Ui.bold(Ui.body(c, name))), Ui.weight(1));
+        if (shell.app.replyingIn(chat.id())) {
+            head.addView(ChatView.replyingMark(c), Ui.margins(c, Ui.wrap(), 6, 2, 0, 0));
+        }
         head.addView(Ui.small(c, chat.messages() + " 💬"), Ui.margins(c, Ui.wrap(), 6, 0, 6, 0));
         head.addView(Ui.iconButton(c, Icon.SKULL, 14, "Delete chat", () -> confirm(shell, "Delete this chat?", "Delete",
                 () -> shell.app.deleteChat(chat.id(), () -> {
@@ -106,8 +117,10 @@ final class Popups {
                     chatHistory(shell);
                 }))));
         block.addView(head, Ui.fill());
-        TextView preview = Ui.text(c, chat.last(), Fluff.FONT * 0.85f, Fluff.EM);
+        TextView preview = Ui.text(c, ChatView.excerpt(shell.app, chat, who),
+                Fluff.FONT * 0.85f, Fluff.EM);
         preview.setMaxLines(2);
+        preview.setEllipsize(android.text.TextUtils.TruncateAt.END);
         block.addView(preview, Ui.fill());
         Ui.clickable(block, () -> {
             shell.root.dismiss();
@@ -140,12 +153,11 @@ final class Popups {
         f.h4("Scenario");
         f.textarea("scenario", "(Where and how the chat takes place)", 3);
         f.h4("Examples of dialogue");
-        
         f.textarea("mes_example", "(Sample exchanges. Put <START> on its own line before each one.)", 5);
         characterNote(f, card);
         LinearLayout done = Ui.row(f.c);
         done.setGravity(Gravity.CENTER);
-        done.addView(Ui.menuButton(f.c, (char) 0, "Close", shell.root::dismiss), Ui.buttonMargins(f.c));
+        done.addView(Ui.menuButton(f.c, (char) 0, "Close", shell.root::dismiss), Ui.margins(f.c, Ui.wrap(), 0, 5, 0, 5));
         f.add(done);
         String name = card.string("name", "New character");
         shell.root.show(frame(shell, name + " - Advanced Definitions", f.view()), false);

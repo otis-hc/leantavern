@@ -49,16 +49,16 @@ const THREAD_STACK: usize = 6 * 1024 * 1024;
 pub struct Engine {
     store: Arc<Mutex<Store>>,
     runtime: tokio::runtime::Runtime,
-    job: Arc<Mutex<Option<generation::Job>>>,
-    /// Held across each save of the reply in flight, taken before `job`: saves stay in order
-    /// while the stream and polls keep using `job`.
+    jobs: Arc<Mutex<generation::Jobs>>,
+    /// Held across each save of a reply in flight, taken before `jobs`: saves stay in order
+    /// while the streams and polls keep using `jobs`.
     saving: Arc<Mutex<()>>,
     images: Arc<Mutex<Option<images::Job>>>,
     /// An uploaded image, sanitized, waiting to be cropped into an avatar.
     upload: Mutex<Option<Zeroizing<Vec<u8>>>>,
     log: Arc<log::Log>,
     closing: watch::Sender<bool>,
-    /// Bumped whenever the reply in flight changes: a waiting poll wakes.
+    /// Bumped whenever a reply in flight changes: waiting polls wake.
     progress: watch::Sender<()>,
     /// Held while the extensions work in the background.
     busy: Arc<ext::Busy>,
@@ -94,7 +94,7 @@ impl Engine {
                 .thread_stack_size(THREAD_STACK)
                 .enable_all()
                 .build()?,
-            job: Arc::new(Mutex::new(None)),
+            jobs: Arc::default(),
             saving: Arc::new(Mutex::new(())),
             images: Arc::new(Mutex::new(None)),
             upload: Mutex::new(None),
@@ -180,10 +180,10 @@ impl Engine {
         }
     }
 
-    /// Stops any generation, saving what arrived, before the engine and database are dropped.
+    /// Stops every generation, saving what arrived, before the engine and database are dropped.
     pub fn close(self) {
         self.cancel();
-        self.stop();
+        self.stop_all();
         self.stop_images();
     }
 
@@ -295,7 +295,7 @@ impl Engine {
                 Ok(out)
             }
             "generate.stop" => {
-                self.stop();
+                self.stop(calls::arg::<ChatOnly>(&args)?.chat_id);
                 Ok(Value::Null)
             }
             "log.get" => Ok(self.log.entries()),
@@ -555,7 +555,7 @@ mod tests {
         let mut poll = || {
             let state = call(
                 "generate.poll",
-                json!({"text": streamed.len(), "wait_ms": 20}),
+                json!({"chat_id": chat, "text": streamed.len(), "wait_ms": 20}),
             );
             let at = state.get("text_at").and_then(Value::as_u64).unwrap();
             streamed.truncate(usize::try_from(at).unwrap());
@@ -608,7 +608,10 @@ mod tests {
         let mut warnings = Vec::new();
         let done = loop {
             let state = engine
-                .call("generate.poll", &json!({"wait_ms": 20}).to_string())
+                .call(
+                    "generate.poll",
+                    &json!({"chat_id": chat, "wait_ms": 20}).to_string(),
+                )
                 .unwrap();
             warnings.extend(
                 state
@@ -631,6 +634,65 @@ mod tests {
             Some(half)
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn replies_in_two_chats_stream_side_by_side_and_stop_apart() {
+        let mut rng = rand::rng();
+        let mut word = || -> String {
+            (0..rng.random_range(20..200))
+                .map(|_| rng.random_range('a'..='z'))
+                .collect()
+        };
+        let replies = [word(), word()];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (gates, servers): (Vec<_>, Vec<_>) = replies
+            .iter()
+            .map(|reply| {
+                let (open, gate) = std::sync::mpsc::channel();
+                let server = serve_once(listener.try_clone().unwrap(), reply.clone(), gate);
+                (open, server)
+            })
+            .unzip();
+        let (_dir, engine, first) = replying(port);
+        let call = |method: &str, args: Value| engine.call(method, &args.to_string());
+        let hello = texts(&engine, &first).1;
+        let second = call("chats.branch", json!({"id": hello})).unwrap();
+        call("generate.start", json!({"chat_id": second, "mode": "new"})).unwrap();
+        assert!(call("generate.start", json!({"chat_id": first, "mode": "new"})).is_err());
+
+        let half = |r: &String| r[..r.len() / 2].to_owned();
+        let last = |chat: &Value| texts(&engine, chat).0.pop().unwrap();
+        let started = std::time::Instant::now();
+        let mut halves = [half(&replies[0]), half(&replies[1])];
+        halves.sort();
+        while {
+            let mut now = [last(&first), last(&second)];
+            now.sort();
+            now != halves
+        } {
+            assert!(started.elapsed().as_secs() < 10, "both halves never saved");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let stopped = last(&first);
+        call("generate.stop", json!({"chat_id": first})).unwrap();
+        let poll =
+            |chat: &Value| call("generate.poll", json!({"chat_id": chat, "wait_ms": 20})).unwrap();
+        assert_eq!(poll(&first).get("running"), Some(&json!(false)));
+        assert_eq!(poll(&second).get("running"), Some(&json!(true)));
+        for open in gates {
+            open.send(()).unwrap();
+        }
+        while poll(&second).get("running") != Some(&json!(false)) {}
+        for server in servers {
+            let _ = server.join();
+        }
+
+        assert_eq!(last(&first), stopped);
+        let finished = replies.iter().find(|r| half(r) != stopped).unwrap();
+        assert_eq!(&last(&second), finished);
     }
 
     /// Answers one request after another with `replies` (whole JSON completions); returns each
@@ -714,7 +776,9 @@ mod tests {
         assert_eq!(done.get("result"), Some(&json!(true)));
         assert_eq!(done.pointer("/state/summary/text"), Some(&json!(summary)));
         call("generate.start", json!({"chat_id": chat, "mode": "new"}));
-        while call("generate.poll", json!({"wait_ms": 20})).get("running") != Some(&json!(false)) {}
+        while call("generate.poll", json!({"chat_id": chat, "wait_ms": 20})).get("running")
+            != Some(&json!(false))
+        {}
 
         let bodies = server.join().unwrap();
         let [asked, replied] = bodies.as_slice() else {
@@ -771,7 +835,7 @@ mod tests {
         let _ = server.join();
 
         assert_eq!(
-            call("generate.poll", Value::Null).get("running"),
+            call("generate.poll", json!({"chat_id": chat})).get("running"),
             Some(&json!(false))
         );
         assert_eq!(texts(&engine, &chat).0, ["Hi User.", "hello"]);

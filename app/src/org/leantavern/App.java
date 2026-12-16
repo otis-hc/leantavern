@@ -10,8 +10,10 @@ import org.json.JSONObject;
 import org.json.JSONTokener;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.function.Consumer;
@@ -43,7 +45,7 @@ final class App {
     private static final long POLL_WAIT_MS = 1000;
     /** The unsent message's setting: one for all chats. */
     private static final String DRAFT = "draft";
-    /** Nobody watches a reply streaming in the background: polls only notice when it's done. */
+    /** Nobody watches a reply streaming out of sight: polls only notice when it's done. */
     private static final long BACKGROUND_POLL_MS = 1000;
     /** After a stop, taps on the send button meant for the stop one don't ask for a new reply. */
     private static final long STOP_COOLDOWN_MS = 800;
@@ -87,38 +89,32 @@ final class App {
     /** Counts chat opens so a rapid second choice discards the first one's result. */
     private int opening;
 
-    /** The generation in flight: its mode ("new", "swipe", "continue"). */
-    String generating;
+    /** The replies on their way, by chat: at most one each. */
+    private final Map<Long, Reply> replies = new HashMap<>();
     /** The message the chat view brings into view next time it's built (0: none); it clears it. */
     long focusMessage;
-    /** The user stopped the generation in flight: what arrived shows at once, no easing in. */
-    private boolean stopping;
     private long stoppedAt = Long.MIN_VALUE / 2;
-    private Live live = Live.NONE;
-    /** Formats the reply being written for the screen; called on the polling thread. */
+    /** Formats the open chat's reply being written for the screen; called on the polling thread. */
     volatile Render render = Render.PLAIN;
-    /** Whether the reasoning of the reply being written is open: closed, it isn't rendered. */
+    /** Whether the reasoning of the open chat's reply being written is open: closed, it isn't rendered. */
     volatile boolean liveThoughtsOpen;
     /** No screen shows the chat: polls slow down. */
-    boolean background;
-    /** The reply being swiped or continued as it was (null: a new one), and the reply's id once saved. */
-    private Model.Message generatingBase;
-    private long generatingId;
-    private long generatingChat;
+    private boolean background;
     /** Counts requests that change messages: a reply that finished meanwhile reloads the chat. */
     private int chatEdits;
-    private int editsAtStart;
 
     Runnable onChat = () -> {};
     Runnable onCharacters = () -> {};
     Runnable onPersonas = () -> {};
     Runnable onLorebooks = () -> {};
     Runnable onStream = () -> {};
-    /** A reply started or finished: only the end of the chat changed. */
+    /** A reply started or finished in the open chat: only the end of the chat changed. */
     Runnable onTail = () -> {};
     Runnable onConnection = () -> {};
-    /** A generation ended. */
+    /** A generation ended, in any chat. */
     Runnable onIdle = () -> {};
+    /** A reply started or ended, in any chat. */
+    Runnable onReplies = () -> {};
     /** A preset pinned to a character switched in or out. */
     Runnable onPreset = () -> {};
     Consumer<String> onError = m -> {};
@@ -142,7 +138,8 @@ final class App {
 
     /** Lets go of the screen: nothing calls back into it anymore. */
     void detach() {
-        onChat = onCharacters = onPersonas = onLorebooks = onStream = onTail = onConnection = onPreset = () -> {};
+        onChat = onCharacters = onPersonas = onLorebooks = onStream = onTail = onConnection = onPreset = onReplies
+                = () -> {};
         render = Render.PLAIN;
         onError = onInfo = onWarning = m -> {};
         onChoosePersona = (list, pick) -> {};
@@ -465,6 +462,7 @@ final class App {
             followPreset();
             focusMessage = focus;
             onChat.run();
+            hurry();
         });
     }
 
@@ -504,24 +502,27 @@ final class App {
             onError.accept("Select a character first.");
             return;
         }
-        if (generating != null) return;
+        if (writingHere()) return;
         if (text.isEmpty()) {
             generate("new");
             return;
         }
         long to = chatId;
+        String name = character.name();
         // Saved empty before the message is: a crash between them can't bring back what was sent.
         flushDraft();
         call("messages.send", args("chat_id", to, "text", text), m -> {
-            if (chatId != to) return;
-            List<Model.Message> out = new ArrayList<>(chat);
-            try {
-                out.add(Model.Message.of(new JSONObject(m)));
-            } catch (JSONException e) {
-                throw new IllegalStateException(e);
+            // The reply is asked for even if the chat was left meanwhile.
+            if (chatId == to && character != null) {
+                List<Model.Message> out = new ArrayList<>(chat);
+                try {
+                    out.add(Model.Message.of(new JSONObject(m)));
+                } catch (JSONException e) {
+                    throw new IllegalStateException(e);
+                }
+                chat = out;
             }
-            chat = out;
-            generate("new");
+            start(new Reply(to, "new", null, name, chatEdits));
         });
     }
 
@@ -530,7 +531,7 @@ final class App {
      * runs when the chat stays as it was.
      */
     void swipe(int delta, Runnable failed) {
-        Model.Message last = lastIsReply() && generating == null ? chat.get(chat.size() - 1) : null;
+        Model.Message last = lastIsReply() && !writingHere() ? chat.get(chat.size() - 1) : null;
         int next = last == null ? -1 : last.swipeId() + delta;
         if (next < 0) {
             failed.run();
@@ -601,44 +602,115 @@ final class App {
 
     // --- Generation ---
 
+    /** A reply on its way to a chat, until its end is seen. */
+    private static final class Reply {
+        final long chatId;
+        /** "new", "swipe" or "continue". */
+        final String mode;
+        /** The reply being swiped or continued as it was; null for a new one. */
+        final Model.Message base;
+        final String name;
+        /** {@link #chatEdits} when it started: any since, and the finished reply reloads the chat. */
+        final int editsAtStart;
+        /** The id it's saved under; 0 until a new one first is. */
+        long id;
+        /** The user stopped it: what arrived shows at once, no easing in. */
+        boolean stopping;
+        /** As last polled while on screen; null out of sight, and started over on coming back. */
+        Live live;
+        /** The next poll shows at once all that came while out of sight. */
+        boolean catchUp;
+        /** The core's byte lengths of the text and reasoning, as last polled. */
+        long textEnd, reasoningEnd;
+        /** Its next poll, while it waits to run. */
+        Runnable next;
+
+        Reply(long chatId, String mode, Model.Message base, String name, int editsAtStart) {
+            this.chatId = chatId;
+            this.mode = mode;
+            this.base = base;
+            this.name = name;
+            this.editsAtStart = editsAtStart;
+        }
+
+        boolean continuing() {
+            return base != null && mode.equals("continue");
+        }
+
+        /** The reasoning of the reply being continued, which the new reasoning goes after. */
+        String continued() {
+            return continuing() ? base.thoughts() : "";
+        }
+
+        /** The text of the reply being continued, which the new text goes after. */
+        String continuedText() {
+            return continuing() ? base.text() : "";
+        }
+
+        long savedId() {
+            return base != null ? base.id() : id;
+        }
+    }
+
+    /** Asks for a reply in the open chat. */
     private void generate(String mode) {
-        if (character == null || generating != null || core == null) return;
-        generating = mode;
-        generatingBase = mode.equals("new") || chat.isEmpty() ? null : chat.get(chat.size() - 1);
-        generatingId = 0;
-        generatingChat = chatId;
-        editsAtStart = chatEdits;
-        String tidy = Thoughts.tidy(continued());
-        live = new Live("", "", 0, "", "", 0, tidy, "", render.render(continuedText(), false, List.of()), null, false, 0);
-        onTail.run();
+        if (character == null || writingHere()) return;
+        Model.Message base = mode.equals("new") || chat.isEmpty() ? null : chat.get(chat.size() - 1);
+        start(new Reply(chatId, mode, base, character.name(), chatEdits));
+    }
+
+    private void start(Reply r) {
+        if (core == null || replies.containsKey(r.chatId)) return;
+        replies.put(r.chatId, r);
+        if (isOpen(r)) onTail.run();
+        onReplies.run();
         flushSettings();
-        call("generate.start", args("chat_id", chatId, "mode", mode), r -> poll(), this::generationEnded);
+        call("generate.start", args("chat_id", r.chatId, "mode", r.mode), ok -> poll(r), () -> {
+            ended(r);
+            if (isOpen(r)) onTail.run();
+            onIdle.run();
+        });
     }
 
-    private void generationEnded() {
-        ended();
-        onTail.run();
-        onIdle.run();
+    /** The open chat's reply on its way, or null. */
+    private Reply here() {
+        return character == null ? null : replies.get(chatId);
     }
 
-    private boolean continuing() {
-        return generatingBase != null && generating.equals("continue");
+    private boolean isOpen(Reply r) {
+        return character != null && chatId == r.chatId;
     }
 
-    /** The reasoning of the reply being continued, which the new reasoning goes after. */
-    private String continued() {
-        return continuing() ? generatingBase.thoughts() : "";
+    /** The reply is on screen: it's polled at pace and rendered. */
+    private boolean shows(Reply r) {
+        return !background && isOpen(r);
     }
 
-    /** The text of the reply being continued, which the new text goes after. */
-    private String continuedText() {
-        return continuing() ? generatingBase.text() : "";
+    /** A reply's news, naming its chat when it isn't the open one. */
+    private String about(Reply r, String message) {
+        return isOpen(r) ? message : "In the chat with " + r.name + ": " + message;
     }
 
+    /** A reply is on its way to the open chat. */
+    boolean writingHere() {
+        return here() != null;
+    }
+
+    /** A reply is on its way to any chat. */
+    boolean replying() {
+        return !replies.isEmpty();
+    }
+
+    boolean replyingIn(long chatId) {
+        return replies.containsKey(chatId);
+    }
+
+    /** Stops the open chat's reply. */
     void stop() {
-        if (generating == null || stopping) return;
-        stopping = true;
-        call("generate.stop", null, null);
+        Reply r = here();
+        if (r == null || r.stopping) return;
+        r.stopping = true;
+        call("generate.stop", args("chat_id", r.chatId), null);
     }
 
     /** Just stopped: the send button isn't taken as a new request yet. */
@@ -646,89 +718,132 @@ final class App {
         return SystemClock.uptimeMillis() - stoppedAt < STOP_COOLDOWN_MS;
     }
 
-    private void ended() {
-        if (stopping) stoppedAt = SystemClock.uptimeMillis();
-        stopping = false;
-        generating = null;
-        live = Live.NONE;
+    private void ended(Reply r) {
+        replies.remove(r.chatId);
+        if (r.stopping) stoppedAt = SystemClock.uptimeMillis();
+        onReplies.run();
+    }
+
+    /** The reply's state on screen, started over when it was out of sight. */
+    private Live liveOf(Reply r) {
+        if (r.live == null) {
+            r.live = new Live("", "", 0, "", "", 0, Thoughts.tidy(r.continued()), "",
+                    render.render(r.continuedText(), false, List.of()), null, false, 0);
+            r.catchUp = r.textEnd > 0 || r.reasoningEnd > 0;
+        }
+        return r.live;
     }
 
     /**
-     * Polls run back to back, each from {@link #POLL_MS} after the last one started, so the reply is
-     * never more than one poll behind. The polling thread joins the new pieces and formats and
-     * measures what changed: the UI thread only puts it on screen.
+     * Each reply polls on its own. The one on screen polls back to back, each from {@link #POLL_MS}
+     * after the last one started, so it's never more than one poll behind: the polling thread joins
+     * the new pieces and formats and measures what changed, the UI thread only puts it on screen.
+     * The others never wait in the core, which would hold up the one on screen, and only look for
+     * their end.
      */
-    private void poll() {
+    private void poll(Reply r) {
+        r.next = null;
         if (closed) return;
         long started = SystemClock.uptimeMillis();
-        Live last = live;
-        Render r = render;
-        String text = continuedText(), thoughts = continued();
+        boolean shown = shows(r);
+        if (!shown) r.live = null;
+        Live last = shown ? liveOf(r) : null;
+        boolean all = r.catchUp;
+        Render rd = render;
+        boolean thoughtsOpen = liveThoughtsOpen;
+        String text = r.continuedText(), thoughts = r.continued();
         // Text still to reveal keeps the polls coming at pace instead of waiting for news.
-        long wait = last.caughtUp() ? POLL_WAIT_MS : 0;
-        String seen = args("text", last.textEnd(), "reasoning", last.reasoningEnd(), "wait_ms", wait).toString();
+        long wait = shown && last.caughtUp() ? POLL_WAIT_MS : 0;
+        String seen = args("chat_id", r.chatId, "text", shown ? last.textEnd() : r.textEnd,
+                "reasoning", shown ? last.reasoningEnd() : r.reasoningEnd, "wait_ms", wait).toString();
         Async.stream(() -> {
             JSONObject state = new JSONObject(core.call("generate.poll", seen));
-            Live next = last.next(state, r, text, thoughts, liveThoughtsOpen);
+            Live next = last == null ? null : last.next(state, rd, text, thoughts, thoughtsOpen, all);
             if (state.optBoolean("running")) return new Polled(state, next, null);
             JSONObject saved = state.optJSONObject("message");
             Model.Message reply = saved == null ? null : Model.Message.of(saved);
             // Ready before the UI thread swaps it in for the streamed copy.
-            if (reply != null) r.prepare(reply, next);
+            if (reply != null && next != null) rd.prepare(reply, next);
             return new Polled(state, next, reply);
         }, p -> {
             JSONObject state = p.state();
             // Sent once, by whichever poll comes first after it's raised.
-            if (!state.isNull("warning")) onWarning.accept(state.optString("warning"));
-            long nextAt = started + (background ? BACKGROUND_POLL_MS : POLL_MS);
+            if (!state.isNull("warning")) onWarning.accept(about(r, state.optString("warning")));
+            r.textEnd = state.optLong("text_end");
+            r.reasoningEnd = state.optLong("reasoning_end");
+            Live next = p.live();
+            if (next != null) {
+                r.live = next;
+                r.catchUp = false;
+            }
+            // As things are now: a chat opened during an out-of-sight poll catches up at once.
+            long nextAt = started + (shows(r) ? POLL_MS : BACKGROUND_POLL_MS);
             if (state.optBoolean("running")) {
-                live = p.live();
-                generatingId = state.optLong("id");
+                r.id = state.optLong("id");
+                if (next != null) onStream.run();
+                r.next = () -> poll(r);
+                main.postAtTime(r.next, nextAt);
+            } else if (p.reply() != null && next != null && shows(r) && !r.stopping && !next.caughtUp()) {
                 onStream.run();
-                main.postAtTime(this::poll, nextAt);
-            } else if (p.reply() != null && !background && !stopping && !p.live().caughtUp()) {
-                live = p.live();
-                onStream.run();
-                main.postAtTime(() -> reveal(p), nextAt);
+                main.postAtTime(() -> reveal(r, p), nextAt);
             } else {
-                finish(p);
+                finish(r, p);
             }
         }, e -> {
-            generationEnded();
-            onError.accept(e.getMessage());
-            // What arrived was saved as it came.
-            reloadChat();
+            ended(r);
+            if (isOpen(r)) {
+                onTail.run();
+                // What arrived was saved as it came.
+                reloadChat();
+            }
+            onIdle.run();
+            onError.accept(about(r, e.getMessage()));
         });
     }
 
+    /** The open chat's reply, polled out of sight at a slower pace, is polled now. */
+    private void hurry() {
+        Reply r = here();
+        if (r == null || r.next == null) return;
+        main.removeCallbacks(r.next);
+        main.post(r.next);
+    }
+
+    /** Whether no screen shows the chat; on coming back, its reply catches up at once. */
+    void setBackground(boolean away) {
+        background = away;
+        if (!away) hurry();
+    }
+
     /** The reply is done in the core: shows the rest of it at the same pace, then puts it in place. */
-    private void reveal(Polled done) {
+    private void reveal(Reply r, Polled done) {
         if (closed) return;
-        if (stopping) {
-            finish(done);
+        Live last = r.live;
+        if (r.stopping || last == null || !shows(r)) {
+            finish(r, done);
             return;
         }
         long started = SystemClock.uptimeMillis();
-        Live last = live;
-        Render r = render;
-        String text = continuedText(), thoughts = continued();
+        Render rd = render;
+        String text = r.continuedText(), thoughts = r.continued();
         boolean thoughtsOpen = liveThoughtsOpen;
-        Async.stream(() -> last.revealed(r, text, thoughts, thoughtsOpen), next -> {
-            live = next;
+        Async.stream(() -> last.revealed(rd, text, thoughts, thoughtsOpen), next -> {
+            r.live = next;
             onStream.run();
-            if (next.caughtUp() || background || stopping) finish(done);
-            else main.postAtTime(() -> reveal(done), started + POLL_MS);
-        }, e -> finish(done));
+            if (next.caughtUp() || !shows(r) || r.stopping) finish(r, done);
+            else main.postAtTime(() -> reveal(r, done), started + POLL_MS);
+        }, e -> finish(r, done));
     }
 
-    private void finish(Polled p) {
+    private void finish(Reply r, Polled p) {
         JSONObject state = p.state();
-        ended();
-        if (!state.isNull("error")) onError.accept(state.optString("error"));
-        if (!placed(p.reply())) reloadChat();
+        ended(r);
+        if (!state.isNull("error")) onError.accept(about(r, state.optString("error")));
+        if (isOpen(r) && !placed(r, p.reply())) reloadChat();
         onIdle.run();
     }
 
+    /** {@code live}: null for a reply out of sight. */
     private record Polled(JSONObject state, Live live, Model.Message reply) {}
 
     /** Turns text into what the screen shows; {@code thoughts}: tidied reasoning, not the reply. */
@@ -758,28 +873,35 @@ final class App {
          */
         private static final int REVEAL_SHARE = 4;
 
-        /** With a poll's answer; only what changed is rendered again. {@code before*}: a continued reply's. */
-        Live next(JSONObject state, Render r, String beforeText, String beforeThoughts, boolean thoughtsOpen) {
+        /**
+         * With a poll's answer; only what changed is rendered again. {@code before*}: a continued
+         * reply's. {@code all}: shows all that came at once, no easing in.
+         */
+        Live next(JSONObject state, Render r, String beforeText, String beforeThoughts, boolean thoughtsOpen,
+                boolean all) {
             String got = joined(received, state, "text"), reGot = joined(reasoningReceived, state, "reasoning");
             int textFrom = state.optLong("text_at") == 0 ? 0 : text.length();
             int reasoningFrom = state.optLong("reasoning_at") == 0 ? 0 : reasoning.length();
             return step(got, textFrom, reGot, reasoningFrom, state.optLong("text_end"), state.optLong("reasoning_end"),
                     state.optBoolean("thinking"), state.optLong("thought_ms"), r, beforeText, beforeThoughts,
-                    thoughtsOpen);
+                    thoughtsOpen, all ? 1 : REVEAL_SHARE);
         }
 
         /** More of what's already received, with no poll. */
         Live revealed(Render r, String beforeText, String beforeThoughts, boolean thoughtsOpen) {
             return step(received, text.length(), reasoningReceived, reasoning.length(), textEnd, reasoningEnd,
-                    thinking, thoughtMs, r, beforeText, beforeThoughts, thoughtsOpen);
+                    thinking, thoughtMs, r, beforeText, beforeThoughts, thoughtsOpen, REVEAL_SHARE);
         }
 
-        /** The reply waits for its reasoning to be all shown, so the two never ease in at once. */
+        /**
+         * Reveals {@code 1/share} of what's not shown yet. The reply waits for its reasoning to be all
+         * shown, so the two never ease in at once.
+         */
         private Live step(String got, int textFrom, String reGot, int reasoningFrom, long textEnd, long reasoningEnd,
                 boolean thinking, long thoughtMs, Render r, String beforeText, String beforeThoughts,
-                boolean thoughtsOpen) {
-            String re = reGot.substring(0, revealEnd(reGot, reasoningFrom));
-            String t = got.substring(0, re.length() < reGot.length() ? textFrom : revealEnd(got, textFrom));
+                boolean thoughtsOpen, int share) {
+            String re = reGot.substring(0, revealEnd(reGot, reasoningFrom, share));
+            String t = got.substring(0, re.length() < reGot.length() ? textFrom : revealEnd(got, textFrom, share));
             List<Pieces.Piece> shown = t.equals(text) ? shownText : r.render(beforeText + t, false, shownText);
             String tidied = tidy, head = heading;
             boolean newThoughts = !re.equals(reasoning);
@@ -800,9 +922,9 @@ final class App {
             return text.length() == received.length() && reasoning.length() == reasoningReceived.length();
         }
 
-        private static int revealEnd(String s, int from) {
+        private static int revealEnd(String s, int from, int share) {
             if (from >= s.length()) return s.length();
-            int end = Math.min(s.length(), from + Math.max(1, (s.length() - from + REVEAL_SHARE - 1) / REVEAL_SHARE));
+            int end = Math.min(s.length(), from + Math.max(1, (s.length() - from + share - 1) / share));
             return end < s.length() && Character.isHighSurrogate(s.charAt(end - 1)) ? end + 1 : end;
         }
     }
@@ -811,8 +933,8 @@ final class App {
      * Puts the finished reply in the open chat in place of its streamed copy, without loading the
      * chat again; false when the chat may have changed meanwhile.
      */
-    private boolean placed(Model.Message reply) {
-        if (reply == null || chatEdits != editsAtStart || chatId != generatingChat) return false;
+    private boolean placed(Reply r, Model.Message reply) {
+        if (reply == null || chatEdits != r.editsAtStart || !isOpen(r)) return false;
         List<Model.Message> out = new ArrayList<>(chat);
         if (!out.isEmpty() && out.get(out.size() - 1).id() == reply.id()) out.remove(out.size() - 1);
         out.add(reply);
@@ -828,43 +950,44 @@ final class App {
     }
 
     /**
-     * The chat as shown: while generating, the reply in progress is part of it. The core saves it as
-     * it streams, so a reload meanwhile brings back a copy, which the live one replaces.
+     * The open chat as shown: while a reply is written to it, the reply is part of it. The core saves
+     * it as it streams, so a reload meanwhile brings back a copy, which the live one replaces.
      */
     List<Model.Message> visible() {
-        if (!writingHere()) return chat;
+        Reply r = here();
+        if (r == null) return chat;
         List<Model.Message> out = new ArrayList<>(chat);
-        Model.Message base = generatingBase;
-        long saved = base != null ? base.id() : generatingId;
+        long saved = r.savedId();
         if (!out.isEmpty() && saved != 0 && out.get(out.size() - 1).id() == saved) out.remove(out.size() - 1);
-        out.add(liveMessage());
+        out.add(liveMessage(r));
         return out;
     }
 
-    /** The reply being written, as {@link #visible} ends with it. */
+    /** The reply being written to the open chat, as {@link #visible} ends with it. */
     Model.Message liveMessage() {
-        Model.Message base = generatingBase;
-        String text = continuedText() + live.text();
-        String thoughts = continued() + live.reasoning();
-        long thoughtMs = (continuing() ? base.thoughtTime() : 0) + live.thoughtMs();
+        return liveMessage(here());
+    }
+
+    private Model.Message liveMessage(Reply r) {
+        Live live = liveOf(r);
+        String text = r.continuedText() + live.text();
+        String thoughts = r.continued() + live.reasoning();
+        long thoughtMs = (r.continuing() ? r.base.thoughtTime() : 0) + live.thoughtMs();
         // A new reply keeps id 0 while it's written, so its open reasoning stays open.
-        return new Model.Message(base != null ? base.id() : 0, character.name(), false, false,
+        return new Model.Message(r.base != null ? r.base.id() : 0, r.name, false, false,
                 List.of(text), 0, List.of(thoughts), List.of(thoughtMs));
     }
 
-    /** The reply being written, as last polled. */
+    /** The reply being written to the open chat, as last polled. */
     Live live() {
-        return live;
+        Reply r = here();
+        return r == null ? Live.NONE : liveOf(r);
     }
 
-    /** The id the reply being written is saved under (0 until it first is). */
+    /** The id the open chat's reply being written is saved under (0 until it first is). */
     long liveId() {
-        return generatingBase != null ? generatingBase.id() : generatingId;
-    }
-
-    /** A reply is being written to the open chat (not one left while it was). */
-    boolean writingHere() {
-        return generating != null && character != null && chatId == generatingChat;
+        Reply r = here();
+        return r == null ? 0 : r.savedId();
     }
 
     /** Tokens the prompts take in the open chat before any of its messages: card, persona, lore, prompts. */
