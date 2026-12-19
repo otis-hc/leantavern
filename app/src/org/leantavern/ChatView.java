@@ -5,7 +5,9 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Paint;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.Rect;
 import android.text.PrecomputedText;
 import android.text.TextUtils;
@@ -25,7 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** The message log, in a flat style. */
+/** The message log, flat or as bubbles. */
 final class ChatView extends ScrollView {
     /** Between the name and the text. */
     private static final int TEXT_GAP = 5;
@@ -34,8 +36,15 @@ final class ChatView extends ScrollView {
     private static final float SWIPE_ALPHA = 0.45f;
     /** Around each message button: a finger-sized touch area. */
     private static final int MES_BUTTON_PAD = 8;
-    /** Tells the user's messages from the character's at a glance. */
-    private static final int USER_TINT = 0x0AFFFFFF;
+    /** How much the user's messages stand out from the character's, flat and as bubbles; and the others' bubbles. */
+    private static final int USER_TINT = 0x0A, USER_BUBBLE = 0x1C, BUBBLE = 0x0E;
+    /** Around a bubble: apart from the screen's edges and from the next one. */
+    private static final int BUBBLE_SIDE = 6, BUBBLE_GAP = 4;
+
+    static final String AVATARS = "chat.avatars";
+    static final String FOLLOW = "chat.follow";
+    static final String SWIPE = "chat.swipe";
+    static final String OPEN_REASONING = "chat.open_reasoning";
     /** A flick this fast (dp/s) swipes, however short. */
     private static final int FLING = 600;
 
@@ -53,8 +62,8 @@ final class ChatView extends ScrollView {
     private long liveSaved;
     /** Keeps the end of the chat in view while the reply grows. */
     private boolean follow;
-    /** Messages whose reasoning is open, by id (a new reply being written: 0). */
-    private final Set<Long> openThoughts = new HashSet<>();
+    /** Messages whose reasoning was opened or closed from the default, by id (a new reply being written: 0). */
+    private final Set<Long> toggledThoughts = new HashSet<>();
     /** After loading older messages: the distance kept from the content's end (-1: none). */
     private int anchor = -1;
     /** Applied at the next layout, before it's drawn: the distance from the content's end to keep (-1: none), or the end. */
@@ -103,7 +112,7 @@ final class ChatView extends ScrollView {
                 List<Pieces.Piece> shownThoughts) {}
 
         Renderer(Context c) {
-            text = Ui.body(c, "").getTextMetricsParams();
+            text = messageText(c).getTextMetricsParams();
             thoughts = Thoughts.textView(c).getTextMetricsParams();
         }
 
@@ -181,7 +190,7 @@ final class ChatView extends ScrollView {
             scrollTo(0, list.getHeight() - keepFromEnd);
             keepFromEnd = -1;
         }
-        if (toEnd || (follow && (liveText != null || neighbor != null))) {
+        if (toEnd || (follow && ((liveText != null && following()) || neighbor != null))) {
             toEnd = false;
             scrollTo(0, Math.max(0, list.getBottom() - getHeight()));
         }
@@ -278,7 +287,7 @@ final class ChatView extends ScrollView {
     /** Lights {@code row} up for a moment. */
     private void flash(View row) {
         GradientDrawable glow = Ui.box(getContext(), Fluff.WHITE30, 10);
-        row.setForeground(glow);
+        row.setForeground(Fluff.BUBBLES ? inBubble(getContext(), glow) : glow);
         ValueAnimator fade = ValueAnimator.ofInt(255, 0);
         fade.setStartDelay(800);
         fade.setDuration(Anim.reduced ? 0 : 900);
@@ -310,13 +319,19 @@ final class ChatView extends ScrollView {
         addRows(shown, keep);
         if (!app.writingHere()) loadRecent();
         follow = down;
-        toEnd = down;
+        // A reply starting shows its place; one done stays where it's read from, unless the chat follows replies.
+        toEnd = down && (following() || app.writingHere());
+    }
+
+    /** Whether the chat keeps the end of a reply in view as it's written. */
+    private boolean following() {
+        return app.settings.flag(FOLLOW, true);
     }
 
     /** The views that belong to the rows being thrown away. */
     private void forgetRows() {
         if (!app.writingHere()) {
-            if (liveSaved != 0 && openThoughts.remove(0L)) openThoughts.add(liveSaved);
+            if (liveSaved != 0 && toggledThoughts.remove(0L)) toggledThoughts.add(liveSaved);
             liveSaved = 0;
         }
         liveText = null;
@@ -408,29 +423,36 @@ final class ChatView extends ScrollView {
         Context c = getContext();
         LinearLayout row = Ui.row(c);
         row.setGravity(Gravity.TOP);
-        row.setPadding(Ui.dp(c, 10), Ui.dp(c, 12), Ui.dp(c, 10), Ui.dp(c, 12));
-        if (m.isUser()) row.setBackgroundColor(USER_TINT);
+        if (Fluff.BUBBLES) {
+            int side = Ui.dp(c, BUBBLE_SIDE), gap = Ui.dp(c, BUBBLE_GAP), pad = Ui.dp(c, 10);
+            row.setBackground(inBubble(c, Ui.box(c, Fluff.lift(m.isUser() ? USER_BUBBLE : BUBBLE), 12)));
+            row.setPadding(side + pad, gap + pad, side + pad, gap + pad);
+        } else {
+            row.setPadding(Ui.dp(c, 10), Ui.dp(c, 12), Ui.dp(c, 10), Ui.dp(c, 12));
+            if (m.isUser()) row.setBackgroundColor(Fluff.lift(USER_TINT));
+        }
         boolean live = !preview && app.writingHere() && last;
         boolean editing = !live && !preview && m.id() != 0 && m.id() == editingId;
 
         CharSequence title = m.isSystem() ? TextUtils.concat(m.name(), "  ", Markup.icon(Icon.GHOST)) : m.name();
-        TextView name = Ui.oneLine(Ui.bold(Ui.body(c, title)));
+        TextView name = Ui.oneLine(Ui.bold(Ui.text(c, title, Fluff.CHAT_FONT, Fluff.BODY)));
         name.setAlpha(MESSAGE_META_ALPHA);
         name.setLineSpacing(0, 1);
         Pieces text = new Pieces(c, () -> {
-            TextView t = Ui.body(c, "");
-            t.setLineSpacing(0, 1.13f);
+            TextView t = messageText(c);
             t.setTextIsSelectable(false);
             CodeBlock.onCopy(t, this::copy);
             return t;
         });
         if (!live) renderer.text(text, m.text());
 
-        String avatar = m.isUser() ? app.userAvatar() : app.character.avatar();
-        Rect place = avatarBounds(name, text.first());
-        LinearLayout.LayoutParams square = new LinearLayout.LayoutParams(place.height(), place.height());
-        square.setMargins(0, place.top, Ui.dp(c, 10), 0);
-        row.addView(new Avatar(c, avatar, 50), square);
+        if (app.settings.flag(AVATARS, true)) {
+            String avatar = m.isUser() ? app.userAvatar() : app.character.avatar();
+            Rect place = avatarBounds(name, text.first());
+            LinearLayout.LayoutParams square = new LinearLayout.LayoutParams(place.height(), place.height());
+            square.setMargins(0, place.top, Ui.dp(c, 10), 0);
+            row.addView(new Avatar(c, avatar, 50), square);
+        }
 
         LinearLayout block = Ui.column(c);
         LinearLayout header = Ui.row(c);
@@ -460,6 +482,19 @@ final class ChatView extends ScrollView {
         }
         row.addView(block, Ui.weight(1));
         return row;
+    }
+
+    /** A message's text view; the renderer measures text for views made just like it. */
+    private static TextView messageText(Context c) {
+        TextView t = Ui.text(c, "", Fluff.CHAT_FONT, Fluff.BODY);
+        t.setLineSpacing(0, 1.13f);
+        return t;
+    }
+
+    /** Fits {@code d} to a bubble, inset from the row's edges: the gaps between bubbles are the row's own. */
+    private static Drawable inBubble(Context c, Drawable d) {
+        int side = Ui.dp(c, BUBBLE_SIDE), gap = Ui.dp(c, BUBBLE_GAP);
+        return new InsetDrawable(d, side, gap, side, gap);
     }
 
     /** "‹ 2/3 ›" under the last reply: older swipes, and past the newest a new one. */
@@ -531,7 +566,7 @@ final class ChatView extends ScrollView {
             float y = e.getY() + getScrollY();
             View page = swipePage;
             dragging = page != null && swipeAnim == null && !turning && !app.writingHere()
-                    && y >= page.getTop() && y < page.getBottom();
+                    && y >= page.getTop() && y < page.getBottom() && app.settings.flag(SWIPE, true);
             downX = e.getX();
             downY = e.getY();
             swiping = false;
@@ -689,11 +724,12 @@ final class ChatView extends ScrollView {
     /** The message's reasoning, closed at first; a live one is filled as it streams. */
     private Thoughts thoughts(Model.Message m, boolean live) {
         long id = m.id();
-        Thoughts box = new Thoughts(getContext(), openThoughts.contains(id), open -> {
-            if (open) {
-                openThoughts.add(id);
+        boolean byDefault = app.settings.flag(OPEN_REASONING, false);
+        Thoughts box = new Thoughts(getContext(), byDefault != toggledThoughts.contains(id), open -> {
+            if (open != byDefault) {
+                toggledThoughts.add(id);
             } else {
-                openThoughts.remove(id);
+                toggledThoughts.remove(id);
             }
             if (live) app.liveThoughtsOpen = open;
             // The header stays under the finger: what's below moves, not what's above.
@@ -855,6 +891,7 @@ final class ChatView extends ScrollView {
     private View editor() {
         Context c = getContext();
         android.widget.EditText field = Ui.textPole(c, "", 2);
+        field.setTextSize(Fluff.CHAT_FONT);
         field.setBackground(Ui.box(c, Fluff.BLACK50, 5));
         field.setPadding(Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5), Ui.dp(c, 5));
         field.setLineSpacing(0, 1.13f);

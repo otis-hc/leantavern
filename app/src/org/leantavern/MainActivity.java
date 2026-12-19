@@ -187,6 +187,7 @@ public final class MainActivity extends Activity {
         shell = null;
         allowScreenshots(false);
         keepAwake(false);
+        Fluff.apply(null);
         if (why != null) {
             show(LockScreen.locked(this, why, this::unlock, this::erase));
             return;

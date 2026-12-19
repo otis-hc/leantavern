@@ -7,8 +7,10 @@ import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -21,6 +23,8 @@ import java.util.function.Function;
  * form under it, and one drawer at a time opened over them.
  */
 final class Shell {
+    static final String ENTER_SENDS = "chat.enter_sends";
+
     /** The top bar, left to right. */
     enum Drawer {
         AI_CONFIG(Icon.SLIDERS, "AI Response Configuration", AiConfigPanel::new),
@@ -92,6 +96,7 @@ final class Shell {
         Fluff.loadFonts(c);
         Anim.reduced = app.settings.flag("reduced_motion", false);
         Furry.on = app.settings.flag(Furry.SETTING, false);
+        Fluff.apply(app.settings);
         root = new Overlay(c);
         root.setBackgroundColor(Fluff.BLUR_TINT);
 
@@ -261,11 +266,11 @@ final class Shell {
 
         input.setBackground(null);
         input.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        // Enter makes a new line; the paper plane sends.
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setMaxLines(6);
         input.setHorizontallyScrolling(false);
+        enterSends(app.settings.flag(ENTER_SENDS, false));
         input.setPadding(Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 6));
         form.addView(input, Ui.weight(1));
         input.setText(app.draft);
@@ -281,6 +286,27 @@ final class Shell {
         Ui.named(sendButton, "Send");
         form.addView(sendButton, new LinearLayout.LayoutParams(Ui.dp(c, Fluff.FORM_BLOCK), Ui.dp(c, Fluff.FORM_BLOCK)));
         return form;
+    }
+
+    /**
+     * Off, Enter makes a new line and only the paper plane sends. On, Enter sends and the keyboard
+     * shows a send key; Shift+Enter on a hardware keyboard still makes a new line.
+     */
+    void enterSends(boolean on) {
+        int type = android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
+        // Raw: the field stays multi-line (wrapping, pasted lines) while the keyboard is told it isn't.
+        input.setRawInputType(on ? type : type | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        int flags = input.getImeOptions() & ~EditorInfo.IME_MASK_ACTION;
+        input.setImeOptions(flags | (on ? EditorInfo.IME_ACTION_SEND : EditorInfo.IME_ACTION_UNSPECIFIED));
+        // A hardware Enter comes here only without modifiers, down then up: one send.
+        input.setOnEditorActionListener(!on ? null : (v, action, event) -> {
+            boolean enter = event != null && (event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER);
+            if (action != EditorInfo.IME_ACTION_SEND && !enter) return false;
+            boolean once = !enter || event.getAction() == KeyEvent.ACTION_DOWN;
+            if (once && !app.writingHere() && !app.coolingDown()) send();
+            return true;
+        });
     }
 
     /** Whether a screen point is on the send form, whose buttons keep the keyboard up while chatting. */

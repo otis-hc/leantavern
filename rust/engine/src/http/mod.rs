@@ -43,7 +43,7 @@ const RESERVED_HEADERS: [&str; 10] = [
 ];
 
 /// What TLS may offer beyond hybrid post-quantum key exchange and AES-256-GCM: the toggles under
-/// Security in User Settings.
+/// Connection in User Settings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct TlsPolicy {
     /// P-521 and P-384.
@@ -85,19 +85,19 @@ impl TlsPolicy {
         if !self.classic_kx {
             "The server doesn't support quantum-safe encryption yet, which the app requires by \
              default. Nothing is broken: the server uses older encryption that's still widely \
-             used. To connect, turn on Allow classic key exchange in User Settings, under Security."
+             used. To connect, turn on Allow classic key exchange in User Settings, under Connection."
         } else if !self.last_resort_kx {
             "The server supports neither quantum-safe encryption nor the stronger classic kinds \
              (P-521, P-384). Nothing is broken: the server uses older encryption that's still \
              widely used. To connect, turn on Also allow X25519 and P-256 in User Settings, under \
-             Security."
+             Connection."
         } else if !self.more_ciphers {
             "The server accepts none of the encryption your settings allow. Nothing is broken: it \
              most likely needs a cipher the app leaves off by default. To connect, turn on Allow \
-             more ciphers in User Settings, under Security."
+             more ciphers in User Settings, under Connection."
         } else {
             "The server accepts none of the encryption the app offers, even with every option \
-             under Security in User Settings on. Your network and the app are fine: the server's \
+             under Connection in User Settings on. Your network and the app are fine: the server's \
              encryption setup is outdated or broken, so tell whoever runs it."
         }
     }

@@ -16,13 +16,17 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * A round, center-cropped avatar with a thin dark border. Without an image, a drawn
- * silhouette on the user's or the character's color. {@code db:} keys are avatars in the core,
+ * A center-cropped avatar in the theme's {@link #shape}, with a thin dark border. Without an
+ * image, a drawn silhouette on the user's or the character's color. {@code db:} keys are avatars in the core,
  * shown from their pixels ({@link Images#avatar}); the others are bundled assets.
  */
 final class Avatar extends View {
     static final String USER = "default:user";
     static final String CHARACTER = "default:character";
+    static final String SHAPE_KEY = "theme.avatar_shape";
+    static final java.util.List<String> SHAPES = java.util.List.of("Round", "Rounded", "Square");
+    /** One of {@link #SHAPES}, by index: set with the theme. */
+    static int shape;
 
     private static final int USER_FILL = 0xFF656565;
     private static final int CHARACTER_FILL = 0xFF957F8F;
@@ -82,9 +86,8 @@ final class Avatar extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         int size = Math.min(getWidth(), getHeight());
-        float r = size / 2f;
-        clip.reset();
-        clip.addCircle(r, r, r, Path.Direction.CW);
+        float border = Math.max(1, Ui.dp(getContext(), 1));
+        outline(clip, 0, size);
         canvas.save();
         canvas.clipPath(clip);
         if (bitmap != null) {
@@ -94,8 +97,8 @@ final class Avatar extends View {
             canvas.drawBitmap(bitmap, new Rect(left, top, left + side, top + side), new RectF(0, 0, size, size), paint);
         } else {
             paint.setColor(fill);
-            canvas.drawCircle(r, r, r, paint);
-            // Centered, with the shoulders running past the circle's edge.
+            canvas.drawPath(clip, paint);
+            // Centered, with the shoulders running past the edge.
             float scale = size * 0.66f / SILHOUETTE_WIDTH;
             canvas.translate((size - SILHOUETTE_WIDTH * scale) / 2, size * 1.04f - SILHOUETTE_BOTTOM * scale);
             canvas.scale(scale, scale);
@@ -103,10 +106,24 @@ final class Avatar extends View {
             canvas.drawPath(Furry.user(), paint);
         }
         canvas.restore();
+        // The stroke is centered on its path: inset by half, it stays inside the clip.
+        outline(clip, border / 2, size);
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(Math.max(1, Ui.dp(getContext(), 1)));
+        paint.setStrokeWidth(border);
         paint.setColor(Fluff.BORDER);
-        canvas.drawCircle(r, r, r - paint.getStrokeWidth() / 2, paint);
+        canvas.drawPath(clip, paint);
         paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** The shape's edge in a square of {@code size}, {@code inset} in from each side. */
+    private static void outline(Path path, float inset, int size) {
+        path.reset();
+        RectF box = new RectF(inset, inset, size - inset, size - inset);
+        float corner = switch (shape) {
+            case 1 -> size * 0.2f;
+            case 2 -> 0;
+            default -> size / 2f;
+        };
+        path.addRoundRect(box, Math.max(0, corner - inset), Math.max(0, corner - inset), Path.Direction.CW);
     }
 }

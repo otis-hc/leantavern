@@ -12,6 +12,8 @@ interface is drawn with plain Android views.
 - **Any OpenAI-compatible server**: hosted APIs, or a backend on the phone or your local network
 - **Encrypted at rest**, with the key held by the Android Keystore
 - **Search** every chat by its name or the words in it
+- **Your own look**: text, italics, quote and background colors, chat text size, flat or bubble
+  messages, and avatar shape (User Settings → Theme)
 - **Backup and restore** as one file (User Settings → Backup), everything but your API keys. The
   file isn't encrypted.
 - **0BSD**: use it for anything, no conditions

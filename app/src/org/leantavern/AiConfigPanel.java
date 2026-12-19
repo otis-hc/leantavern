@@ -209,6 +209,9 @@ final class AiConfigPanel implements Shell.Panel {
         f.note("0: unlimited. Otherwise the prompts and max response must fit the context.");
         f.checkNote("openai.stream", "Streaming", true,
                 "Show the reply as it's written. Off, it arrives whole once done, so the network never sees its pieces' sizes and timing.");
+        f.checkNote("openai.trim_sentences", "Trim incomplete sentences", false,
+                "Drops the unfinished end that max response leaves. A reply whose connection broke keeps it, "
+                        + "for Continue.");
 
         f.standout("Sampling");
         f.rangeBlock(new Form.Spec("openai.temp", "Temperature", 0, 2, 0.01, 1));

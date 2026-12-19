@@ -40,7 +40,7 @@ public final class PreviewScreens {
         return List.of("chat", "ai-config", "api", "formatting", "world-info", "user-settings", "images",
                 "extensions", "persona", "persona-grid", "characters", "characters-grid", "character-edit", "options", "advanced-definitions", "about",
                 "welcome", "world-info-entry", "welcome-empty", "chat-edit", "chat-greeting", "locked", "locked-error",
-                "erase", "chat-markdown");
+                "erase", "chat-markdown", "chat-themed", "color-picker");
     }
 
     public static View build(String screen, Context c) throws JSONException {
@@ -95,6 +95,13 @@ public final class PreviewScreens {
         app.chatPersona = 3;
         app.lorebooks = List.of(new Model.Lorebook(1, "Lantern Inn", 3));
         app.settings.put("world_info.active", new org.json.JSONArray().put(1));
+        if (screen.equals("chat-themed")) {
+            app.settings.put(Fluff.MESSAGES_KEY, "Bubbles");
+            app.settings.put(Avatar.SHAPE_KEY, "Rounded");
+            app.settings.put(Fluff.CHAT_FONT_KEY, "Large");
+            app.settings.put(Fluff.QUOTES.key(), "#7FC8F8");
+            app.settings.put(Fluff.BACKGROUND.key(), "#1B1F2A");
+        }
         Shell shell = new Shell(c, app);
         // A still frame: everything already where it ends up.
         Anim.reduced = true;
@@ -170,6 +177,7 @@ public final class PreviewScreens {
             case "options" -> shell.options();
             case "advanced-definitions" -> Popups.advancedDefinitions(shell, new Settings(card, null));
             case "about" -> About.show(shell);
+            case "color-picker" -> ColorPicker.show(shell, Fluff.QUOTES, () -> {});
             default -> { }
         }
         return page(c, shell.view());

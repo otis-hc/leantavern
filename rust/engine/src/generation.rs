@@ -86,6 +86,8 @@ pub(crate) struct Job {
     error: Option<String>,
     /// Shown to the user once, without stopping anything.
     warning: Option<String>,
+    /// Drop what follows the last finished sentence once the reply is done.
+    trim_sentences: bool,
     message: Option<Message>,
     task: Option<tokio::task::AbortHandle>,
 }
@@ -163,7 +165,7 @@ impl Engine {
                 other => other,
             };
             // A save in progress finishes first: the database blocks.
-            tokio::task::block_in_place(|| live.finish(result.err()));
+            tokio::task::block_in_place(|| live.finish(result.err(), replied));
             progress.send_replace(());
             if replied && let Some(_claim) = busy.claim() {
                 ext::after_reply(&live.store, &live.log, live.chat_id).await;
@@ -401,12 +403,17 @@ impl Live {
         true
     }
 
-    fn finish(&self, error: Option<Error>) {
+    /// `replied`: the server ended the reply itself. One cut short keeps all of it, for Continue.
+    fn finish(&self, error: Option<Error>, replied: bool) {
         let _saving = lock(&self.saving);
         if let Some(job) = lock(&self.jobs)
             .get_mut(&self.chat_id)
             .filter(|j| j.serial == self.serial)
         {
+            if replied && job.trim_sentences {
+                let end = sentences_end(&job.text);
+                job.text.truncate(end);
+            }
             finish(job, &lock(&self.store), error);
         }
     }
@@ -514,6 +521,7 @@ fn prepare(store: &Store, a: Generate) -> Result<Request> {
             finished: false,
             error: None,
             warning,
+            trim_sentences: s.flag("openai.trim_sentences", false),
             message: None,
             task: None,
         },
@@ -924,5 +932,113 @@ impl Job {
             }
         }
         Some(m)
+    }
+}
+
+/// End a sentence unless a letter or digit follows (`1.5`, `e.g`).
+const SENTENCE_ENDS: [char; 4] = ['.', '!', '?', '…'];
+/// End a sentence wherever they are: CJK text doesn't space its sentences apart.
+const FULL_WIDTH_ENDS: [char; 3] = ['。', '！', '？'];
+/// Belong to the sentence they follow: closing quotes, brackets and emphasis.
+const CLOSERS: [char; 13] = [
+    '"', '\'', '”', '’', '»', ')', ']', '*', '_', '~', '」', '』', '）',
+];
+
+/// Where `text` ends after its last finished sentence or closed code block, trailing whitespace
+/// left out; all of it when nothing in it is finished. Marks inside code don't count.
+fn sentences_end(text: &str) -> usize {
+    let text = text.trim_end();
+    let mut end = None;
+    let mut in_code = false;
+    let mut at = 0_usize;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+            if !in_code {
+                end = Some(at.saturating_add(line.trim_end().len()));
+            }
+        } else if !in_code && let Some(e) = line_sentences_end(line) {
+            end = Some(at.saturating_add(e));
+        }
+        at = at.saturating_add(line.len());
+    }
+    end.unwrap_or(text.len())
+}
+
+/// Where `line`'s last finished sentence ends, with the closers after its mark.
+fn line_sentences_end(line: &str) -> Option<usize> {
+    let mut end = None;
+    // The end of a mark and the closers right after it, and whether the mark was full-width.
+    let mut run: Option<(usize, bool)> = None;
+    for (i, c) in line.char_indices() {
+        let after = i.saturating_add(c.len_utf8());
+        let wide = FULL_WIDTH_ENDS.contains(&c);
+        if wide || SENTENCE_ENDS.contains(&c) {
+            run = Some((after, wide));
+        } else if let Some((_, wide)) = run.filter(|_| CLOSERS.contains(&c)) {
+            run = Some((after, wide));
+        } else {
+            if let Some((e, wide)) = run
+                && (wide || !c.is_alphanumeric())
+            {
+                end = Some(e);
+            }
+            run = None;
+        }
+    }
+    run.map(|(e, _)| e).or(end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::RngExt;
+    use rand::seq::IndexedRandom;
+
+    fn words(rng: &mut impl rand::Rng, count: usize) -> String {
+        (0..count)
+            .map(|_| {
+                (0..rng.random_range(1..8))
+                    .map(|_| rng.random_range('a'..='z'))
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn cuts_after_the_last_finished_sentence() {
+        let mut rng = rand::rng();
+        let mut finished = String::new();
+        for _ in 0..rng.random_range(1..6) {
+            let count = rng.random_range(1..12);
+            finished.push_str(&words(&mut rng, count));
+            finished.push(*SENTENCE_ENDS.choose(&mut rng).unwrap());
+            if rng.random_bool(0.5) {
+                finished.push(*CLOSERS.choose(&mut rng).unwrap());
+            }
+            finished.push(' ');
+        }
+        let finished = finished.trim_end();
+        let count = rng.random_range(1..12);
+        let cut = format!("{finished} {}", words(&mut rng, count));
+        assert_eq!(&cut[..sentences_end(&cut)], finished);
+        assert_eq!(sentences_end(finished), finished.len());
+    }
+
+    #[test]
+    fn keeps_numbers_full_width_marks_and_code_whole() {
+        for (text, kept) in [
+            ("It costs 1.5 coins and", "It costs 1.5 coins and"),
+            ("*She nods.* \"Sit.\" Then she", "*She nods.* \"Sit.\""),
+            ("座って。彼は", "座って。"),
+            (
+                "Here:\n```\nlet a = 1.5;\n```\nThen it",
+                "Here:\n```\nlet a = 1.5;\n```",
+            ),
+            ("Done. Now:\n```\nx = 1.\ny", "Done."),
+        ] {
+            assert_eq!(&text[..sentences_end(text)], kept, "{text:?}");
+        }
     }
 }

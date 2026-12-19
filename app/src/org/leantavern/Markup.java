@@ -409,7 +409,7 @@ final class Markup {
         if (quote) {
             out.span(new ForegroundColorSpan(Fluff.QUOTE), from, to);
         } else if (italic) {
-            out.span(new ForegroundColorSpan(Fluff.EM), from, to);
+            out.span(new ForegroundColorSpan(Fluff.ITALIC), from, to);
         }
     }
 

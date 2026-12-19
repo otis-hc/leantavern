@@ -75,7 +75,7 @@ final class Thoughts extends LinearLayout {
 
     /** The reasoning's text view, as its rendered text is measured for. */
     static TextView textView(Context c) {
-        TextView t = Ui.text(c, "", Fluff.FONT * 0.9f, Fluff.EM);
+        TextView t = Ui.text(c, "", Fluff.CHAT_FONT * 0.9f, Fluff.EM);
         t.setLineSpacing(0, 1.13f);
         return t;
     }

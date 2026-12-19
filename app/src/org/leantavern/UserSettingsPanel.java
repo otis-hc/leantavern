@@ -10,8 +10,8 @@ import org.json.JSONObject;
 import org.leantavern.App.Security.Protection;
 
 /**
- * "User Settings" (user-gear icon): lock, interface, backup, connection, diagnostics and about. Only settings
- * the app acts on are shown; others come as they're built.
+ * "User Settings" (user-gear icon): lock, theme, interface, chat, backup, connection, diagnostics and
+ * about. Only settings the app acts on are shown; others come as they're built.
  */
 final class UserSettingsPanel implements Shell.Panel {
     private final View view;
@@ -21,6 +21,7 @@ final class UserSettingsPanel implements Shell.Panel {
         f.h3("User Settings");
 
         lock(shell, f);
+        theme(shell, f);
 
         f.standout("Interface");
         f.checkNote("reduced_motion", "Reduced motion", false, "No animations.").setListener(on -> {
@@ -30,15 +31,11 @@ final class UserSettingsPanel implements Shell.Panel {
         f.checkNote(Furry.SETTING, "Fluff up icons", false, "People icons and blank avatars get ears.")
                 .setListener(on -> {
                     shell.app.settings.put(Furry.SETTING, on);
-                    // Every icon and avatar is drawn again; Settings stays open, scrolled where it was.
-                    if (!(shell.c instanceof MainActivity activity)) return;
-                    int y = view().getScrollY();
-                    Shell next = activity.redraw();
-                    next.show(Shell.Drawer.USER_SETTINGS);
-                    View again = next.panels[Shell.Drawer.USER_SETTINGS.ordinal()].view();
-                    again.post(() -> again.scrollTo(0, y));
+                    redraw(shell);
                 });
         f.checkNote("bogus_folders", "Tags as folders", true, "Folder tags group characters (Manage Tags).");
+
+        chat(shell, f);
 
         f.standout("Backup");
         f.spread(f.button(Icon.DOWNLOAD, "Back up", () -> Backups.create(shell)),
@@ -61,6 +58,70 @@ final class UserSettingsPanel implements Shell.Panel {
         LinearLayout about = f.spread(f.button(Icon.CIRCLE_INFO, "About LeanTavern", () -> About.show(shell)));
         ((LinearLayout.LayoutParams) about.getLayoutParams()).topMargin = Ui.dp(f.c, 12);
         view = f.scroll();
+    }
+
+    /** Every icon, color and avatar is drawn again; Settings stays open, scrolled where it was. */
+    private void redraw(Shell shell) {
+        if (!(shell.c instanceof MainActivity activity)) return;
+        int y = view().getScrollY();
+        Shell next = activity.redraw();
+        next.show(Shell.Drawer.USER_SETTINGS);
+        View again = next.panels[Shell.Drawer.USER_SETTINGS.ordinal()].view();
+        again.post(() -> again.scrollTo(0, y));
+    }
+
+    /** Colors, sizes and shapes: each change draws the screen again in it. */
+    private void theme(Shell shell, Form f) {
+        Settings s = shell.app.settings;
+        f.standout("Theme", Ui.toolButton(f.c, Icon.REPEAT, "Reset the theme",
+                () -> Popups.confirm(shell, "Back to the default colors, sizes and shapes?", "Reset", () -> {
+                    Fluff.reset(s);
+                    redraw(shell);
+                })));
+        Runnable changed = () -> redraw(shell);
+        f.spread(ColorPicker.button(shell, Fluff.TEXT, changed), ColorPicker.button(shell, Fluff.ITALICS, changed));
+        f.spread(ColorPicker.button(shell, Fluff.QUOTES, changed),
+                ColorPicker.button(shell, Fluff.BACKGROUND, changed));
+        f.cells(new String[] {"Chat text", "Messages", "Avatars"},
+                themeChoice(shell, f, Fluff.CHAT_FONT_KEY, Fluff.CHAT_FONT_SIZES, "Normal"),
+                themeChoice(shell, f, Fluff.MESSAGES_KEY, Fluff.MESSAGE_STYLES, "Flat"),
+                themeChoice(shell, f, Avatar.SHAPE_KEY, Avatar.SHAPES, "Round"));
+    }
+
+    private Select themeChoice(Shell shell, Form f, String key, List<String> options, String def) {
+        Select s = f.choice(key, options, def);
+        s.setListener(i -> {
+            shell.app.settings.put(key, options.get(i));
+            redraw(shell);
+        });
+        return s;
+    }
+
+    /** How the chat shows messages and replies, and how one is sent. */
+    private static void chat(Shell shell, Form f) {
+        Settings s = shell.app.settings;
+        f.standout("Chat");
+        f.checkNote(ChatView.AVATARS, "Avatars beside messages", true, "Off, the text gets the whole width.")
+                .setListener(on -> {
+                    s.put(ChatView.AVATARS, on);
+                    shell.chat.refresh();
+                });
+        f.checkNote(ChatView.FOLLOW, "Follow replies", true,
+                "Keeps the end of a reply in view as it's written. Off, it stays where it starts, "
+                        + "to read from the top.");
+        f.checkNote(ChatView.SWIPE, "Swipe between replies", true,
+                "Drag the last reply sideways. Past the newest, a new one is written. The arrows work either way.");
+        f.checkNote(ChatView.OPEN_REASONING, "Reasoning open", false, "The model's reasoning shows unfolded.")
+                .setListener(on -> {
+                    s.put(ChatView.OPEN_REASONING, on);
+                    shell.chat.refresh();
+                });
+        f.checkNote(Shell.ENTER_SENDS, "Enter sends", false,
+                "The keyboard gets a send key. On a hardware keyboard, Shift+Enter makes a new line.")
+                .setListener(on -> {
+                    s.put(Shell.ENTER_SENDS, on);
+                    shell.enterSends(on);
+                });
     }
 
     /** What can't be read is gone for good: it can't be brought back, and isn't kept to try. */
