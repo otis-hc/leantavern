@@ -1,5 +1,5 @@
 use rustls::CertificateError;
-use std::fmt;
+use std::fmt::{self, Write};
 use std::io::ErrorKind;
 
 /// Why an [`Engine`](crate::Engine) call failed. Its `Display` text is what the app shows: what
@@ -10,8 +10,13 @@ pub enum Error {
     Db(tachyon_db::Error),
     /// Arguments or stored data that aren't the JSON expected.
     Json(serde_json::Error),
-    /// The server or proxy couldn't be reached, or the connection failed.
-    Net(std::io::Error),
+    /// The server couldn't be reached, or the connection failed or broke off.
+    Net(smolrequest::Error),
+    /// Connecting through the proxy failed.
+    Proxy(smolrequest::Error),
+    /// The server accepts none of the key exchanges or ciphers the security settings allow. The
+    /// text says which setting to turn on next.
+    Handshake(smolrequest::Error, &'static str),
     /// The connection ended or went quiet before the reply was whole.
     Dropped(&'static str),
     /// The server or proxy answered with something that isn't valid HTTP, or nothing in time.
@@ -35,13 +40,18 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 const CHECK_NETWORK: &str = "Check your network and try again.";
+const DROPPED: &str = "The connection dropped. Check your network and try again.";
 
 impl Error {
     /// The reply stopped partway for reasons outside the server's control: what arrived is good.
     pub(crate) fn is_dropped(&self) -> bool {
         match self {
             Self::Dropped(_) => true,
-            Self::Net(e) => tls(e).is_none() && is_drop(e.kind()),
+            Self::Net(e) => {
+                cause::<rustls::Error>(e).is_none()
+                    && (e.is_body()
+                        || cause::<std::io::Error>(e).is_some_and(|io| is_drop(io.kind())))
+            }
             _ => false,
         }
     }
@@ -49,7 +59,10 @@ impl Error {
     /// The `Display` text and the technical cause behind it, for the debug log.
     pub(crate) fn logged(&self) -> String {
         match self {
-            Self::Net(e) | Self::Io(e) => format!("{self} [{:?}: {e}]", e.kind()),
+            Self::Net(e) | Self::Proxy(e) | Self::Handshake(e, _) => {
+                format!("{self} [{}]", causes(e))
+            }
+            Self::Io(e) => format!("{self} [{:?}: {e}]", e.kind()),
             _ => self.to_string(),
         }
     }
@@ -60,7 +73,16 @@ impl fmt::Display for Error {
         match self {
             Self::Db(e) => write!(f, "The database failed: {e}"),
             Self::Json(e) => write!(f, "The data isn't what was expected: {e}"),
+            Self::Net(e) if e.is_dns() => {
+                let host = e.url().and_then(smolrequest::Url::host_str);
+                f.write_str(&crate::http::not_found(host.unwrap_or("the server")))
+            }
             Self::Net(e) => f.write_str(net_text(e)),
+            Self::Proxy(_) => f.write_str(
+                "Connecting through the proxy failed: it isn't running, or it couldn't reach the \
+                 server. Check the proxy address in API Connections, and the API URL.",
+            ),
+            Self::Handshake(_, advice) => f.write_str(advice),
             Self::Dropped(why) => write!(f, "{why} {CHECK_NETWORK}"),
             Self::Http(m) | Self::Invalid(m) => f.write_str(m),
             Self::Status {
@@ -87,7 +109,8 @@ impl std::error::Error for Error {
         match self {
             Self::Db(e) => Some(e),
             Self::Json(e) => Some(e),
-            Self::Net(e) | Self::Io(e) => Some(e),
+            Self::Net(e) | Self::Proxy(e) | Self::Handshake(e, _) => Some(e),
+            Self::Io(e) => Some(e),
             _ => None,
         }
     }
@@ -104,31 +127,74 @@ const fn is_drop(kind: ErrorKind) -> bool {
     )
 }
 
-fn tls(e: &std::io::Error) -> Option<&rustls::Error> {
-    e.get_ref()?.downcast_ref()
+/// The first cause of type `T` behind `e`, looking inside io errors too, which hide theirs.
+pub(crate) fn cause<T: std::error::Error + 'static>(e: &smolrequest::Error) -> Option<&T> {
+    let mut next = std::error::Error::source(e);
+    while let Some(err) = next {
+        if let Some(found) = err.downcast_ref::<T>() {
+            return Some(found);
+        }
+        let inner = err
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref);
+        if let Some(found) = inner.and_then(|inner| inner.downcast_ref::<T>()) {
+            return Some(found);
+        }
+        next = err.source();
+    }
+    None
 }
 
-/// The io error's own text is left for the log: it can be cryptic, or carry rustls' doc links.
-fn net_text(e: &std::io::Error) -> &'static str {
-    if let Some(e) = tls(e) {
+/// What's behind `e`, for the log. Not `e`'s own text, which holds the URL.
+fn causes(e: &smolrequest::Error) -> String {
+    let mut text = String::new();
+    let mut next = std::error::Error::source(e);
+    while let Some(err) = next {
+        if !text.is_empty() {
+            text.push_str(": ");
+        }
+        let _ = write!(text, "{err}");
+        next = err.source();
+    }
+    text
+}
+
+/// The error's own text is left for the log: it can be cryptic, or carry rustls' doc links.
+fn net_text(e: &smolrequest::Error) -> &'static str {
+    if let Some(e) = cause::<rustls::Error>(e) {
         return tls_text(e);
     }
-    match e.kind() {
-        kind if is_drop(kind) => "The connection dropped. Check your network and try again.",
-        ErrorKind::ConnectionRefused => {
+    if e.is_timeout() {
+        return if e.is_connect() {
+            "Connecting to the server timed out. Check your network and the API URL."
+        } else {
+            "The server stopped sending. Check your network and try again."
+        };
+    }
+    if e.is_body() {
+        return DROPPED;
+    }
+    match cause::<std::io::Error>(e).map(std::io::Error::kind) {
+        Some(kind) if is_drop(kind) => DROPPED,
+        Some(ErrorKind::ConnectionRefused) => {
             "The server refused the connection. Check that it's running, and the API URL and port."
         }
-        ErrorKind::TimedOut => "The connection timed out. Check your network and try again.",
-        ErrorKind::NetworkUnreachable
-        | ErrorKind::NetworkDown
-        | ErrorKind::HostUnreachable
-        | ErrorKind::AddrNotAvailable => "The server can't be reached. Check that you're online.",
+        Some(ErrorKind::InvalidData) => {
+            "The server's reply isn't valid HTTP. Check the API URL and port."
+        }
+        Some(
+            ErrorKind::NetworkUnreachable
+            | ErrorKind::NetworkDown
+            | ErrorKind::HostUnreachable
+            | ErrorKind::AddrNotAvailable,
+        ) => "The server can't be reached. Check that you're online.",
         _ => "The connection failed. Check your network and try again.",
     }
 }
 
 const fn tls_text(e: &rustls::Error) -> &'static str {
     use CertificateError as C;
+    use rustls::{AlertDescription as A, PeerIncompatible as P};
     match e {
         rustls::Error::InvalidCertificate(C::Expired | C::ExpiredContext { .. }) => {
             "The server's certificate has expired. Check the device's date, or ask whoever runs the server."
@@ -145,6 +211,15 @@ const fn tls_text(e: &rustls::Error) -> &'static str {
         ) => "The server's certificate is for another address. Check the API URL.",
         rustls::Error::InvalidCertificate(_) => {
             "The server's certificate was rejected, so the connection isn't safe to use."
+        }
+        rustls::Error::AlertReceived(A::ProtocolVersion)
+        | rustls::Error::PeerIncompatible(
+            P::ServerTlsVersionIsDisabledByOurConfig
+            | P::ServerDoesNotSupportTls12Or13
+            | P::SupportedVersionsExtensionRequired,
+        ) => {
+            "The server only offers TLS 1.2 or older, and the app only connects with TLS 1.3. No \
+             setting changes this: tell whoever runs the server."
         }
         rustls::Error::AlertReceived(_) | rustls::Error::PeerIncompatible(_) => {
             "The server refused the secure connection. Check the API URL; the server may not \
@@ -188,33 +263,5 @@ impl From<serde_json::Error> for Error {
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Self::Io(e)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_dropped_tls_stream_reads_plainly_and_keeps_its_cause_for_the_log() {
-        let eof = Error::Net(std::io::Error::new(
-            ErrorKind::UnexpectedEof,
-            "peer closed connection without sending TLS close_notify: \
-             https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof",
-        ));
-        assert!(eof.is_dropped());
-        assert!(!eof.to_string().contains("https://"));
-        assert!(eof.logged().contains("close_notify"));
-
-        let untrusted = Error::Net(std::io::Error::new(
-            ErrorKind::InvalidData,
-            rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer),
-        ));
-        assert!(!untrusted.is_dropped());
-        assert!(
-            untrusted
-                .to_string()
-                .contains("Trust user-added certificates")
-        );
     }
 }

@@ -5,14 +5,14 @@
 //! operation gets a fresh client, so nothing (connections, TLS sessions) links one to the next.
 
 use crate::error::{Error, Result};
-use crate::http::{Client, Host, Request, Response, Url, not_found, printable};
+use crate::http::{Client, Host, Request, Response, TlsPolicy, Url, not_found, printable};
 use crate::log::{self, Log};
 use crate::proxy::Proxy;
 use glomar::zeroize::Zeroizing;
 use regex::Regex;
-use rustls::crypto::CryptoProvider;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use smolrequest::{Certificate, Method};
 use std::cmp::Ordering;
 use std::fmt::Write;
 use std::net::{IpAddr, SocketAddr};
@@ -37,7 +37,7 @@ const TOO_LARGE: &str = "The server's reply is larger than the app accepts.";
 /// Looking up a local name, which the system resolver could otherwise stall on for good.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// The certificate authorities the device trusts, as [`trust`] last set them.
-static ROOTS: RwLock<Option<Arc<rustls::RootCertStore>>> = RwLock::new(None);
+static ROOTS: RwLock<Option<Arc<[Certificate]>>> = RwLock::new(None);
 
 /// The OpenAI-compatible server the user set up in the API panel.
 pub(crate) struct Backend {
@@ -46,6 +46,7 @@ pub(crate) struct Backend {
     pub(crate) key: Zeroizing<String>,
     pub(crate) model: String,
     pub(crate) proxy: Option<Proxy>,
+    pub(crate) tls: TlsPolicy,
     pub(crate) extra: Extra,
     /// Where this server puts reasoning: one of [`REASONING_FIELDS`].
     pub(crate) reasoning_field: &'static str,
@@ -157,7 +158,7 @@ pub(crate) enum Delta<'a> {
 /// Lists the server's models; with `images`, only those that make images ([`makes_images`]).
 pub(crate) async fn models(backend: &Backend, log: &Log, images: bool) -> Result<Vec<String>> {
     let (client, base) = connect(backend).await?;
-    let request = Request::new("GET", base.join("models"));
+    let request = Request::new(Method::GET, base.join("models"));
     // The app waits on this call: a server that never answers mustn't hold it up for good.
     let body = within(Duration::from_secs(60), async {
         read(send(&client, backend, request, log).await?, MAX_BODY).await
@@ -273,7 +274,7 @@ pub(crate) async fn images(
     log: &Log,
 ) -> Result<Zeroizing<Vec<u8>>> {
     let (client, base) = connect(backend).await?;
-    let mut request = Request::new("POST", base.join("images/generations"));
+    let mut request = Request::new(Method::POST, base.join("images/generations"));
     request.header(
         "content-type",
         Zeroizing::new("application/json".into()),
@@ -303,7 +304,7 @@ pub(crate) async fn chat(
     mut on_delta: impl FnMut(Delta<'_>),
 ) -> Result<()> {
     let (client, base) = connect(backend).await?;
-    let mut request = Request::new("POST", base.join("chat/completions"));
+    let mut request = Request::new(Method::POST, base.join("chat/completions"));
     request.header(
         "content-type",
         Zeroizing::new("application/json".into()),
@@ -579,7 +580,7 @@ fn request_body(
 }
 
 async fn send(
-    client: &Client<'_>,
+    client: &Client,
     backend: &Backend,
     mut request: Request,
     log: &Log,
@@ -617,7 +618,7 @@ async fn send(
     if head.is_success() {
         return Ok(response);
     }
-    let (code, reason) = (head.status, head.reason.clone());
+    let (code, reason) = (head.status, head.reason.to_owned());
     let body = within(ERROR_BODY_TIME, read(response, MAX_BODY))
         .await
         .unwrap_or_default();
@@ -734,39 +735,29 @@ pub fn trust(framed: &[u8]) -> Result<usize> {
     while let Some((length, tail)) = rest.split_first_chunk::<4>() {
         let length = usize::try_from(u32::from_be_bytes(*length)).map_err(|_| bad())?;
         let (der, tail) = tail.split_at_checked(length).ok_or_else(bad)?;
-        certificates.push(rustls::pki_types::CertificateDer::from(der));
+        certificates.push(der);
         rest = tail;
     }
     if !rest.is_empty() {
         return Err(bad());
     }
-    let mut roots = rustls::RootCertStore::empty();
-    let (kept, _) = roots.add_parsable_certificates(certificates);
-    *ROOTS.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(roots));
+    let roots: Arc<[Certificate]> = certificates
+        .into_iter()
+        .filter(|der| {
+            rustls::RootCertStore::empty()
+                .add(rustls::pki_types::CertificateDer::from(*der))
+                .is_ok()
+        })
+        .filter_map(|der| Certificate::from_der(der).ok())
+        .collect();
+    let kept = roots.len();
+    *ROOTS.write().unwrap_or_else(PoisonError::into_inner) = Some(roots);
     Ok(kept)
 }
 
-/// TLS 1.3 only, AES-256-GCM only, key exchange preferring post-quantum hybrids.
-fn tls_provider() -> CryptoProvider {
-    use glomar_rustls::{cipher_suite, default_provider, kx_group};
-    CryptoProvider {
-        cipher_suites: vec![cipher_suite::TLS13_AES_256_GCM_SHA384],
-        kx_groups: vec![
-            kx_group::X25519MLKEM768,
-            kx_group::SECP256R1MLKEM768,
-            kx_group::MLKEM1024,
-            kx_group::MLKEM768,
-            kx_group::SECP384R1,
-            kx_group::SECP256R1,
-        ],
-        ..default_provider()
-    }
-}
-
-/// TLS through rustls on glomar, trusting the device's certificate authorities ([`trust`]). No
-/// session resumption, so connections can't be linked.
-fn tls_config() -> Result<rustls::ClientConfig> {
-    let roots = ROOTS
+/// The certificate authorities the device trusts ([`trust`]); https can't work without any.
+fn roots() -> Result<Arc<[Certificate]>> {
+    ROOTS
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
@@ -775,19 +766,11 @@ fn tls_config() -> Result<rustls::ClientConfig> {
             Error::Invalid(
                 "The device trusts no certificate authorities, so https can't work.".into(),
             )
-        })?;
-    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(tls_provider()))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| Error::Invalid(e.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    tls.resumption = rustls::client::Resumption::disabled();
-    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(tls)
+        })
 }
 
 /// The backend's checked base URL, and a client that reaches it the way [`endpoint`] allows.
-async fn connect(backend: &Backend) -> Result<(Client<'_>, Url)> {
+async fn connect(backend: &Backend) -> Result<(Client, Url)> {
     let proxy = backend.proxy.as_ref();
     let base = endpoint(&backend.url, proxy)?;
     let pinned = match base.host() {
@@ -796,12 +779,13 @@ async fn connect(backend: &Backend) -> Result<(Client<'_>, Url)> {
         }
         _ => Vec::new(),
     };
-    let tls = if base.scheme() == "https" {
-        Some(Arc::new(tls_config()?))
+    let roots = if base.scheme() == "https" {
+        Some(roots()?)
     } else {
         None
     };
-    Ok((Client::new(tls, proxy, pinned), base))
+    let client = Client::new(&base, backend.tls, roots.as_deref(), proxy, &pinned)?;
+    Ok((client, base))
 }
 
 /// The addresses of a name trusted as local for plain http, which carries the API key: all must
@@ -1018,7 +1002,7 @@ mod tests {
         let mut framed = u32::try_from(junk.len()).unwrap().to_be_bytes().to_vec();
         framed.extend(&junk);
         assert_eq!(trust(&framed).unwrap(), 0);
-        assert!(tls_config().is_err());
+        assert!(roots().is_err());
         framed.pop();
         assert!(trust(&framed).is_err());
         framed.truncate(3);
@@ -1154,14 +1138,22 @@ mod tests {
 
     /// The reply `wire` streams (or holds whole), its text and reasoning joined.
     async fn replied(wire: &[u8]) -> Result<(String, String)> {
-        let mut head = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
-        head.extend_from_slice(wire);
-        let (mut server, client) = tokio::io::duplex(head.len());
-        tokio::io::AsyncWriteExt::write_all(&mut server, &head)
-            .await
-            .unwrap();
-        drop(server);
-        let response = crate::http::Response::over(client).await?;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let wire = [b"HTTP/1.1 200 OK\r\n\r\n".as_slice(), wire].concat();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut tcp = tokio::io::BufReader::new(tcp);
+            let mut line = String::new();
+            while tcp.read_line(&mut line).await.unwrap() > 2 {
+                line.clear();
+            }
+            // The client stops reading early when a reply is refused.
+            tcp.get_mut().write_all(&wire).await.ok();
+        });
+        let client = Client::new(&url, TlsPolicy::default(), None, None, &[]).unwrap();
+        let response = client.send(&Request::new(Method::GET, url)).await?;
         let (mut text, mut thoughts) = (String::new(), String::new());
         events(
             response,
@@ -1173,6 +1165,7 @@ mod tests {
             None,
         )
         .await?;
+        server.await.unwrap();
         Ok((text, thoughts))
     }
 
@@ -1242,7 +1235,7 @@ mod tests {
         assert!(!sensitive_header("content-type"));
 
         let mut request = Request::new(
-            "GET",
+            Method::GET,
             Url::parse("https://example.com/v1?api_key=secret").unwrap(),
         );
         request

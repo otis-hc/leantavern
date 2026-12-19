@@ -10,7 +10,7 @@ import org.json.JSONObject;
 import org.leantavern.App.Security.Protection;
 
 /**
- * "User Settings" (user-gear icon): security, interface, characters, backup, diagnostics and about. Only settings
+ * "User Settings" (user-gear icon): lock, interface, backup, connection, diagnostics and about. Only settings
  * the app acts on are shown; others come as they're built.
  */
 final class UserSettingsPanel implements Shell.Panel {
@@ -20,7 +20,7 @@ final class UserSettingsPanel implements Shell.Panel {
         Form f = new Form(shell.c, shell.app.settings);
         f.h3("User Settings");
 
-        security(shell, f);
+        lock(shell, f);
 
         f.standout("Interface");
         f.checkNote("reduced_motion", "Reduced motion", false, "No animations.").setListener(on -> {
@@ -38,8 +38,6 @@ final class UserSettingsPanel implements Shell.Panel {
                     View again = next.panels[Shell.Drawer.USER_SETTINGS.ordinal()].view();
                     again.post(() -> again.scrollTo(0, y));
                 });
-
-        f.standout("Characters");
         f.checkNote("bogus_folders", "Tags as folders", true, "Folder tags group characters (Manage Tags).");
 
         f.standout("Backup");
@@ -47,12 +45,18 @@ final class UserSettingsPanel implements Shell.Panel {
                 f.button(Icon.UPLOAD, "Restore", () -> Backups.restore(shell)));
         f.note("Everything but API keys. Not encrypted: keep it safe.");
 
-        f.standout("Diagnostics");
-        f.checkNote("debug.log", "Debug log", false, "In memory only. Wiped when turned off.");
-        f.spread(f.button(Icon.LIST_UL, "View log", () -> Popups.debugLog(shell)),
-                f.button(Icon.REPEAT, "Reload chat", shell.app::reloadChat),
-                f.button(Icon.SHIELD_HALVED, "Self scan", () -> selfScan(shell)));
-        f.note("Self scan clears broken leftovers and shrinks the data.");
+        // Folded unless something in them is on, so a weakened default is never out of sight.
+        Settings s = shell.app.settings;
+        boolean loosened = s.flag(Core.USER_CAS, false) || s.flag("tls.classic_kx", false)
+                || s.flag("tls.more_ciphers", false);
+        f.drawer("Connection", true, loosened, d -> connection(shell, d));
+        f.drawer("Diagnostics", true, s.flag("debug.log", false), d -> {
+            d.checkNote("debug.log", "Debug log", false, "In memory only. Wiped when turned off.");
+            d.spread(d.button(Icon.LIST_UL, "View log", () -> Popups.debugLog(shell)),
+                    d.button(Icon.REPEAT, "Reload chat", shell.app::reloadChat),
+                    d.button(Icon.SHIELD_HALVED, "Self scan", () -> selfScan(shell)));
+            d.note("Self scan clears broken leftovers and shrinks the data.");
+        });
 
         LinearLayout about = f.spread(f.button(Icon.CIRCLE_INFO, "About LeanTavern", () -> About.show(shell)));
         ((LinearLayout.LayoutParams) about.getLayoutParams()).topMargin = Ui.dp(f.c, 12);
@@ -83,36 +87,41 @@ final class UserSettingsPanel implements Shell.Panel {
                 });
     }
 
-    /** Where the keys live, and whether opening the data needs a fingerprint, face or the screen lock (or only the first two). */
-    private static void security(Shell shell, Form f) {
-        f.standout("Security");
+    /** What opening the data needs, when it locks again, where the keys live, and screenshots. */
+    private static void lock(Shell shell, Form f) {
+        App.Security security = shell.app.security;
+        f.standout("Lock", security == null ? new View[0]
+                : new View[] {Ui.text(f.c, "Keys: " + security.level(), Fluff.FONT * 0.8f, Fluff.EM)});
+        if (security == null) {
+            f.note("Key protection is only available on the phone.");
+        } else {
+            protection(shell, f, security);
+        }
+        f.labeledSelect("Lock after leaving", "security.lock_timeout",
+                List.of("Immediately", "1 minute", "5 minutes", "15 minutes", "30 minutes", "1 hour",
+                        "Until restart"),
+                "5 minutes");
+        f.note("A reply in progress keeps going until the lock.");
         f.checkNote(MainActivity.SCREENSHOTS, "Allow screenshots", false,
                 "Also recordings and the Recents preview. Never while locked.").setListener(on -> {
                             shell.app.settings.put(MainActivity.SCREENSHOTS, on);
                             if (shell.c instanceof MainActivity activity) activity.allowScreenshots(on);
                         });
-        f.checkNote(Core.USER_CAS, "Trust user-added certificates", false,
-                "For your own CA. Any other added CA could read API traffic.").setListener(on -> {
-                            shell.app.settings.put(Core.USER_CAS, on);
-                            Async.run(() -> {
-                                Core.trust(on);
-                                return null;
-                            }, null, e -> shell.error("Couldn't load the certificates: " + e.getMessage()));
-                        });
-        App.Security security = shell.app.security;
-        if (security == null) {
-            f.note("Key protection is only available on the phone.");
-            return;
-        }
+        f.checkNote(MainActivity.KEEP_AWAKE, "Always awake", false,
+                "The screen stays on and the phone unlocked while the app is open. The power button still locks.")
+                .setListener(on -> {
+                    shell.app.settings.put(MainActivity.KEEP_AWAKE, on);
+                    if (shell.c instanceof MainActivity activity) activity.keepAwake(on);
+                });
+    }
+
+    private static void protection(Shell shell, Form f, App.Security security) {
         Protection now = security.protection();
         Check auth = f.checkNote(null, "Require fingerprint, face or screen lock", now != Protection.NONE,
                 "Asked on every open. Removing the screen lock loses the data.");
         Check biometric = f.checkNote(null, "Biometrics only", now == Protection.BIOMETRIC_ONLY,
                 "No screen lock fallback.\nChanging a fingerprint or face loses the data.");
-        View biometricRow = (View) biometric.getParent();
-        // Under the setting it narrows.
-        ((LinearLayout.LayoutParams) biometricRow.getLayoutParams()).leftMargin = Ui.dp(f.c, 23);
-        biometricRow.setVisibility(now != Protection.NONE ? View.VISIBLE : View.GONE);
+        View biometricRow = nested(f, biometric, now != Protection.NONE);
         // Shows what the key needs now, whether the change went through or not.
         Runnable sync = () -> {
             Protection p = security.protection();
@@ -133,12 +142,39 @@ final class UserSettingsPanel implements Shell.Panel {
                 on ? "Your data now needs you to unlock it." : "Your data no longer asks you to unlock it."));
         biometric.setListener(on -> protect.accept(on ? Protection.BIOMETRIC_ONLY : Protection.ANY_UNLOCK,
                 on ? "Only a fingerprint or face opens your data now." : "The screen lock opens your data again."));
-        f.labeledSelect("Lock after leaving", "security.lock_timeout",
-                List.of("Immediately", "1 minute", "5 minutes", "15 minutes", "30 minutes", "1 hour",
-                        "Until restart"),
-                "5 minutes");
-        f.note("A reply in progress keeps going until the lock.");
-        f.note("Keys are kept in " + security.level() + ".");
+    }
+
+    /**
+     * What TLS trusts and may fall back to: by default only post-quantum hybrid key exchange and AES-256. The labels
+     * are named in the core's error for a server that accepts none of what's offered.
+     */
+    private static void connection(Shell shell, Form f) {
+        f.checkNote(Core.USER_CAS, "Trust user-added certificates", false,
+                "For your own CA. Any other added CA could read API traffic.").setListener(on -> {
+                            shell.app.settings.put(Core.USER_CAS, on);
+                            Async.run(() -> {
+                                Core.trust(on);
+                                return null;
+                            }, null, e -> shell.error("Couldn't load the certificates: " + e.getMessage()));
+                        });
+        Check classic = f.checkNote("tls.classic_kx", "Allow classic key exchange", false,
+                "P-521 and P-384, for servers that aren't quantum-safe yet.");
+        View lastResortRow = nested(f, f.checkNote("tls.last_resort_kx", "Also allow X25519 and P-256", false,
+                "Last resort, for servers that offer nothing else."), classic.isChecked());
+        classic.setListener(on -> {
+            shell.app.settings.put("tls.classic_kx", on);
+            Anim.slide(lastResortRow, on);
+        });
+        f.checkNote("tls.more_ciphers", "Allow more ciphers", false,
+                "ChaCha20 and AES-128 as well as AES-256, for compatibility.");
+    }
+
+    /** Indents {@code box}'s row under the setting it narrows, shown only while that one is on. */
+    private static View nested(Form f, Check box, boolean shown) {
+        View row = (View) box.getParent();
+        ((LinearLayout.LayoutParams) row.getLayoutParams()).leftMargin = Ui.dp(f.c, 23);
+        row.setVisibility(shown ? View.VISIBLE : View.GONE);
+        return row;
     }
 
     @Override

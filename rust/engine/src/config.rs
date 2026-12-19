@@ -3,6 +3,7 @@
 
 use crate::api::{Backend, Extra, REASONING_FIELDS};
 use crate::error::{Error, Result};
+use crate::http::TlsPolicy;
 use crate::model::Persona;
 use crate::proxy::Proxy;
 use crate::store::Store;
@@ -175,6 +176,11 @@ pub(crate) fn backend_for(store: &Store, id: &str) -> Result<Backend> {
         key,
         model: p.text("model", "").trim().to_owned(),
         proxy,
+        tls: TlsPolicy {
+            classic_kx: s.flag("tls.classic_kx", false),
+            last_resort_kx: s.flag("tls.last_resort_kx", false),
+            more_ciphers: s.flag("tls.more_ciphers", false),
+        },
         extra: Extra {
             body: lines(&p.text("include_body", ""))
                 .map(|(k, v)| {

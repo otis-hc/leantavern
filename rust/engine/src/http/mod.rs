@@ -1,47 +1,32 @@
-//! A small HTTP/1.1 client (RFC 9112): one request per connection, closed after the reply, over
-//! TLS or plain TCP, straight or through a SOCKS5 or HTTP proxy. Only what the app's servers need:
-//! no redirects, cookies, compression or connection reuse.
-//!
-//! Connecting races a host's addresses (Happy Eyeballs, RFC 8305) and is retried after a network
-//! failure, which is safe because nothing has reached the server yet. Every read and write has a
-//! deadline, and nothing a server sends can grow without bound.
+//! Requests through smolrequest: HTTP/1.1, straight or through the proxy, over TLS 1.3 offering
+//! only what the security settings allow ([`TlsPolicy`]). Redirects aren't followed, so the checks
+//! the API URL passed ([`endpoint`](crate::api::endpoint)) hold for every connection.
 
-mod tunnel;
 mod url;
 
 pub(crate) use url::{Host, Url};
 
-use crate::error::{Error, Result};
-use crate::proxy::{Kind, Proxy};
+use crate::error::{Error, Result, cause};
+use crate::proxy::Proxy;
 use glomar::zeroize::Zeroizing;
-use rustls::pki_types::ServerName;
+use smolrequest::header::{HeaderMap, HeaderName, HeaderValue};
+use smolrequest::redirect::Policy;
+use smolrequest::tls::{Cipher, KxGroup};
+use smolrequest::{Certificate, Method};
 use std::io::ErrorKind;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
-use tokio::task::JoinSet;
-use tokio_rustls::TlsConnector;
 
 /// Connecting, the proxy handshake and TLS together. Through a proxy it can take longer: Tor
 /// builds a circuit first, which for `.onion` services often takes tens of seconds.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
-/// How long one address gets before the next starts racing it (RFC 8305 §5).
-const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 /// Connecting again after a network failure: a network switch or a dropped radio link.
 const RETRIES: u32 = 2;
 const RETRY_DELAY: Duration = Duration::from_millis(500);
 /// How long a server may go silent mid-reply: a stalled one mustn't keep a reply, and with it the
 /// unlocked data, alive for good.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
-const MAX_LINE: usize = 16 << 10;
-const MAX_HEAD: usize = 64 << 10;
-/// A status line's reason, which ends up in error messages.
-const MAX_REASON: usize = 100;
-/// Interim (1xx) replies skipped before the real one.
-const MAX_INTERIM: usize = 8;
 /// Set from the request itself, never by the caller: framing, and the connection-specific headers
 /// of RFC 9110 §7.6.1, which could turn the connection into something this client doesn't speak.
 const RESERVED_HEADERS: [&str; 10] = [
@@ -57,8 +42,77 @@ const RESERVED_HEADERS: [&str; 10] = [
     "expect",
 ];
 
-trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+/// What TLS may offer beyond hybrid post-quantum key exchange and AES-256-GCM: the toggles under
+/// Security in User Settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TlsPolicy {
+    /// P-521 and P-384.
+    pub(crate) classic_kx: bool,
+    /// X25519 and P-256 as well; only with `classic_kx`.
+    pub(crate) last_resort_kx: bool,
+    /// ChaCha20-Poly1305 and AES-128-GCM.
+    pub(crate) more_ciphers: bool,
+}
+
+impl TlsPolicy {
+    /// Most preferred first.
+    fn kx_groups(self) -> Vec<KxGroup> {
+        let mut groups = vec![
+            KxGroup::X25519MlKem768,
+            KxGroup::Secp384r1MlKem1024,
+            KxGroup::Secp256r1MlKem768,
+        ];
+        if self.classic_kx {
+            groups.extend([KxGroup::Secp521r1, KxGroup::Secp384r1]);
+            if self.last_resort_kx {
+                groups.extend([KxGroup::X25519, KxGroup::Secp256r1]);
+            }
+        }
+        groups
+    }
+
+    fn ciphers(self) -> Vec<Cipher> {
+        let mut ciphers = vec![Cipher::Aes256Gcm];
+        if self.more_ciphers {
+            ciphers.extend([Cipher::ChaCha20Poly1305, Cipher::Aes128Gcm]);
+        }
+        ciphers
+    }
+
+    /// What to tell someone whose server accepts nothing this policy offers: the next setting to
+    /// turn on, by the names User Settings shows.
+    const fn advice(self) -> &'static str {
+        if !self.classic_kx {
+            "The server doesn't support quantum-safe encryption yet, which the app requires by \
+             default. Nothing is broken: the server uses older encryption that's still widely \
+             used. To connect, turn on Allow classic key exchange in User Settings, under Security."
+        } else if !self.last_resort_kx {
+            "The server supports neither quantum-safe encryption nor the stronger classic kinds \
+             (P-521, P-384). Nothing is broken: the server uses older encryption that's still \
+             widely used. To connect, turn on Also allow X25519 and P-256 in User Settings, under \
+             Security."
+        } else if !self.more_ciphers {
+            "The server accepts none of the encryption your settings allow. Nothing is broken: it \
+             most likely needs a cipher the app leaves off by default. To connect, turn on Allow \
+             more ciphers in User Settings, under Security."
+        } else {
+            "The server accepts none of the encryption the app offers, even with every option \
+             under Security in User Settings on. Your network and the app are fine: the server's \
+             encryption setup is outdated or broken, so tell whoever runs it."
+        }
+    }
+}
+
+/// The server found nothing it accepts among the key exchanges and ciphers offered. TLS can't
+/// tell which of the two it was.
+const fn refuses_offer(e: &rustls::Error) -> bool {
+    use rustls::{AlertDescription as A, PeerIncompatible as P};
+    matches!(
+        e,
+        rustls::Error::AlertReceived(A::HandshakeFailure | A::InsufficientSecurity)
+            | rustls::Error::PeerIncompatible(P::NoKxGroupsInCommon | P::NoCipherSuitesInCommon)
+    )
+}
 
 pub(crate) struct Header {
     pub(crate) name: String,
@@ -68,14 +122,14 @@ pub(crate) struct Header {
 }
 
 pub(crate) struct Request {
-    pub(crate) method: &'static str,
+    pub(crate) method: Method,
     pub(crate) url: Url,
     pub(crate) headers: Vec<Header>,
     pub(crate) body: Zeroizing<Vec<u8>>,
 }
 
 impl Request {
-    pub(crate) fn new(method: &'static str, url: Url) -> Self {
+    pub(crate) fn new(method: Method, url: Url) -> Self {
         Self {
             method,
             url,
@@ -113,221 +167,120 @@ impl Request {
     }
 }
 
-/// How requests reach their server.
-pub(crate) struct Client<'a> {
-    /// `None` for plain http.
-    tls: Option<Arc<rustls::ClientConfig>>,
-    proxy: Option<&'a Proxy>,
-    /// For a request without a proxy, the only addresses its host name may connect to.
-    pinned: Vec<SocketAddr>,
+/// How requests reach one server.
+pub(crate) struct Client {
+    inner: smolrequest::Client,
+    tls: TlsPolicy,
+    proxied: bool,
 }
 
-impl<'a> Client<'a> {
-    pub(crate) const fn new(
-        tls: Option<Arc<rustls::ClientConfig>>,
-        proxy: Option<&'a Proxy>,
-        pinned: Vec<SocketAddr>,
-    ) -> Self {
-        Self { tls, proxy, pinned }
+impl Client {
+    /// A client for `base`'s server. `roots` are the only certificate authorities https trusts;
+    /// `pinned`, when given, the only addresses `base`'s host name may connect to.
+    pub(crate) fn new(
+        base: &Url,
+        tls: TlsPolicy,
+        roots: Option<&[Certificate]>,
+        proxy: Option<&Proxy>,
+        pinned: &[SocketAddr],
+    ) -> Result<Self> {
+        let mut builder = smolrequest::Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(if proxy.is_some() {
+                PROXY_CONNECT_TIMEOUT
+            } else {
+                CONNECT_TIMEOUT
+            })
+            .read_timeout(IDLE_TIMEOUT)
+            .tls_kx_groups(tls.kx_groups())
+            .tls_ciphers(tls.ciphers());
+        if let Some(roots) = roots {
+            builder = builder.tls_certs_only(roots.iter().cloned());
+        }
+        if let Some(proxy) = proxy {
+            builder = builder.proxy(smolrequest::Proxy::all(proxy.as_str()).map_err(Error::Net)?);
+        }
+        if let Host::Domain(name) = base.host()
+            && !pinned.is_empty()
+        {
+            builder = builder.resolve_to_addrs(name, pinned);
+        }
+        Ok(Self {
+            inner: builder.build().map_err(Error::Net)?,
+            tls,
+            proxied: proxy.is_some(),
+        })
     }
 
     /// Sends `request` and reads the reply's head; the body follows through [`Response::chunk`].
     pub(crate) async fn send(&self, request: &Request) -> Result<Response> {
-        let (stream, absolute) = self.open_retrying(&request.url).await?;
-        let mut stream = BufReader::new(stream);
-        // One write, so the head and body leave together instead of the body waiting on an ACK.
-        let head = head(request, self.proxy.filter(|_| absolute));
-        let mut wire = Zeroizing::new(Vec::with_capacity(
-            head.len().saturating_add(request.body.len()),
-        ));
-        wire.extend_from_slice(head.as_bytes());
-        wire.extend_from_slice(&request.body);
-        idle(stream.get_mut().write_all(&wire)).await?;
-        idle(stream.get_mut().flush()).await?;
-        let head = read_head(&mut stream).await?;
-        let framing = head.framing()?;
-        Ok(Response {
-            head,
-            stream,
-            framing,
-        })
-    }
-
-    /// [`Self::open`] within its deadline, again after a failure that may pass.
-    async fn open_retrying(&self, url: &Url) -> Result<(Box<dyn Io>, bool)> {
-        let limit = if self.proxy.is_some() {
-            PROXY_CONNECT_TIMEOUT
-        } else {
-            CONNECT_TIMEOUT
-        };
-        let mut attempt = 0;
+        let mut headers = HeaderMap::with_capacity(request.headers.len());
+        for h in &request.headers {
+            let bad = || Error::Invalid(format!("bad header {}", h.name));
+            let name = HeaderName::from_bytes(h.name.as_bytes()).map_err(|_| bad())?;
+            let mut value = HeaderValue::from_str(&h.value).map_err(|_| bad())?;
+            value.set_sensitive(h.sensitive);
+            headers.append(name, value);
+        }
+        let url = request.url.to_string();
+        let mut attempt: u32 = 0;
         loop {
-            let opened = tokio::time::timeout(limit, self.open(url))
-                .await
-                .unwrap_or_else(|_| {
-                    Err(Error::Http(
-                        "Connecting to the server timed out. Check your network and the API URL."
-                            .into(),
-                    ))
-                });
-            match opened {
+            let mut sending = self
+                .inner
+                .request(request.method.clone(), url.as_str())
+                .headers(headers.clone());
+            if !request.body.is_empty() {
+                sending = sending.body(request.body.to_vec());
+            }
+            // Boxed: the request future is large, and would grow every caller's.
+            match Box::pin(sending.send()).await {
+                Ok(response) => return Ok(Response::new(response)),
                 Err(e) if attempt < RETRIES && passing(&e) => {
                     attempt = attempt.saturating_add(1);
                     tokio::time::sleep(RETRY_DELAY.saturating_mul(attempt)).await;
                 }
-                done => return done,
+                Err(e) => return Err(self.failed(e)),
             }
         }
     }
 
-    /// A stream to the request's server, and whether the request goes to an HTTP proxy in its
-    /// absolute form (plain http through an HTTP proxy, RFC 9112 §3.2.2).
-    async fn open(&self, url: &Url) -> Result<(Box<dyn Io>, bool)> {
-        let https = url.scheme() == "https";
-        let mut absolute = false;
-        let tcp = match self.proxy {
-            None => connect(url.host(), url.port_or_default(), &self.pinned).await?,
-            Some(proxy) => {
-                let address = &proxy.url;
-                let mut tcp = connect(address.host(), address.port_or_default(), &[]).await?;
-                match proxy.kind {
-                    Kind::Socks5 => tunnel::socks5(&mut tcp, url).await?,
-                    Kind::Http if https => tunnel::connect(&mut tcp, url).await?,
-                    Kind::Http => absolute = true,
-                }
-                tcp
-            }
-        };
-        if !https {
-            return Ok((Box::new(tcp), absolute));
+    fn failed(&self, e: smolrequest::Error) -> Error {
+        let tls = cause::<rustls::Error>(&e);
+        if tls.is_some_and(refuses_offer) {
+            return Error::Handshake(e, self.tls.advice());
         }
-        let name = match url.host() {
-            Host::Domain(d) => ServerName::try_from(d.strip_suffix('.').unwrap_or(d).to_owned())
-                .map_err(|_| Error::Invalid(format!("bad TLS server name {d}")))?,
-            ip => ServerName::IpAddress(
-                ip.ip()
-                    .ok_or_else(|| Error::Invalid("bad host".into()))?
-                    .into(),
-            ),
-        };
-        let config = self
-            .tls
-            .as_ref()
-            .ok_or_else(|| Error::Invalid("no TLS set up for an https request".into()))?;
-        let tls = TlsConnector::from(Arc::clone(config))
-            .connect(name, tcp)
-            .await
-            .map_err(Error::Net)?;
-        Ok((Box::new(tls), absolute))
+        if self.proxied && e.is_connect() && tls.is_none() && !e.is_timeout() {
+            return Error::Proxy(e);
+        }
+        Error::Net(e)
     }
 }
 
-/// The request line and headers. Through an HTTP proxy (`via`), the target is the whole URL.
-fn head(request: &Request, via: Option<&Proxy>) -> Zeroizing<String> {
-    let url = &request.url;
-    let target = if via.is_some() {
-        url.to_string()
-    } else {
-        url.target()
-    };
-    let mut head = Zeroizing::new(format!(
-        "{} {target} HTTP/1.1\r\nhost: {}\r\n",
-        request.method,
-        url.authority()
-    ));
-    for h in &request.headers {
-        head.push_str(&h.name);
-        head.push_str(": ");
-        head.push_str(&h.value);
-        head.push_str("\r\n");
-    }
-    if request.method != "GET" {
-        head.push_str("content-length: ");
-        head.push_str(&request.body.len().to_string());
-        head.push_str("\r\n");
-    }
-    head.push_str("connection: close\r\n\r\n");
-    head
-}
-
-/// A failure that connecting again may get past. Timeouts aren't: they already took long.
-fn passing(e: &Error) -> bool {
-    matches!(e, Error::Net(e) if matches!(
-        e.kind(),
-        ErrorKind::ConnectionRefused
-            | ErrorKind::ConnectionReset
-            | ErrorKind::ConnectionAborted
-            | ErrorKind::NotConnected
-            | ErrorKind::BrokenPipe
-            | ErrorKind::UnexpectedEof
-            | ErrorKind::NetworkUnreachable
-            | ErrorKind::HostUnreachable
-            | ErrorKind::NetworkDown
-            | ErrorKind::AddrNotAvailable
-    ))
-}
-
-/// The first address to connect, of `pinned` when given, else of what the name resolves to. They
-/// race as RFC 8305 has it: families take turns, each attempt gets a head start over the next, and
-/// a failed one starts the next at once.
-async fn connect(host: &Host, port: u16, pinned: &[SocketAddr]) -> Result<TcpStream> {
-    let addrs: Vec<SocketAddr> = match host {
-        _ if !pinned.is_empty() => pinned.to_vec(),
-        Host::Domain(name) => tokio::net::lookup_host((name.as_str(), port))
-            .await
-            .map_err(|_| Error::Http(not_found(name)))?
-            .collect(),
-        ip => ip
-            .ip()
-            .map(|ip| SocketAddr::new(ip, port))
-            .into_iter()
-            .collect(),
-    };
-    let mut queue = interleave(addrs).into_iter();
-    // Dropped on return: the attempts still running are aborted.
-    let mut attempts = JoinSet::new();
-    let mut last = Error::Http(not_found(&host.to_string()));
-    loop {
-        if let Some(addr) = queue.next() {
-            attempts.spawn(TcpStream::connect(addr));
-        } else if attempts.is_empty() {
-            return Err(last);
-        }
-        let more = !queue.as_slice().is_empty();
-        tokio::select! {
-            Some(done) = attempts.join_next() => match done {
-                Ok(Ok(tcp)) => {
-                    // Small writes (the request, SOCKS messages) go out at once.
-                    tcp.set_nodelay(true).map_err(Error::Net)?;
-                    return Ok(tcp);
-                }
-                Ok(Err(e)) => last = Error::Net(e),
-                Err(_) => last = Error::Http("Connecting to the server failed.".into()),
-            },
-            () = tokio::time::sleep(ATTEMPT_DELAY), if more => {}
-        }
-    }
-}
-
-/// `addrs` with their families taking turns, starting with the first's (RFC 8305 §4).
-fn interleave(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
-    let first_v6 = addrs.first().is_some_and(SocketAddr::is_ipv6);
-    let (first, second): (Vec<_>, Vec<_>) =
-        addrs.into_iter().partition(|a| a.is_ipv6() == first_v6);
-    let (mut first, mut second) = (first.into_iter(), second.into_iter());
-    let mut out = Vec::new();
-    loop {
-        let (a, b) = (first.next(), second.next());
-        if a.is_none() && b.is_none() {
-            return out;
-        }
-        out.extend(a.into_iter().chain(b));
-    }
+/// A connection failure that trying again may get past: nothing has reached the server yet.
+/// Timeouts aren't: they already took long.
+fn passing(e: &smolrequest::Error) -> bool {
+    e.is_connect()
+        && cause::<rustls::Error>(e).is_none()
+        && cause::<std::io::Error>(e).is_some_and(|io| {
+            matches!(
+                io.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::NotConnected
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::UnexpectedEof
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::NetworkDown
+                    | ErrorKind::AddrNotAvailable
+            )
+        })
 }
 
 pub(crate) struct Head {
     pub(crate) status: u16,
-    pub(crate) reason: String,
+    pub(crate) reason: &'static str,
     /// Names in lowercase.
     pub(crate) headers: Vec<(String, String)>,
 }
@@ -336,262 +289,43 @@ impl Head {
     pub(crate) fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }
-
-    fn values<'h>(&'h self, name: &'h str) -> impl Iterator<Item = &'h str> {
-        self.headers
-            .iter()
-            .filter(move |(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
-    }
-
-    /// Where the body ends (RFC 9112 §6.3). Conflicting lengths and unknown codings are refused.
-    fn framing(&self) -> Result<Framing> {
-        if matches!(self.status, 204 | 304) {
-            return Ok(Framing::Done);
-        }
-        let bad = malformed;
-        let codings: Vec<&str> = self.values("transfer-encoding").collect();
-        match codings.as_slice() {
-            [] => {}
-            [coding] if coding.eq_ignore_ascii_case("chunked") => return Ok(Framing::ChunkSize),
-            _ => return Err(bad("unsupported transfer coding")),
-        }
-        let mut lengths = self.values("content-length");
-        let Some(first) = lengths.next() else {
-            return Ok(Framing::Close);
-        };
-        if first.is_empty()
-            || !first.bytes().all(|b| b.is_ascii_digit())
-            || lengths.any(|l| l != first)
-        {
-            return Err(bad("bad content-length"));
-        }
-        first
-            .parse()
-            .map(Framing::Length)
-            .map_err(|_| bad("bad content-length"))
-    }
-}
-
-/// Reads a status line and headers, skipping a few interim (1xx) replies.
-async fn read_head<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Head> {
-    let bad = malformed;
-    let mut total: usize = 0;
-    for _ in 0..=MAX_INTERIM {
-        let line = read_line(reader).await?;
-        total = total.saturating_add(line.len());
-        let (status, reason) = std::str::from_utf8(&line)
-            .ok()
-            .and_then(|l| {
-                l.strip_prefix("HTTP/1.1 ")
-                    .or_else(|| l.strip_prefix("HTTP/1.0 "))
-            })
-            .and_then(|l| {
-                let (code, reason) = l.split_at_checked(3)?;
-                if !code.bytes().all(|b| b.is_ascii_digit())
-                    || !(reason.is_empty() || reason.starts_with(' '))
-                {
-                    return None;
-                }
-                let code = code.parse().ok()?;
-                Some((code, printable(reason.trim(), MAX_REASON)))
-            })
-            .ok_or_else(|| bad("bad status line"))?;
-        let mut headers = Vec::new();
-        loop {
-            let line = read_line(reader).await?;
-            total = total.saturating_add(line.len());
-            if total > MAX_HEAD {
-                return Err(bad("headers too large"));
-            }
-            if line.is_empty() {
-                break;
-            }
-            let text = String::from_utf8_lossy(&line);
-            let (name, value) = text
-                .split_once(':')
-                .filter(|(n, _)| !n.is_empty() && n.bytes().all(is_token))
-                .ok_or_else(|| bad("bad header line"))?;
-            headers.push((
-                name.to_ascii_lowercase(),
-                value.trim_matches([' ', '\t']).to_owned(),
-            ));
-        }
-        if status == 101 {
-            return Err(bad("the server switched protocols"));
-        }
-        if !(100..200).contains(&status) {
-            return Ok(Head {
-                status,
-                reason,
-                headers,
-            });
-        }
-    }
-    Err(bad("too many interim replies"))
-}
-
-/// One line without its line ending (CRLF, or a bare LF, RFC 9112 §2.2).
-async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Vec<u8>> {
-    let mut line = Vec::new();
-    loop {
-        let buf = idle(reader.fill_buf()).await?;
-        if buf.is_empty() {
-            return Err(Error::Dropped(
-                "The connection closed partway through the reply.",
-            ));
-        }
-        let (taken, done) = buf
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or((buf.len(), false), |end| (end.saturating_add(1), true));
-        line.extend_from_slice(buf.get(..taken).unwrap_or_default());
-        reader.consume(taken);
-        if line.len() > MAX_LINE {
-            return Err(malformed("line too long"));
-        }
-        if done {
-            line.pop();
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            return Ok(line);
-        }
-    }
-}
-
-enum Framing {
-    Length(u64),
-    ChunkSize,
-    Chunk(u64),
-    ChunkEnd,
-    Close,
-    Done,
 }
 
 pub(crate) struct Response {
     pub(crate) head: Head,
-    stream: BufReader<Box<dyn Io>>,
-    framing: Framing,
+    inner: smolrequest::Response,
 }
 
 impl Response {
-    /// A reply read from `stream`, as if it had been sent a request.
-    #[cfg(test)]
-    pub(crate) async fn over(
-        stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    ) -> Result<Self> {
-        let stream: Box<dyn Io> = Box::new(stream);
-        let mut stream = BufReader::new(stream);
-        let head = read_head(&mut stream).await?;
-        let framing = head.framing()?;
-        Ok(Self {
-            head,
-            stream,
-            framing,
-        })
+    fn new(inner: smolrequest::Response) -> Self {
+        let status = inner.status();
+        let headers = inner
+            .headers()
+            .iter()
+            .map(|(name, value)| {
+                let value = String::from_utf8_lossy(value.as_bytes());
+                (name.as_str().to_owned(), value.into_owned())
+            })
+            .collect();
+        Self {
+            head: Head {
+                status: status.as_u16(),
+                reason: status.canonical_reason().unwrap_or_default(),
+                headers,
+            },
+            inner,
+        }
     }
 
     /// Appends the next piece of the body to `out`: false, with nothing appended, once it has all
     /// arrived.
     pub(crate) async fn chunk(&mut self, out: &mut Vec<u8>) -> Result<bool> {
-        let bad = malformed;
-        loop {
-            match self.framing {
-                Framing::Done | Framing::Length(0) => {
-                    self.framing = Framing::Done;
-                    return Ok(false);
-                }
-                Framing::Close => {
-                    if self.take(u64::MAX, out).await? == 0 {
-                        self.framing = Framing::Done;
-                        return Ok(false);
-                    }
-                    return Ok(true);
-                }
-                Framing::Length(left) => {
-                    let n = self.take_some(left, out).await?;
-                    self.framing = Framing::Length(left.saturating_sub(n));
-                    return Ok(true);
-                }
-                Framing::Chunk(left) => {
-                    let left = left.saturating_sub(self.take_some(left, out).await?);
-                    self.framing = if left == 0 {
-                        Framing::ChunkEnd
-                    } else {
-                        Framing::Chunk(left)
-                    };
-                    return Ok(true);
-                }
-                Framing::ChunkEnd => {
-                    if !read_line(&mut self.stream).await?.is_empty() {
-                        return Err(bad("chunk overran its size"));
-                    }
-                    self.framing = Framing::ChunkSize;
-                }
-                Framing::ChunkSize => {
-                    let line = read_line(&mut self.stream).await?;
-                    let size = line
-                        .split(|&b| b == b';')
-                        .next()
-                        .unwrap_or_default()
-                        .trim_ascii();
-                    if size.is_empty() || !size.iter().all(u8::is_ascii_hexdigit) {
-                        return Err(bad("bad chunk size"));
-                    }
-                    let size = std::str::from_utf8(size)
-                        .ok()
-                        .and_then(|s| u64::from_str_radix(s, 16).ok())
-                        .ok_or_else(|| bad("bad chunk size"))?;
-                    if size == 0 {
-                        let mut trailers: usize = 0;
-                        loop {
-                            let line = read_line(&mut self.stream).await?;
-                            if line.is_empty() {
-                                break;
-                            }
-                            trailers = trailers.saturating_add(line.len());
-                            if trailers > MAX_HEAD {
-                                return Err(bad("trailers too large"));
-                            }
-                        }
-                        self.framing = Framing::Done;
-                    } else {
-                        self.framing = Framing::Chunk(size);
-                    }
-                }
-            }
-        }
+        let piece = self.inner.chunk().await.map_err(Error::Net)?;
+        Ok(piece.is_some_and(|piece| {
+            out.extend_from_slice(&piece);
+            true
+        }))
     }
-
-    /// Appends up to `max` bytes of what has arrived to `out`, and says how many: 0 only when the
-    /// connection closed.
-    async fn take(&mut self, max: u64, out: &mut Vec<u8>) -> Result<u64> {
-        let buf = idle(self.stream.fill_buf()).await?;
-        let piece = buf
-            .get(..usize::try_from(max).unwrap_or(usize::MAX).min(buf.len()))
-            .unwrap_or_default();
-        out.extend_from_slice(piece);
-        let n = piece.len();
-        self.stream.consume(n);
-        Ok(u64::try_from(n).unwrap_or(u64::MAX))
-    }
-
-    async fn take_some(&mut self, max: u64, out: &mut Vec<u8>) -> Result<u64> {
-        let n = self.take(max, out).await?;
-        if n == 0 {
-            return Err(Error::Dropped(
-                "The connection closed partway through the reply.",
-            ));
-        }
-        Ok(n)
-    }
-}
-
-fn malformed(why: &str) -> Error {
-    Error::Http(format!(
-        "The server's reply isn't valid HTTP ({why}). Check the API URL and port."
-    ))
 }
 
 pub(crate) fn not_found(name: &str) -> String {
@@ -641,103 +375,120 @@ const fn is_token(b: u8) -> bool {
         )
 }
 
-async fn idle<T>(io: impl Future<Output = std::io::Result<T>>) -> Result<T> {
-    tokio::time::timeout(IDLE_TIMEOUT, io)
-        .await
-        .map_err(|_| Error::Dropped("The server stopped sending."))?
-        .map_err(Error::Net)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use rand::RngExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
-    async fn reply(wire: Vec<u8>) -> Result<Vec<u8>> {
-        let (mut server, client) = tokio::io::duplex(wire.len().max(1));
-        server.write_all(&wire).await.unwrap();
-        drop(server);
-        let mut response = Response::over(client).await?;
-        let mut body = Vec::new();
-        while response.chunk(&mut body).await? {}
-        Ok(body)
+    #[test]
+    fn tls_widens_only_as_far_as_the_settings_allow() {
+        for bits in 0..8_u8 {
+            let policy = TlsPolicy {
+                classic_kx: bits & 1 != 0,
+                last_resort_kx: bits & 2 != 0,
+                more_ciphers: bits & 4 != 0,
+            };
+            let groups = policy.kx_groups();
+            assert!(groups.starts_with(&[
+                KxGroup::X25519MlKem768,
+                KxGroup::Secp384r1MlKem1024,
+                KxGroup::Secp256r1MlKem768
+            ]));
+            assert_eq!(groups.contains(&KxGroup::Secp384r1), policy.classic_kx);
+            assert_eq!(
+                groups.contains(&KxGroup::X25519),
+                policy.classic_kx && policy.last_resort_kx
+            );
+            let ciphers = policy.ciphers();
+            assert_eq!(ciphers.first(), Some(&Cipher::Aes256Gcm));
+            assert_eq!(ciphers.len() > 1, policy.more_ciphers);
+        }
     }
 
     #[tokio::test]
-    async fn bodies_end_where_their_framing_says() {
+    async fn a_server_refusing_every_offer_names_the_setting_to_try_next() {
         let mut rng = rand::rng();
-        let body: Vec<u8> = (0..rng.random_range(1..5000))
+        let policy = TlsPolicy {
+            classic_kx: rng.random(),
+            last_resort_kx: rng.random(),
+            more_ciphers: rng.random(),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("https://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut record = [0; 5];
+            tcp.read_exact(&mut record).await.unwrap();
+            let mut hello = vec![0; usize::from(u16::from_be_bytes([record[3], record[4]]))];
+            tcp.read_exact(&mut hello).await.unwrap();
+            // A fatal handshake_failure alert (RFC 8446 §6).
+            tcp.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap();
+        });
+
+        let client = Client::new(&url, policy, None, None, &[]).unwrap();
+        let error = client
+            .send(&Request::new(Method::GET, url))
+            .await
+            .err()
+            .unwrap();
+        server.await.unwrap();
+        assert!(!error.is_dropped());
+        assert!(matches!(error, Error::Handshake(_, advice) if advice == policy.advice()));
+        assert!(
+            error.logged().contains("HandshakeFailure"),
+            "{}",
+            error.logged()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reply_cut_off_partway_counts_as_dropped() {
+        let mut rng = rand::rng();
+        let sent: Vec<u8> = (0..rng.random_range(1..500))
             .map(|_| rng.random())
             .collect();
-        let head = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let wire = [
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n",
+                sent.len() + 1
+            )
+            .as_bytes(),
+            &sent,
+        ]
+        .concat();
+        let server = tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(tcp.read_u8().await.unwrap());
+            }
+            tcp.write_all(&wire).await.unwrap();
+        });
 
-        let mut chunked = format!("{head}Transfer-Encoding: chunked\r\n\r\n").into_bytes();
-        let mut rest = body.as_slice();
-        while !rest.is_empty() {
-            let (piece, tail) = rest.split_at(rng.random_range(1..=rest.len()));
-            chunked.extend(format!("{:X};ext=1\r\n", piece.len()).bytes());
-            chunked.extend(piece);
-            chunked.extend(b"\r\n");
-            rest = tail;
-        }
-        chunked.extend(b"0\r\ntrailer: x\r\n\r\n");
-        assert_eq!(reply(chunked).await.unwrap(), body);
-
-        let mut sized = format!("{head}Content-Length: {}\r\n\r\n", body.len()).into_bytes();
-        sized.extend(&body);
-        sized.extend(b"trailing junk");
-        assert_eq!(reply(sized.clone()).await.unwrap(), body);
-        sized.truncate(sized.len() - 14);
-        assert!(reply(sized).await.is_err());
-
-        let mut closed = format!("{head}\n").into_bytes();
-        closed.extend(&body);
-        assert_eq!(reply(closed).await.unwrap(), body);
-
-        for bad in [
-            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
-            "HTTP/1.1 200 OK\r\nbad header\r\n\r\n",
-            "HTTP/1.1 200 OK\r\n folded\r\n\r\n",
-            "HTTP/1.1 2000 OK\r\n\r\n",
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n",
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n",
-            &"HTTP/1.1 102 Processing\r\n\r\n".repeat(MAX_INTERIM + 1),
-            &format!(
-                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n{}\r\n",
-                "x: y\r\n".repeat(MAX_HEAD / 4 + 1)
-            ),
-        ] {
-            assert!(reply(bad.into()).await.is_err(), "{bad:?}");
-        }
-    }
-
-    #[tokio::test]
-    async fn connecting_races_past_dead_addresses() {
-        let mut rng = rand::rng();
-        let live = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut addrs: Vec<SocketAddr> = Vec::new();
-        for _ in 0..rng.random_range(1..6) {
-            // Bound then closed: connecting there is refused.
-            let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            addrs.push(dead.local_addr().unwrap());
-        }
-        addrs.push("[::1]:9".parse().unwrap());
-        addrs.push(live.local_addr().unwrap());
-        let ordered = interleave(addrs.clone());
-        assert_eq!(ordered.get(1).map(SocketAddr::is_ipv6), Some(true));
-        assert_eq!(ordered.len(), addrs.len());
-
-        let host = Host::Domain("example.com".into());
-        let tcp = connect(&host, 0, &addrs).await.unwrap();
-        assert_eq!(tcp.peer_addr().unwrap(), live.local_addr().unwrap());
-        assert!(tcp.nodelay().unwrap());
+        let client = Client::new(&url, TlsPolicy::default(), None, None, &[]).unwrap();
+        let mut response = client.send(&Request::new(Method::GET, url)).await.unwrap();
+        let mut body = Vec::new();
+        let error = loop {
+            match response.chunk(&mut body).await {
+                Ok(true) => {}
+                Ok(false) => panic!("a short body passed for whole"),
+                Err(e) => break e,
+            }
+        };
+        server.await.unwrap();
+        assert_eq!(body, sent);
+        assert!(error.is_dropped());
+        assert!(error.to_string().starts_with("The connection dropped."));
     }
 
     #[test]
-    fn requests_carry_no_injected_lines_or_framing() {
+    fn headers_that_could_inject_lines_or_framing_are_refused() {
         let url = Url::parse("https://example.com/v1").unwrap();
-        let mut request = Request::new("POST", url);
+        let mut request = Request::new(Method::POST, url);
         for (name, value) in [
             ("x-a", "b\r\nevil: 1"),
             ("x a", "b"),
@@ -756,10 +507,6 @@ mod tests {
         request
             .header("X-Key", Zeroizing::new("v".into()), true)
             .unwrap();
-        request.body = Zeroizing::new(b"{}".to_vec());
-        assert_eq!(
-            head(&request, None).as_str(),
-            "POST /v1 HTTP/1.1\r\nhost: example.com\r\nx-key: v\r\ncontent-length: 2\r\nconnection: close\r\n\r\n"
-        );
+        assert_eq!(request.headers.len(), 1);
     }
 }

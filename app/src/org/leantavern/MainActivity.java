@@ -23,6 +23,7 @@ import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
     static final String SCREENSHOTS = "security.screenshots";
+    static final String KEEP_AWAKE = "keep_awake";
 
     private FrameLayout host;
     private Vault vault;
@@ -166,6 +167,7 @@ public final class MainActivity extends Activity {
         shell = new Shell(this, app);
         show(shell.view());
         allowScreenshots(app.settings.flag(SCREENSHOTS, false));
+        keepAwake(app.settings.flag(KEEP_AWAKE, false));
     }
 
     /** Builds the main screen again from the app's state: for changes every view draws, like the icons. */
@@ -184,6 +186,7 @@ public final class MainActivity extends Activity {
     private void locked(String why) {
         shell = null;
         allowScreenshots(false);
+        keepAwake(false);
         if (why != null) {
             show(LockScreen.locked(this, why, this::unlock, this::erase));
             return;
@@ -215,10 +218,19 @@ public final class MainActivity extends Activity {
 
     /** Off by default (FLAG_SECURE), and always off while locked: the setting lives in the locked data. */
     void allowScreenshots(boolean on) {
+        windowFlag(WindowManager.LayoutParams.FLAG_SECURE, !on);
+    }
+
+    /** The screen stays on, so the phone doesn't lock and the data stays open; off while locked, as above. */
+    void keepAwake(boolean on) {
+        windowFlag(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON, on);
+    }
+
+    private void windowFlag(int flag, boolean on) {
         if (on) {
-            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            getWindow().addFlags(flag);
         } else {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            getWindow().clearFlags(flag);
         }
     }
 
