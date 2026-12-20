@@ -1,7 +1,9 @@
 //! Requests through smolrequest: HTTP/1.1, straight or through the proxy, over TLS 1.3 offering
-//! only what the security settings allow ([`TlsPolicy`]). Redirects aren't followed, so the checks
+//! only what the security settings allow ([`TlsPolicy`]), with ECH wherever the server publishes
+//! a config ([`dns`]). Redirects aren't followed, so the checks
 //! the API URL passed ([`endpoint`](crate::api::endpoint)) hold for every connection.
 
+mod dns;
 mod url;
 
 pub(crate) use url::{Host, Url};
@@ -197,8 +199,11 @@ impl Client {
         if let Some(roots) = roots {
             builder = builder.tls_certs_only(roots.iter().cloned());
         }
+        // A proxy resolves names itself (socks5h, HTTP CONNECT): .onion and .i2p stay with it.
         if let Some(proxy) = proxy {
             builder = builder.proxy(smolrequest::Proxy::all(proxy.as_str()).map_err(Error::Net)?);
+        } else {
+            builder = builder.dns_resolver(dns::Dns);
         }
         if let Host::Domain(name) = base.host()
             && !pinned.is_empty()
@@ -508,5 +513,18 @@ mod tests {
             .header("X-Key", Zeroizing::new("v".into()), true)
             .unwrap();
         assert_eq!(request.headers.len(), 1);
+    }
+
+    /// Cloudflare's trace page says whether the hello it got was encrypted.
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn offers_ech_where_dns_publishes_it() {
+        let url = Url::parse("https://crypto.cloudflare.com/cdn-cgi/trace").unwrap();
+        let client = Client::new(&url, TlsPolicy::default(), None, None, &[]).unwrap();
+        let mut response = client.send(&Request::new(Method::GET, url)).await.unwrap();
+        let mut body = Vec::new();
+        while response.chunk(&mut body).await.unwrap() {}
+        let trace = String::from_utf8(body).unwrap();
+        assert!(trace.lines().any(|l| l == "sni=encrypted"), "{trace}");
     }
 }

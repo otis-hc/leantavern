@@ -468,7 +468,8 @@ final class App {
 
     void deleteChat(long id, Runnable done) {
         call("chats.delete", args("id", id), r -> {
-            if (id == chatId) closeChat();
+            // The character stays open, in its latest chat (a new one when this was the last).
+            if (id == chatId && character != null) open(character.id());
             done.run();
         });
     }

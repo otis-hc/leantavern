@@ -410,7 +410,7 @@ final class Shell {
         if (character != shownCharacter) {
             shownCharacter = character;
             Panel characters = panels[Drawer.CHARACTERS.ordinal()];
-            if (characters instanceof CharactersPanel p) p.refresh();
+            if (characters instanceof CharactersPanel p) p.chatChanged();
             // Its pin menu names the open character.
             refreshAiConfig();
         }

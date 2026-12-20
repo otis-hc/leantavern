@@ -221,6 +221,10 @@ const fn tls_text(e: &rustls::Error) -> &'static str {
             "The server only offers TLS 1.2 or older, and the app only connects with TLS 1.3. No \
              setting changes this: tell whoever runs the server."
         }
+        rustls::Error::PeerIncompatible(P::ServerRejectedEncryptedClientHello(_)) => {
+            "The server turned down the encrypted hello its own DNS records offer, most likely \
+             because its keys just changed. Try again in a few minutes."
+        }
         rustls::Error::AlertReceived(_) | rustls::Error::PeerIncompatible(_) => {
             "The server refused the secure connection. Check the API URL; the server may not \
              support current TLS."

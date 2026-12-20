@@ -62,6 +62,12 @@ final class CharactersPanel implements Shell.Panel {
         return true;
     }
 
+    /** A chat opened for another character, or closed: its card, or the list. A new card's draft stays. */
+    void chatChanged() {
+        if (shown != 0) editing = shell.app.character != null;
+        refresh();
+    }
+
     /** Follows the app: the list when it changes, the editor when another card opens. */
     void refresh() {
         Model.Character ch = shell.app.character;
