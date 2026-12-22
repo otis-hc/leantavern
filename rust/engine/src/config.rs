@@ -16,8 +16,9 @@ pub(crate) const SETTINGS: &str = "settings";
 /// The reasoning field a server last replied with: `{"url": ..., "field": ...}`. Learned by the
 /// engine, so it lives apart from the app's settings.
 pub(crate) const REASONING_FIELD: &str = "api.reasoning_field";
-/// Connection profiles: `[{id, name, url, model, include_body, exclude_body, include_headers,
-/// keys: [{id, label}], key}]`, each key's value kept as the secret `api.key.<id>` ([`key_secret`]).
+/// Connection profiles: `[{id, name, url, model, saved_models, include_body, exclude_body,
+/// include_headers, keys: [{id, label}], key}]`, each key's value kept as the secret
+/// `api.key.<id>` ([`key_secret`]).
 const PROFILES: &str = "api.profiles";
 /// The selected profile's id.
 const PROFILE: &str = "api.profile";

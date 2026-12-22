@@ -37,6 +37,11 @@ final class ApiPanel implements Shell.Panel {
     private Settings fields;
     private EditText newKey;
     private EditText model;
+    /** Saves or forgets the typed model; lit while it's saved. */
+    private TextView star;
+    /** The saved models as chips, a tap away. */
+    private Flow saved;
+    private TextView savedHint;
     /** The server's models that match what's typed, under the model field while it has focus. */
     private LinearLayout suggestions;
     private EditText proxyAddress;
@@ -77,14 +82,23 @@ final class ApiPanel implements Shell.Panel {
         s.add(newKeyRow(c), Ui.poleMargins(c));
         s.note("Optional for local servers.");
         s.h4("Model");
-        model = s.input("model", "Model ID (optional)");
+        model = s.bind(Ui.textPole(c, "Model ID (optional)", 1), "model");
+        star = Ui.toolButton(c, Icon.STAR, "Save model", this::toggleSaved);
+        s.add(withButton(c, model, star), Ui.poleMargins(c));
         suggestions = Ui.column(c);
         suggestions.setBackground(Ui.box(c, Fluff.BLUR_TINT, 5));
         suggestions.setVisibility(View.GONE);
         s.add(suggestions, Ui.margins(c, Ui.fill(), 0, 0, 0, 5));
-        model.addTextChangedListener(Ui.onText(t -> suggest()));
+        saved = new Flow(c);
+        s.add(saved, Ui.margins(c, Ui.fill(), 0, 0, 0, 4));
+        savedHint = s.note("Star a model to switch to it with a tap, here or from the chat menu.");
+        model.addTextChangedListener(Ui.onText(t -> {
+            suggest();
+            showSaved();
+        }));
         // Later: a tap on a suggestion takes the focus first, and hiding the list then would drop the tap.
         model.setOnFocusChangeListener((v, focused) -> model.post(this::suggest));
+        showSaved();
         s.buttons(Ui.menuButton(c, Icon.SLIDERS, "Additional Parameters", this::additional));
         f.add(s.view());
 
@@ -151,6 +165,9 @@ final class ApiPanel implements Shell.Panel {
                 app.connecting ? "Connecting..." : app.connected ? "Reconnect" : "Connect"));
         connect.setEnabled(!app.connecting);
         connect.setAlpha(app.connecting ? 0.5f : 1);
+        // A model picked from the chat menu.
+        String chosen = profile.optString("model");
+        if (!chosen.equals(model.getText().toString())) model.setText(chosen);
         model.setHint(n == 0 ? "Model ID (optional)" : "Model ID: type to search " + n + " models");
         suggest();
     }
@@ -245,7 +262,7 @@ final class ApiPanel implements Shell.Panel {
     private View newKeyRow(android.content.Context c) {
         newKey = passwordField(c);
         newKey.setHint(keys().length() == 0 ? "Paste a key" : "Paste another key");
-        return withButton(c, newKey, Icon.PLUS, "Add key", () -> addKey(null));
+        return withButton(c, newKey, Ui.toolButton(c, Icon.PLUS, "Add key", () -> addKey(null)));
     }
 
     private void useKey(String id, boolean changed) {
@@ -361,6 +378,60 @@ final class ApiPanel implements Shell.Panel {
         suggestions.setVisibility(View.VISIBLE);
     }
 
+    // --- Saved models ---
+
+    private void showSaved() {
+        var c = shell.c;
+        String typed = model.getText().toString().trim();
+        List<String> list = App.savedModels(profile);
+        boolean starred = list.contains(typed);
+        star.setTextColor(starred ? Fluff.GOLDEN : Fluff.BODY);
+        Ui.named(star, starred ? "Forget model" : "Save model");
+        star.setEnabled(!typed.isEmpty());
+        star.setAlpha(typed.isEmpty() ? 0.5f : 1);
+        saved.removeAllViews();
+        for (String m : list) saved.addView(savedChip(c, m, m.equals(typed)));
+        saved.setVisibility(list.isEmpty() ? View.GONE : View.VISIBLE);
+        savedHint.setVisibility(list.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
+    /**
+     * Tap to use. The one in use is outlined, with no remove button: the lit star forgets it. A long
+     * name is shortened (its weight) rather than pushing the remove button out.
+     */
+    private View savedChip(android.content.Context c, String m, boolean current) {
+        LinearLayout chip = Ui.row(c);
+        chip.setBackground(current ? Ui.chosenBox(c) : Ui.box(c, Fluff.BLUR_TINT, 5));
+        TextView name = Ui.oneLine(Ui.text(c, m, Fluff.FONT * 0.9f, current ? Fluff.GOLDEN : Fluff.BODY));
+        name.setPadding(Ui.dp(c, 10), Ui.dp(c, 6), Ui.dp(c, current ? 10 : 4), Ui.dp(c, 6));
+        chip.addView(Ui.clickable(name, () -> {
+            model.setText(m);
+            model.clearFocus();
+        }), Ui.weight(1));
+        if (!current) {
+            TextView remove = Ui.named(Ui.icon(c, Icon.XMARK, Fluff.FONT * 0.75f, Fluff.BODY), "Forget " + m);
+            remove.setPadding(Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 10), Ui.dp(c, 6));
+            chip.addView(Ui.clickable(Ui.dim(remove, 0.6f), () -> {
+                List<String> list = App.savedModels(profile);
+                list.remove(m);
+                setSaved(list);
+            }));
+        }
+        return chip;
+    }
+
+    private void toggleSaved() {
+        String typed = model.getText().toString().trim();
+        List<String> list = App.savedModels(profile);
+        if (!list.remove(typed)) list.add(typed);
+        setSaved(list);
+    }
+
+    private void setSaved(List<String> list) {
+        fields.put(App.SAVED_MODELS, new JSONArray(list));
+        showSaved();
+    }
+
     private static EditText passwordField(android.content.Context c) {
         EditText e = Ui.textPole(c, "", 1);
         e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -370,12 +441,10 @@ final class ApiPanel implements Shell.Panel {
     }
 
     /** A field and a button sharing one height. */
-    private static LinearLayout withButton(android.content.Context c, EditText field, char icon, String name,
-            Runnable action) {
+    private static LinearLayout withButton(android.content.Context c, EditText field, View button) {
         LinearLayout r = Ui.row(c);
         r.addView(field, new LinearLayout.LayoutParams(0, -1, 1));
-        r.addView(Ui.toolButton(c, icon, name, action),
-                Ui.margins(c, new LinearLayout.LayoutParams(-2, -1), 4, 0, 0, 0));
+        r.addView(button, Ui.margins(c, new LinearLayout.LayoutParams(-2, -1), 4, 0, 0, 0));
         return r;
     }
 

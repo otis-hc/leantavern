@@ -1239,12 +1239,14 @@ final class App {
     // --- API connections ---
 
     /**
-     * Connection profiles: {@code [{id, name, url, model, include_body, exclude_body, include_headers,
-     * keys: [{id, label}], key}]}. Each key's value lives in the core as the secret "api.key.<id>". AI
+     * Connection profiles: {@code [{id, name, url, model, saved_models, include_body, exclude_body,
+     * include_headers, keys: [{id, label}], key}]}. Each key's value lives in the core as the secret "api.key.<id>". AI
      * Response Configuration presets don't touch them, so either can change without the other.
      */
     static final String PROFILES = "api.profiles";
     private static final String PROFILE = "api.profile";
+    /** A profile's models kept to switch between with a tap. */
+    static final String SAVED_MODELS = "saved_models";
 
     JSONArray profiles() {
         return settings.array(PROFILES);
@@ -1275,7 +1277,7 @@ final class App {
         JSONObject p = new JSONObject();
         try {
             if (from != null) {
-                for (String k : new String[] {"url", "model", "include_body", "exclude_body", "include_headers"}) {
+                for (String k : new String[] {"url", "model", SAVED_MODELS, "include_body", "exclude_body", "include_headers"}) {
                     p.put(k, from.opt(k));
                 }
             }
@@ -1299,6 +1301,25 @@ final class App {
         disconnect();
         onConnection.run();
         if (hasApi()) connect();
+    }
+
+    static List<String> savedModels(JSONObject profile) {
+        return Model.strings(profile.optJSONArray(SAVED_MODELS));
+    }
+
+    /** Sets a profile's model, switching to the profile when it isn't the selected one. */
+    void useModel(JSONObject profile, String model) {
+        try {
+            profile.put("model", model);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        saveProfiles();
+        if (profile == profile()) {
+            onConnection.run();
+        } else {
+            selectProfile(profile.optString("id"));
+        }
     }
 
     /** Deletes a profile and its keys; the last one gives way to an empty one. */

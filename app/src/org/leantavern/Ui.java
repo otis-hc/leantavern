@@ -200,6 +200,13 @@ final class Ui {
         return d;
     }
 
+    /** A menu button's box outlined in gold: the chosen one of a few. */
+    static GradientDrawable chosenBox(Context c) {
+        GradientDrawable d = box(c, Fluff.BLUR_TINT, 5);
+        d.setStroke(Math.max(1, dp(c, 1)), Fluff.GOLDEN);
+        return d;
+    }
+
     /** The dark gradient bar with a hint of the quote color at its edge. */
     static GradientDrawable standout(Context c) {
         GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TR_BL,

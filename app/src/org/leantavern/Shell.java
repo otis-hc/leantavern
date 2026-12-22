@@ -16,6 +16,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.util.List;
 import java.util.function.Function;
 
 /**
@@ -357,32 +358,50 @@ final class Shell {
         if (app.settings.flag(Dice.ENABLED, false)) {
             option(menu, Icon.DICE_D20, "Roll " + Dice.name(app.settings), () -> Dice.show(this));
         }
-        if (app.profiles().length() > 1) {
-            option(menu, Icon.PLUG, "Connection: " + app.profile().optString("name"), this::switchConnection);
+        boolean manyProfiles = app.profiles().length() > 1;
+        if (manyProfiles || !App.savedModels(app.profile()).isEmpty()) {
+            String model = modelName(app.profile().optString("model"));
+            option(menu, Icon.PLUG, manyProfiles ? app.profile().optString("name") + " · " + model : model,
+                    this::switchConnection);
         }
         // Just above the send form, which grows with the text in it.
         int above = Math.max(form.getHeight(), Ui.dp(c, Fluff.FORM_BLOCK)) + Ui.dp(c, 2);
         root.showAt(menu, Gravity.START | Gravity.BOTTOM, Ui.dp(c, 2), above);
     }
 
-    /** The connection profiles, to switch to another without opening API Connections. */
-    private void switchConnection() {
+    /**
+     * Each connection's saved models, and the model it's set to, to switch without opening API
+     * Connections. Grouped under the connections' names when there's more than one.
+     */
+    void switchConnection() {
         LinearLayout list = Ui.column(c);
         org.json.JSONArray all = app.profiles();
         for (int i = 0; i < all.length(); i++) {
             org.json.JSONObject p = all.optJSONObject(i);
-            boolean current = p == app.profile();
-            android.text.SpannableString model = new android.text.SpannableString(p.optString("model").trim());
-            model.setSpan(new android.text.style.ForegroundColorSpan(Fluff.EM), 0, model.length(), 0);
-            CharSequence label = android.text.TextUtils.concat(p.optString("name"), "  ", model);
-            TextView item = Ui.menuButton(c, current ? Icon.CHECK : Icon.PLUG, label, () -> {
-                root.dismiss();
-                if (!current) app.selectProfile(p.optString("id"));
-            });
-            item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            list.addView(item, Ui.margins(c, Ui.fill(), 0, 3, 0, 3));
+            if (all.length() > 1) list.addView(Ui.h4(c, p.optString("name")), Ui.margins(c, Ui.fill(), 2, i == 0 ? 0 : 6, 0, 0));
+            String set = p.optString("model").trim();
+            List<String> models = App.savedModels(p);
+            if (!models.contains(set)) models.add(0, set);
+            for (String m : models) {
+                boolean current = p == app.profile() && m.equals(set);
+                TextView item = Ui.oneLine(Ui.menuButton(c, (char) 0, modelName(m), () -> {
+                    root.dismiss();
+                    if (!current) app.useModel(p, m);
+                }));
+                item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                item.setPadding(Ui.dp(c, 10), Ui.dp(c, 6), Ui.dp(c, 10), Ui.dp(c, 6));
+                if (current) {
+                    item.setBackground(Ui.chosenBox(c));
+                    item.setTextColor(Fluff.GOLDEN);
+                }
+                list.addView(item, Ui.margins(c, Ui.fill(), 0, 3, 0, 3));
+            }
         }
-        root.show(Popups.frame(this, "Switch connection", list), false);
+        root.show(Popups.frame(this, "Switch model", list), false);
+    }
+
+    private static String modelName(String model) {
+        return model.isBlank() ? "Server's default model" : model.trim();
     }
 
     private void option(LinearLayout menu, char glyph, String label, Runnable action) {

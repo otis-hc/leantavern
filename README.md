@@ -6,6 +6,8 @@ interface is drawn with plain Android views.
 
 - **Android 11+ (API 30), arm64**
 - **Any OpenAI-compatible server**: hosted APIs, or a backend on the phone or your local network
+- **Saved models**: star the models you use on each connection (API Connection → Model), then
+  switch between them with a tap, there or from the chat menu
 - **Encrypted at rest**, with the key held by the Android Keystore
 - **Encrypted Client Hello** wherever the server publishes it, found over DNSCrypt, so the network
   doesn't see which server you talk to

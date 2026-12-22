@@ -40,7 +40,8 @@ public final class PreviewScreens {
         return List.of("chat", "ai-config", "api", "formatting", "world-info", "user-settings", "images",
                 "extensions", "persona", "persona-grid", "characters", "characters-grid", "character-edit", "options", "advanced-definitions", "about",
                 "welcome", "world-info-entry", "welcome-empty", "chat-edit", "chat-greeting", "locked", "locked-error",
-                "erase", "chat-markdown", "chat-themed", "color-picker");
+                "erase", "chat-markdown", "chat-themed", "color-picker",
+                "switch-model");
     }
 
     public static View build(String screen, Context c) throws JSONException {
@@ -140,6 +141,8 @@ public final class PreviewScreens {
             case "api" -> {
                 app.settings.put("proxy.enabled", true);
                 app.settings.put("proxy.address", "socks5://127.0.0.1:9050");
+                app.profile().put("model", "deepseek-chat").put(App.SAVED_MODELS, new org.json.JSONArray()
+                        .put("deepseek-chat").put("deepseek-reasoner").put("accounts/fireworks/models/llama-v3p1-405b-instruct-long-context"));
                 shell.show(Shell.Drawer.API);
             }
             case "formatting" -> shell.show(Shell.Drawer.FORMATTING);
@@ -175,6 +178,13 @@ public final class PreviewScreens {
             }
             case "character-edit" -> shell.show(Shell.Drawer.CHARACTERS);
             case "options" -> shell.options();
+            case "switch-model" -> {
+                app.profile().put("model", "deepseek-chat").put(App.SAVED_MODELS, new org.json.JSONArray()
+                        .put("deepseek-chat").put("deepseek-reasoner"));
+                app.addProfile("Local");
+                app.profile().put("model", "qwen3-8b");
+                shell.switchConnection();
+            }
             case "advanced-definitions" -> Popups.advancedDefinitions(shell, new Settings(card, null));
             case "about" -> About.show(shell);
             case "color-picker" -> ColorPicker.show(shell, Fluff.QUOTES, () -> {});
