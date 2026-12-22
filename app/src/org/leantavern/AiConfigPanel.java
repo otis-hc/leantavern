@@ -46,8 +46,12 @@ final class AiConfigPanel implements Shell.Panel {
         Form f = new Form(shell.c, settings);
         presets(f);
         build(f);
+        // A preset switch or pin keeps the panel where it was scrolled to.
+        int y = root.getChildCount() > 0 ? root.getChildAt(0).getScrollY() : 0;
+        View scroll = f.scroll();
         root.removeAllViews();
-        root.addView(f.scroll(), new FrameLayout.LayoutParams(-1, -1));
+        root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        scroll.post(() -> scroll.scrollTo(0, y));
     }
 
     // --- Presets ---

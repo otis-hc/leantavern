@@ -2,6 +2,7 @@ package org.leantavern;
 
 import android.content.Context;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -69,11 +70,15 @@ final class Select extends FrameLayout {
         if (overlay == null || options.isEmpty()) return;
         Context c = getContext();
         LinearLayout list = Ui.column(c);
+        View chosen = null;
         for (int i = 0; i < options.size(); i++) {
             int index = i;
             TextView item = Ui.body(c, options.get(i));
             item.setPadding(Ui.dp(c, 8), Ui.dp(c, 8), Ui.dp(c, 8), Ui.dp(c, 8));
-            if (i == selected) item.setBackgroundColor(Fluff.WHITE30);
+            if (i == selected) {
+                item.setBackgroundColor(Fluff.WHITE30);
+                chosen = item;
+            }
             Ui.clickable(item, () -> {
                 overlay.dismiss();
                 select(index, true);
@@ -87,5 +92,8 @@ final class Select extends FrameLayout {
         // Highlighted first and last rows keep the rounded corners.
         scroll.setClipToOutline(true);
         overlay.showUnder(scroll, this);
+        // A long list opens on the chosen option, not its top.
+        View at = chosen;
+        if (at != null) scroll.post(() -> scroll.scrollTo(0, at.getTop() - (scroll.getHeight() - at.getHeight()) / 2));
     }
 }

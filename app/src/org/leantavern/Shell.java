@@ -73,6 +73,7 @@ final class Shell {
     private static final long TOAST_MAX_MS = 15000;
     private static final long TOAST_MS_PER_CHAR = 60;
     private static final long TOAST_FADE_MS = 250;
+    private static final int MAX_TOASTS = 3;
 
     final Context c;
     final App app;
@@ -128,6 +129,7 @@ final class Shell {
 
         toasts = Ui.column(c);
         root.addView(toasts, Ui.margins(c, Ui.frame(-1, -2, Gravity.TOP), 10, Fluff.TOP_BAR + 8, 10, 0));
+        root.pin(toasts);
 
         app.onChat = this::chatChanged;
         app.onCharacters = this::charactersChanged;
@@ -136,6 +138,7 @@ final class Shell {
             chat.repliesChanged();
             onChatsShown.run();
         };
+        app.onMessage = chat::messageChanged;
         app.onTail = () -> {
             chat.refreshTail();
             updateSendButton();
@@ -360,9 +363,8 @@ final class Shell {
         }
         boolean manyProfiles = app.profiles().length() > 1;
         if (manyProfiles || !App.savedModels(app.profile()).isEmpty()) {
-            String model = modelName(app.profile().optString("model"));
-            option(menu, Icon.PLUG, manyProfiles ? app.profile().optString("name") + " · " + model : model,
-                    this::switchConnection);
+            option(menu, Icon.PLUG, manyProfiles ? app.profile().optString("name")
+                    : modelName(app.profile().optString("model")), this::switchConnection);
         }
         // Just above the send form, which grows with the text in it.
         int above = Math.max(form.getHeight(), Ui.dp(c, Fluff.FORM_BLOCK)) + Ui.dp(c, 2);
@@ -397,7 +399,7 @@ final class Shell {
                 list.addView(item, Ui.margins(c, Ui.fill(), 0, 3, 0, 3));
             }
         }
-        root.show(Popups.frame(this, "Switch model", list), false);
+        root.show(Popups.frame(this, "Switch model", list), true);
     }
 
     private static String modelName(String model) {
@@ -479,6 +481,8 @@ final class Shell {
         bg.setColor(color);
         bg.setCornerRadius(Ui.dp(c, 6));
         t.setBackground(bg);
+        // Repeated taps (Copy) don't stack toasts down the screen.
+        while (toasts.getChildCount() >= MAX_TOASTS) toasts.removeViewAt(0);
         toasts.addView(t, Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
         Anim.fadeIn(t, TOAST_FADE_MS);
         Runnable hide = () -> {

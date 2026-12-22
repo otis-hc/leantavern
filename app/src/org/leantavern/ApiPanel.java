@@ -365,6 +365,7 @@ final class ApiPanel implements Shell.Panel {
             Ui.clickable(item, () -> {
                 model.setText(m);
                 model.setSelection(model.length());
+                Ui.hideKeyboard(model);
                 model.clearFocus();
             });
             suggestions.addView(item, Ui.fill());
@@ -406,6 +407,7 @@ final class ApiPanel implements Shell.Panel {
         name.setPadding(Ui.dp(c, 10), Ui.dp(c, 6), Ui.dp(c, current ? 10 : 4), Ui.dp(c, 6));
         chip.addView(Ui.clickable(name, () -> {
             model.setText(m);
+            Ui.hideKeyboard(model);
             model.clearFocus();
         }), Ui.weight(1));
         if (!current) {
@@ -465,7 +467,7 @@ final class ApiPanel implements Shell.Panel {
         done.setGravity(Gravity.CENTER);
         done.addView(Ui.menuButton(f.c, (char) 0, "Close", shell.root::dismiss), Ui.margins(f.c, Ui.wrap(), 0, 5, 0, 5));
         f.add(done);
-        shell.root.show(Popups.frame(shell, "Additional Parameters", f.view()), false);
+        shell.root.show(Popups.frame(shell, "Additional Parameters", f.view()), true);
     }
 
     /** A connection field: changing it drops the connection until the next check. */

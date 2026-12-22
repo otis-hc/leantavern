@@ -137,6 +137,10 @@ final class LoreEntry {
         return (long) entry.number("id", 0);
     }
 
+    boolean isOpen() {
+        return open;
+    }
+
     JSONObject json() {
         return entry.copy();
     }

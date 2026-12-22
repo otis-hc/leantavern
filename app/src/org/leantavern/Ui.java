@@ -261,7 +261,10 @@ final class Ui {
         LinearLayout item = row(c);
         item.setPadding(dp(c, 8), dp(c, 8), dp(c, 14), dp(c, 8));
         item.addView(icon(c, glyph, Fluff.FONT * 1.1f, Fluff.BODY), new LinearLayout.LayoutParams(dp(c, 20), -2));
-        item.addView(text(c, label, Fluff.FONT * 1.05f, Fluff.BODY), margins(c, wrap(), 10, 0, 0, 0));
+        TextView text = oneLine(text(c, label, Fluff.FONT * 1.05f, Fluff.BODY));
+        // A long user-given label (a connection's or dice's name) doesn't widen the whole menu.
+        text.setMaxWidth(dp(c, 220));
+        item.addView(text, margins(c, wrap(), 10, 0, 0, 0));
         return clickable(item, onClick);
     }
 

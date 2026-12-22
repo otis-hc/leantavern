@@ -161,7 +161,12 @@ final class Tags {
         tools.addView(Ui.menuButton(c, Icon.PLUS, "Create", () -> Popups.fields(shell, "Create Tag",
                 List.of("Tag name:"), List.of(""), v -> {
                     List<Tag> tags = all(app);
-                    for (Tag t : tags) if (t.name().equals(v.get(0))) return;
+                    for (Tag t : tags) {
+                        if (t.name().equals(v.get(0))) {
+                            shell.error("The tag " + t.name() + " already exists.");
+                            return;
+                        }
+                    }
                     tags.add(Tag.named(v.get(0)));
                     save(app, tags);
                     fill[0].run();

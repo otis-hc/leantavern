@@ -233,10 +233,12 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         LinearLayout bar = Ui.row(c);
         EditText find = Ui.textPole(c, "Search titles, keys, content...", 1);
         find.setText(search);
+        Runnable show = this::showEntries;
         find.addTextChangedListener(Ui.onText(text -> {
             search = text;
             page = 0;
-            showEntries();
+            find.removeCallbacks(show);
+            find.postDelayed(show, CharactersPanel.SEARCH_DELAY_MS);
         }));
         bar.addView(find, new LinearLayout.LayoutParams(0, -1, 1));
         Select sort = new Select(c, SORTS, Math.max(0, SORTS.indexOf(app.settings.string("world_info.sort", "Priority"))));
@@ -322,6 +324,9 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         var c = shell.c;
         list.removeAllViews();
         pager.removeAllViews();
+        // Entries still listed after a reload (one deleted or moved, a search) stay as they were.
+        java.util.Set<Long> open = new java.util.HashSet<>();
+        for (LoreEntry e : shown) if (e.isOpen()) open.add(e.id());
         shown.clear();
         if (editing == 0) return;
         List<JSONObject> all = sorted();
@@ -332,6 +337,7 @@ final class WorldInfoPanel implements Shell.Panel, LoreEntry.Host {
         boolean custom = app.settings.string("world_info.sort", "Priority").equals("Custom");
         for (JSONObject json : slice) {
             LoreEntry e = new LoreEntry(shell, json, this);
+            if (open.contains(e.id())) e.setOpen(true);
             e.grip.setVisibility(custom ? View.VISIBLE : View.GONE);
             if (custom) Drag.reorder(e.grip, e.view, list, () -> saveCustomOrder(all, slice));
             shown.add(e);

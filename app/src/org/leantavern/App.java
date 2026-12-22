@@ -110,6 +110,8 @@ final class App {
     Runnable onStream = () -> {};
     /** A reply started or finished in the open chat: only the end of the chat changed. */
     Runnable onTail = () -> {};
+    /** One message of the open chat changed in place, by its index in {@link #chat}. */
+    java.util.function.IntConsumer onMessage = i -> {};
     Runnable onConnection = () -> {};
     /** A generation ended, in any chat. */
     Runnable onIdle = () -> {};
@@ -140,6 +142,7 @@ final class App {
     void detach() {
         onChat = onCharacters = onPersonas = onLorebooks = onStream = onTail = onConnection = onPreset = onReplies
                 = () -> {};
+        onMessage = i -> {};
         render = Render.PLAIN;
         onError = onInfo = onWarning = m -> {};
         onChoosePersona = (list, pick) -> {};
@@ -313,16 +316,32 @@ final class App {
             long saved = Long.parseLong(id);
             loadCharacters();
             if (character != null && character.id() == saved) {
+                Model.Character before = character;
                 try {
-                    character = Model.Character.of(new JSONObject(card.toString()).put("id", saved));
+                    // The avatar is the open one's: an editor's card may predate an upload or removal.
+                    character = new Model.Character(saved, before.avatar(),
+                            new JSONObject(card.toString()).put("id", saved));
                 } catch (JSONException e) {
                     throw new IllegalStateException(e);
                 }
-                // Untouched chats may have new greetings now.
-                reloadChat();
+                boolean renamed = !character.name().equals(before.name());
+                // The core gives an untouched chat (its greeting alone) the card's new greetings; other
+                // edits leave the chat as it is, so typing in the editor doesn't reload it each pause.
+                boolean untouched = chat.isEmpty() || onlyGreeting();
+                if (untouched && (renamed || greetingsChanged(before.data(), character.data()))) {
+                    reloadChat();
+                } else if (renamed) {
+                    onChat.run();
+                }
             }
             if (done != null) done.accept(saved);
         });
+    }
+
+    private static boolean greetingsChanged(JSONObject a, JSONObject b) {
+        return !a.optString("first_mes").equals(b.optString("first_mes"))
+                || !Model.strings(a.optJSONArray("alternate_greetings"))
+                        .equals(Model.strings(b.optJSONArray("alternate_greetings")));
     }
 
     void deleteCharacter(long id) {
@@ -547,7 +566,8 @@ final class App {
                 return;
             }
         }
-        call("messages.swipe", args("id", last.id(), "swipe_id", next), m -> reloadChat(), failed);
+        long in = chatId;
+        call("messages.swipe", args("id", last.id(), "swipe_id", next), m -> changed(in, m), failed);
     }
 
     void regenerate() {
@@ -571,7 +591,8 @@ final class App {
     }
 
     void editMessage(long id, String text) {
-        call("messages.edit", args("id", id, "text", text), m -> reloadChat());
+        long in = chatId;
+        call("messages.edit", args("id", id, "text", text), m -> changed(in, m));
     }
 
     /** Moves a message one place; {@code moved} gets the id it now has, before the chat reloads. */
@@ -587,12 +608,37 @@ final class App {
     }
 
     void deleteSwipe(long id, int swipeId) {
-        call("messages.delete_swipe", args("id", id, "swipe_id", swipeId), m -> reloadChat());
+        long in = chatId;
+        call("messages.delete_swipe", args("id", id, "swipe_id", swipeId), m -> changed(in, m));
     }
 
     /** Hidden messages stay in the chat but are left out of the prompt. */
     void hideMessage(long id, boolean hidden) {
-        call("messages.hide", args("id", id, "hidden", hidden), m -> reloadChat());
+        long in = chatId;
+        call("messages.hide", args("id", id, "hidden", hidden), m -> changed(in, m));
+    }
+
+    /**
+     * Puts a message the core changed and sent back in place of the loaded one, so only its row is
+     * built again instead of the whole chat; {@code in}: the chat it was changed in.
+     */
+    private void changed(long in, String json) {
+        if (in != chatId) return;
+        Model.Message m;
+        try {
+            m = Model.Message.of(new JSONObject(json));
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        for (int i = 0; i < chat.size(); i++) {
+            if (chat.get(i).id() != m.id()) continue;
+            List<Model.Message> out = new ArrayList<>(chat);
+            out.set(i, m);
+            chat = out;
+            onMessage.accept(i);
+            return;
+        }
+        reloadChat();
     }
 
     /** Opens a new chat holding a copy of this one up to the message. */

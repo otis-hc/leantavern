@@ -84,22 +84,28 @@ final class Popups {
         EditText search = ChatSearch.field(shell, ch.id(), list, showAll);
         body.addView(search, Ui.margins(c, Ui.fill(), 0, 4, 0, 4));
         body.addView(list, Ui.fill());
-        Runnable load = () -> shell.app.chats(chats -> {
+        Runnable[] load = new Runnable[1];
+        // A deleted chat leaves the list where it is, search results too, instead of the popup reopening.
+        Consumer<View> deleted = entry -> {
+            list.removeView(entry);
+            load[0].run();
+        };
+        load[0] = () -> shell.app.chats(chats -> {
             all.clear();
-            for (Model.Chat chat : chats) all.add(chatEntry(shell, chat, ch.name()));
+            for (Model.Chat chat : chats) all.add(chatEntry(shell, chat, ch.name(), deleted));
             if (!search.getText().toString().isBlank()) return;
             list.removeAllViews();
             showAll.run();
         });
-        load.run();
+        load[0].run();
         // Replies starting and ending show while it's open.
         shell.onChatsShown = () -> {
-            if (list.isAttachedToWindow()) load.run();
+            if (list.isAttachedToWindow()) load[0].run();
         };
         shell.root.show(frame(shell, "Chat History: " + ch.name(), body), true);
     }
 
-    private static View chatEntry(Shell shell, Model.Chat chat, String who) {
+    private static View chatEntry(Shell shell, Model.Chat chat, String who, Consumer<View> deleted) {
         var c = shell.c;
         LinearLayout block = Ui.column(c);
         block.setBackground(Ui.box(c, chat.id() == shell.app.chatId ? Fluff.WHITE30 : Fluff.BLACK30, 10));
@@ -112,10 +118,7 @@ final class Popups {
         }
         head.addView(Ui.small(c, chat.messages() + " 💬"), Ui.margins(c, Ui.wrap(), 6, 0, 6, 0));
         head.addView(Ui.iconButton(c, Icon.SKULL, 14, "Delete chat", () -> confirm(shell, "Delete this chat?", "Delete",
-                () -> shell.app.deleteChat(chat.id(), () -> {
-                    shell.root.dismiss();
-                    chatHistory(shell);
-                }))));
+                () -> shell.app.deleteChat(chat.id(), () -> deleted.accept(block)))));
         block.addView(head, Ui.fill());
         TextView preview = Ui.text(c, ChatView.excerpt(shell.app, chat, who),
                 Fluff.FONT * 0.85f, Fluff.EM);
@@ -160,7 +163,7 @@ final class Popups {
         done.addView(Ui.menuButton(f.c, (char) 0, "Close", shell.root::dismiss), Ui.margins(f.c, Ui.wrap(), 0, 5, 0, 5));
         f.add(done);
         String name = card.string("name", "New character");
-        shell.root.show(frame(shell, name + " - Advanced Definitions", f.view()), false);
+        shell.root.show(frame(shell, name + " - Advanced Definitions", f.view()), true);
     }
 
     /** "Character's Note": text put into the chat at a depth, as a system, user or assistant message. */
@@ -248,7 +251,7 @@ final class Popups {
             body.addView(add, Ui.fill());
         };
         fill[0].run();
-        shell.root.show(frame(shell, "Alternate Greetings", body), false);
+        shell.root.show(frame(shell, "Alternate Greetings", body), true);
     }
 
     /** "Link to World Info": the lorebook the character always brings into its chats. */
@@ -348,7 +351,7 @@ final class Popups {
                 Ui.buttonMargins(c));
         body.addView(buttons, Ui.margins(c, Ui.fill(), 0, 0, 0, 6));
         body.addView(view, Ui.fill());
-        shell.root.show(frame(shell, "Debug Log", body), false);
+        shell.root.show(frame(shell, "Debug Log", body), true);
         load.run();
     }
 
@@ -370,12 +373,19 @@ final class Popups {
      */
     static void fields(Shell shell, String title, List<String> labels, List<String> values,
             Consumer<List<String>> done) {
+        fields(shell, title, labels, values, android.text.InputType.TYPE_CLASS_TEXT, done);
+    }
+
+    /** {@link #fields}, typed as {@code inputType} (the number pad for numbers). */
+    static void fields(Shell shell, String title, List<String> labels, List<String> values, int inputType,
+            Consumer<List<String>> done) {
         var c = shell.c;
         LinearLayout body = Ui.column(c);
         List<EditText> inputs = new java.util.ArrayList<>();
         for (int i = 0; i < labels.size(); i++) {
             body.addView(Ui.small(c, labels.get(i)), Ui.margins(c, Ui.fill(), 0, i == 0 ? 0 : 6, 0, 0));
             EditText e = Ui.textPole(c, "", 1);
+            e.setInputType(inputType);
             e.setText(values.get(i));
             inputs.add(e);
             body.addView(e, Ui.poleMargins(c));

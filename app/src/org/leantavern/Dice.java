@@ -60,12 +60,17 @@ final class Dice {
 
         String name = count + "d" + sides;
         int[][] shown = {null};
+        // A second throw mid-tumble would land the dice on one roll and report the other.
+        boolean[] rolling = {false};
         LinearLayout buttons = Ui.row(c);
         buttons.setGravity(Gravity.CENTER);
         Runnable roll = () -> {
+            if (rolling[0]) return;
+            rolling[0] = true;
             shown[0] = null;
             total.setText(" ");
             throwDice(shell, dice, rolls -> {
+                rolling[0] = false;
                 shown[0] = rolls;
                 total.setText(summary(rolls, sides));
             });
@@ -77,7 +82,7 @@ final class Dice {
             shell.insert(describe(name, shown[0]));
         }), Ui.buttonMargins(c));
         body.addView(buttons, Ui.fill());
-        shell.root.show(Popups.frame(shell, "Roll " + name, body), false);
+        shell.root.show(Popups.frame(shell, "Roll " + name, body), true);
         roll.run();
     }
 

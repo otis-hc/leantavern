@@ -234,6 +234,12 @@ final class ChatView extends ScrollView {
     }
 
     private void refresh(boolean toBottom) {
+        if (editField != null) {
+            draftStart = editField.getSelectionStart();
+            draftEnd = editField.getSelectionEnd();
+            draftFocused = editField.hasFocus();
+            editField = null;
+        }
         if (editingId != 0 && (app.character == null || editing() == null)) editingId = 0;
         List<Model.Message> shown = app.character == null ? List.of() : app.visible();
         boolean down = toBottom && anchor < 0 && (atBottom() || shown.size() != shownCount);
@@ -321,6 +327,31 @@ final class ChatView extends ScrollView {
         follow = down;
         // A reply starting shows its place; one done stays where it's read from, unless the chat follows replies.
         toEnd = down && (following() || app.writingHere());
+    }
+
+    /**
+     * One message changed (swiped, edited, hidden): its row alone is built again. The last one's
+     * row also carries the swipes, so it goes through {@link #refreshTail}.
+     */
+    void messageChanged(int index) {
+        List<Model.Message> shown = app.character == null ? List.of() : app.visible();
+        int at = firstRow + index;
+        boolean same = index < shown.size() && index < app.chat.size()
+                && shown.get(index).id() == app.chat.get(index).id();
+        if (index >= shownCount - 1) {
+            // Held at the end, it stays there as a swipe of another length takes the reply's place.
+            boolean down = follow || atBottom();
+            refreshTail();
+            if (down && editingId == 0) toEnd = true;
+        } else if (editingId != 0 || !same || shown.size() != shownCount || at >= list.getChildCount()) {
+            refresh();
+        } else {
+            boolean down = atBottom();
+            closeActions();
+            list.removeViewAt(at);
+            list.addView(message(shown.get(index), false, false), at, Ui.fill());
+            toEnd = down;
+        }
     }
 
     /** Whether the chat keeps the end of a reply in view as it's written. */
@@ -839,6 +870,10 @@ final class ChatView extends ScrollView {
     /** The message being edited (0: none) and its unsaved text, which survives a rebuild. */
     private long editingId;
     private String draft;
+    /** The edit box on screen, and its cursor and focus as the chat is built again around it (a reply ending). */
+    private android.widget.EditText editField;
+    private int draftStart, draftEnd;
+    private boolean draftFocused;
     /** Messages shown, and the list index of the first one's row. */
     private int shownCount;
     private int firstRow;
@@ -847,6 +882,9 @@ final class ChatView extends ScrollView {
         if (editingId != 0 && editingId != m.id()) save();
         editingId = m.id();
         draft = m.text();
+        editField = null;
+        draftStart = draftEnd = draft.length();
+        draftFocused = true;
         refresh(false);
     }
 
@@ -887,7 +925,7 @@ final class ChatView extends ScrollView {
         return null;
     }
 
-    /** The edit box: grows with its text, the keyboard up and the cursor at the end. */
+    /** The edit box: grows with its text; opened with the keyboard up and the cursor at the end. */
     private View editor() {
         Context c = getContext();
         android.widget.EditText field = Ui.textPole(c, "", 2);
@@ -897,11 +935,17 @@ final class ChatView extends ScrollView {
         field.setLineSpacing(0, 1.13f);
         field.setText(draft);
         field.addTextChangedListener(Ui.onText(text -> draft = text));
-        post(() -> {
-            field.requestFocus();
-            field.setSelection(field.length());
-            Ui.showKeyboard(field);
-        });
+        int start = Math.min(draftStart, field.length()), end = Math.min(draftEnd, field.length());
+        field.setSelection(Math.max(0, start), Math.max(0, end));
+        // Built again after the keyboard was put away: it stays away.
+        if (draftFocused) {
+            post(() -> {
+                field.requestFocus();
+                field.setSelection(Math.max(0, start), Math.max(0, end));
+                Ui.showKeyboard(field);
+            });
+        }
+        editField = field;
         return field;
     }
 
@@ -966,12 +1010,12 @@ final class ChatView extends ScrollView {
         name.setTextSize(Fluff.FONT * 1.3f);
         title.addView(name, Ui.margins(c, Ui.wrap(), 0, 0, 6, 0));
         title.addView(Ui.text(c, version(), Fluff.FONT * 0.8f, Fluff.EM), Ui.weight(1));
-        if (!app.characters.isEmpty()) title.addView(headerButton(Icon.SEARCH, () -> ChatSearch.everyone(shell)));
+        if (!app.characters.isEmpty()) title.addView(headerButton(Icon.SEARCH, "Search chats", () -> ChatSearch.everyone(shell)));
         if (hidden) {
-            title.addView(headerButton(Icon.CIRCLE_CHEVRON_DOWN, () -> setRecentHidden(false)));
+            title.addView(headerButton(Icon.CIRCLE_CHEVRON_DOWN, "Show recent chats", () -> setRecentHidden(false)));
         } else {
-            title.addView(headerButton(Icon.GEAR, this::recentSettings));
-            title.addView(headerButton(Icon.CIRCLE_XMARK, () -> setRecentHidden(true)));
+            title.addView(headerButton(Icon.GEAR, "Recent chats settings", this::recentSettings));
+            title.addView(headerButton(Icon.CIRCLE_XMARK, "Hide recent chats", () -> setRecentHidden(true)));
         }
         panel.addView(title, Ui.fill());
 
@@ -1054,8 +1098,8 @@ final class ChatView extends ScrollView {
         }
     }
 
-    private TextView headerButton(char glyph, Runnable action) {
-        TextView t = Ui.dim(Ui.roomy(Ui.icon(getContext(), glyph, 18, Fluff.BODY)), 0.7f);
+    private TextView headerButton(char glyph, String name, Runnable action) {
+        TextView t = Ui.named(Ui.dim(Ui.roomy(Ui.icon(getContext(), glyph, 18, Fluff.BODY)), 0.7f), name);
         t.setPadding(Ui.dp(getContext(), 6), Ui.dp(getContext(), 4), Ui.dp(getContext(), 6), Ui.dp(getContext(), 4));
         return Ui.clickable(t, action);
     }
@@ -1213,7 +1257,7 @@ final class ChatView extends ScrollView {
     private void recentSettings() {
         Popups.fields(shell, "Recent Chats Settings", List.of("Max recent chats", "Collapsed recent chats"),
                 List.of(String.valueOf(setting("max", DEFAULT_MAX)), String.valueOf(setting("collapsed", DEFAULT_COLLAPSED))),
-                v -> {
+                android.text.InputType.TYPE_CLASS_NUMBER, v -> {
                     int max = clamp(v.get(0), DEFAULT_MAX, 1000);
                     app.settings.put(RECENT + "max", max);
                     app.settings.put(RECENT + "collapsed", clamp(v.get(1), DEFAULT_COLLAPSED, max));

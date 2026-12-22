@@ -42,7 +42,7 @@ final class About {
         TextView t = Ui.text(c, text, Fluff.FONT * 0.75f, Fluff.BODY);
         t.setTextIsSelectable(true);
         t.setTextClassifier(TextClassifier.NO_OP);
-        shell.root.show(Popups.frame(shell, "License & Credits", t), false);
+        shell.root.show(Popups.frame(shell, "License & Credits", t), true);
     }
 
     private static TextView centered(TextView t) {

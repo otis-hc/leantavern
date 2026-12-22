@@ -338,7 +338,8 @@ final class ImagesPanel implements Shell.Panel {
         galleryScroll.setVerticalScrollBarEnabled(false);
         galleryScroll.addView(grid);
         galleryScroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
-            if (more && !paging && y + v.getHeight() >= grid.getHeight() - Ui.dp(c, 200)) page();
+            // A screen ahead, so the next page and its thumbnails are in before they scroll into view.
+            if (more && !paging && y + 2 * v.getHeight() >= grid.getHeight()) page();
         });
         col.addView(galleryScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         return col;
@@ -363,19 +364,35 @@ final class ImagesPanel implements Shell.Panel {
         int list = listing;
         paging = true;
         long before = images.isEmpty() ? 0 : images.get(images.size() - 1).id();
-        app.images.list(before, query, favOnly, found -> {
+        app.images.list(before, query, favOnly, found -> app.images.prefetchThumbs(found, () -> {
             if (list != listing) return;
             paging = false;
             more = !found.isEmpty();
+            int from = images.size();
             images.addAll(found);
-            render();
-        });
+            render(from);
+            // A first page shorter than the screen leaves nothing to scroll: the next one is fetched now.
+            galleryScroll.post(() -> {
+                if (list == listing && more && !paging && 2 * galleryScroll.getHeight() >= grid.getHeight()) page();
+            });
+        }));
     }
 
     private void render() {
-        grid.removeAllViews();
+        render(0);
+    }
+
+    /**
+     * The tiles from {@code from} on (from the start of its row); the rows before stay, so a page
+     * scrolled in adds its own tiles instead of building the whole gallery again.
+     */
+    private void render(int from) {
         selectionBar.setVisibility(selected.isEmpty() ? View.GONE : View.VISIBLE);
         selectionLabel.setText(selected.size() + " selected");
+        int start = from - from % COLUMNS;
+        int keep = start / COLUMNS;
+        if (keep > grid.getChildCount()) keep = start = 0;
+        grid.removeViews(keep, grid.getChildCount() - keep);
         if (images.isEmpty()) {
             TextView empty = Ui.text(c, query.isEmpty() && !favOnly
                     ? "No images yet. Make one on the Generate tab." : "No images match.", Fluff.FONT, Fluff.EM);
@@ -384,7 +401,7 @@ final class ImagesPanel implements Shell.Panel {
             return;
         }
         LinearLayout row = null;
-        for (int i = 0; i < images.size(); i++) {
+        for (int i = start; i < images.size(); i++) {
             if (i % COLUMNS == 0) {
                 row = Ui.row(c);
                 grid.addView(row, Ui.fill());

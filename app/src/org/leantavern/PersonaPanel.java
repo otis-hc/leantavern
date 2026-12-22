@@ -421,6 +421,6 @@ final class PersonaPanel implements Shell.Panel {
         }), Ui.buttonMargins(c));
         buttons.addView(Ui.menuButton(c, (char) 0, "Cancel", shell.root::dismiss), Ui.buttonMargins(c));
         body.addView(buttons, Ui.fill());
-        shell.root.show(Popups.frame(shell, "Persona Lore", body), false);
+        shell.root.show(Popups.frame(shell, "Persona Lore", body), true);
     }
 }

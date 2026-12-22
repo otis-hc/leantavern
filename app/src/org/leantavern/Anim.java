@@ -46,6 +46,8 @@ final class Anim {
 
     /** Height animations in progress, at most one per view. */
     private static final Map<View, Height> HEIGHTS = new WeakHashMap<>();
+    /** Pop-ins in progress, so a pop-out can take over from where one is. */
+    private static final Map<View, ValueAnimator> POPS = new WeakHashMap<>();
 
     /** "Reduced Motion": everything happens at once. */
     static boolean reduced;
@@ -62,17 +64,25 @@ final class Anim {
 
     /** {@code pop-in}: grows to full height in the first third while it fades in. */
     static void popIn(View v) {
-        run(POPUP, f -> {
+        ValueAnimator a = run(POPUP, f -> {
             v.setScaleY(Math.min(1, f * 3));
             v.setAlpha(f);
-        }, null);
+        }, () -> POPS.remove(v));
+        if (a != null) POPS.put(v, a);
     }
 
-    /** {@code pop-out}: fades, and shrinks in the last third. */
+    /** {@code pop-out}: fades, and shrinks in the last third; from where a pop-in still running is. */
     static void popOut(View v, Runnable end) {
+        ValueAnimator in = POPS.remove(v);
+        if (in != null) {
+            in.removeAllListeners();
+            in.removeAllUpdateListeners();
+            in.cancel();
+        }
+        float alpha = v.getAlpha(), scale = v.getScaleY();
         run(POPUP, f -> {
-            v.setScaleY(f < 0.66f ? 1 : (1 - f) / 0.34f);
-            v.setAlpha(1 - f);
+            v.setScaleY(f < 0.66f ? scale : scale * (1 - f) / 0.34f);
+            v.setAlpha(alpha * (1 - f));
         }, end);
     }
 

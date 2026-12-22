@@ -31,6 +31,8 @@ final class CharactersPanel implements Shell.Panel {
     private static final String COUNTING = "Tokens: counting...";
     private static final long COUNT_DELAY_MS = 300;
     private static final long SAVE_DELAY_MS = 500;
+    /** Typing pauses this long before the list is built again: each keystroke would rebuild every row. */
+    static final long SEARCH_DELAY_MS = 150;
 
     private boolean editing;
     /** The card in the editor (-1: none, 0: a new one), so reloads don't throw away edits. */
@@ -209,9 +211,11 @@ final class CharactersPanel implements Shell.Panel {
             settings.put("characters.sort", SORTS.get(i));
             fill[0].run();
         });
+        Runnable refill = () -> fill[0].run();
         find.addTextChangedListener(Ui.onText(text -> {
             search = text;
-            fill[0].run();
+            find.removeCallbacks(refill);
+            find.postDelayed(refill, SEARCH_DELAY_MS);
         }));
         fill[0].run();
         ScrollView scroll = new ScrollView(c);
@@ -670,9 +674,10 @@ final class CharactersPanel implements Shell.Panel {
                 case "Rename" -> Popups.text(shell, "Rename Character", card.string("name", ""), 1, n -> {
                     if (n.isBlank()) return;
                     card.put("name", n.trim());
+                    // The editor shows the new name; the open chat stays open.
                     shell.app.saveCharacter(card.copy(), saved -> {
                         shown = -1;
-                        shell.app.open(saved);
+                        refresh();
                     });
                 });
                 case "Convert to Persona" -> Popups.confirm(shell, "Create a persona with "
@@ -775,7 +780,7 @@ final class CharactersPanel implements Shell.Panel {
                 LinearLayout r = Ui.row(c);
                 r.setPadding(Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 6), Ui.dp(c, 6));
                 r.setBackground(Ui.box(c, on ? Fluff.WHITE30 : Fluff.BLACK30, 10));
-                r.addView(new Avatar(c, shell.app.userAvatar(), 32), Ui.margins(c, Ui.wrap(), 0, 0, 8, 0));
+                r.addView(new Avatar(c, p.avatar(), 32), Ui.margins(c, Ui.wrap(), 0, 0, 8, 0));
                 r.addView(Ui.oneLine(Ui.body(c, p.name())), Ui.weight(1));
                 r.addView(Ui.icon(c, on ? Icon.LOCK : Icon.UNLOCK, 14, on ? Fluff.GOLDEN : Fluff.BODY));
                 Ui.clickable(r, () -> {

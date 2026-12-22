@@ -32,9 +32,15 @@ final class Overlay extends FrameLayout {
     }
 
     private final Deque<Layer> layers = new ArrayDeque<>();
+    /** Kept above every layer (the toasts): what a popup's button reports isn't hidden under it. */
+    private View pinned;
 
     Overlay(Context c) {
         super(c);
+    }
+
+    void pin(View v) {
+        pinned = v;
     }
 
     static Overlay of(View v) {
@@ -119,6 +125,7 @@ final class Overlay extends FrameLayout {
         Layer layer = new Layer(frame, content, popup);
         layers.push(layer);
         addView(frame, new LayoutParams(-1, -1));
+        if (pinned != null) pinned.bringToFront();
         return layer;
     }
 

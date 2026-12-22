@@ -129,6 +129,38 @@ final class Images {
         load(thumbKey(id), "images.pixels", App.args("id", id, "thumb", true, "side", THUMB), done);
     }
 
+    /**
+     * Loads the thumbnails of {@code images} that aren't cached yet, then {@code done}, whether each
+     * one loaded or not: tiles built after it show their picture at once instead of filling in.
+     */
+    void prefetchThumbs(List<Model.Image> images, Runnable done) {
+        List<Long> missing = new ArrayList<>();
+        for (Model.Image image : images) if (Pixels.cached(thumbKey(image.id())) == null) missing.add(image.id());
+        if (missing.isEmpty() || app.core == null) {
+            done.run();
+            return;
+        }
+        Async.run(() -> {
+            List<Bitmap> out = new ArrayList<>();
+            for (long id : missing) {
+                String request = App.args("id", id, "thumb", true, "side", THUMB).toString();
+                try {
+                    byte[] data = app.core.exportData("images.pixels", request);
+                    out.add(data.length == 0 ? null : Pixels.bitmap(data));
+                } catch (RuntimeException e) {
+                    // Its tile asks again, and shows the error then.
+                    out.add(null);
+                }
+            }
+            return out;
+        }, loaded -> {
+            for (int i = 0; i < loaded.size(); i++) {
+                if (loaded.get(i) != null) Pixels.cache(thumbKey(missing.get(i)), loaded.get(i));
+            }
+            done.run();
+        }, e -> done.run());
+    }
+
     /** The whole image, not cached: the viewer wipes it when it's done with it. */
     void full(long id, Consumer<Bitmap> done) {
         String request = App.args("id", id, "side", VIEW).toString();
