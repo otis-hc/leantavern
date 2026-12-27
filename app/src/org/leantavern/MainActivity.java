@@ -196,13 +196,16 @@ public final class MainActivity extends Activity {
         if (visible) unlock();
     }
 
+    private void cancelRestore() {
+        if (restoring == null) return;
+        restoring.delete();
+        restoring = null;
+    }
+
     /** {@code why} null: the user cancelled. */
     private void unlockFailed(String why) {
         unlocking = false;
-        if (restoring != null) {
-            restoring.delete();
-            restoring = null;
-        }
+        cancelRestore();
         if (!destroyed) show(LockScreen.locked(this, why, this::unlock, this::erase));
     }
 
@@ -304,6 +307,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        documents.cancel();
+        cancelRestore();
         shell = null;
         Session.screenGone(locked, isChangingConfigurations());
         super.onDestroy();
@@ -317,7 +322,8 @@ public final class MainActivity extends Activity {
     }
 
     void documentError(Exception error) {
-        if (shell != null) shell.error(error.getMessage());
+        String message = error.getMessage();
+        if (shell != null) shell.error(message == null || message.isBlank() ? "Couldn't access the file." : message);
     }
 
     void documentSaved() {

@@ -396,9 +396,8 @@ struct Profile {
 
 /// Replaces the data in `dir`, encrypted with `key`, by the backup at `backup`.
 ///
-/// The backup is one `backup.create` made. The API keys its connections use are kept from the
-/// data it replaces. Run it while no [`Engine`] has the data open: if it fails, the data is as it
-/// was.
+/// Use a file created by `backup.create` while no [`Engine`] has the data open.
+/// A local API key is retained only when its ID and nonempty server URL match in both stores.
 ///
 /// # Errors
 ///

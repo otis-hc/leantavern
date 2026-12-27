@@ -1,6 +1,7 @@
 package org.leantavern;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -30,6 +31,7 @@ final class Documents {
     private static final int MAX_BYTES = 16 << 20;
 
     private final MainActivity activity;
+    private int pending;
     private Consumer<Picked> opened;
     private byte[] saving;
     /** A whole file going to or coming from a document, streamed: it can be any size. */
@@ -41,7 +43,19 @@ final class Documents {
     }
 
     private boolean busy() {
-        return opened != null || saving != null || file != null;
+        if (pending == 0) return false;
+        activity.documentError(new IllegalStateException("Finish choosing a document first."));
+        return true;
+    }
+
+    private void launch(Intent intent, int request) {
+        pending = request;
+        try {
+            activity.startActivityForResult(intent, request);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            cancel();
+            activity.documentError(new IllegalStateException("Can't open the system file picker."));
+        }
     }
 
     void open(String[] types, Consumer<Picked> done) {
@@ -51,7 +65,7 @@ final class Documents {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
         intent.putExtra(Intent.EXTRA_MIME_TYPES, types);
-        activity.startActivityForResult(intent, OPEN);
+        launch(intent, OPEN);
     }
 
     void save(String name, String type, byte[] data) {
@@ -61,7 +75,7 @@ final class Documents {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(type);
         intent.putExtra(Intent.EXTRA_TITLE, safeName(name));
-        activity.startActivityForResult(intent, CREATE);
+        launch(intent, CREATE);
     }
 
     /** Copies the picked document, whatever its size, to {@code target}; nothing happens if none is picked. */
@@ -72,7 +86,7 @@ final class Documents {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        activity.startActivityForResult(intent, OPEN_FILE);
+        launch(intent, OPEN_FILE);
     }
 
     /** Saves {@code source} as a new document, then deletes it, picked or not. */
@@ -87,7 +101,7 @@ final class Documents {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/octet-stream");
         intent.putExtra(Intent.EXTRA_TITLE, safeName(name));
-        activity.startActivityForResult(intent, CREATE_FILE);
+        launch(intent, CREATE_FILE);
     }
 
     /**
@@ -104,32 +118,45 @@ final class Documents {
             values.put(MediaStore.MediaColumns.IS_PENDING, 1);
             Uri uri = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
             if (uri == null) throw new IllegalStateException("The image couldn't be saved.");
-            try (OutputStream out = resolver.openOutputStream(uri, "w")) {
-                if (out == null) throw new IllegalStateException("The image couldn't be saved.");
-                out.write(png);
+            try {
+                try (OutputStream out = resolver.openOutputStream(uri, "w")) {
+                    if (out == null) throw new IllegalStateException("The image couldn't be saved.");
+                    out.write(png);
+                }
+                values.clear();
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                if (resolver.update(uri, values, null, null) != 1) {
+                    throw new IllegalStateException("Couldn't publish the image to Pictures.");
+                }
             } catch (Exception e) {
                 resolver.delete(uri, null, null);
                 throw e;
             }
-            values.clear();
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            resolver.update(uri, values, null, null);
             return true;
         }, ignored -> activity.imageSaved(), activity::documentError);
     }
 
+    void cancel() {
+        result(pending, Activity.RESULT_CANCELED, null);
+    }
+
     void result(int request, int result, Intent intent) {
+        if (pending == 0 || request != pending) return;
+        pending = 0;
+        Uri uri = result == Activity.RESULT_OK && intent != null ? intent.getData() : null;
+        if (uri != null && !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+            activity.documentError(new IllegalArgumentException("Choose a file through the system file picker."));
+            result = Activity.RESULT_CANCELED;
+        }
         if (request == OPEN_FILE || request == CREATE_FILE) {
             File local = file;
             Consumer<File> done = fileDone;
             file = null;
             fileDone = null;
-            boolean picked = result == Activity.RESULT_OK && intent != null && intent.getData() != null;
-            if (!picked) {
+            if (result != Activity.RESULT_OK || uri == null) {
                 if (request == CREATE_FILE) local.delete();
                 return;
             }
-            Uri uri = intent.getData();
             Async.run(() -> {
                 if (request == OPEN_FILE) {
                     copyIn(uri, local);
@@ -144,14 +171,12 @@ final class Documents {
         } else if (request == OPEN) {
             Consumer<Picked> done = opened;
             opened = null;
-            if (result != Activity.RESULT_OK || intent == null || intent.getData() == null) return;
-            Uri uri = intent.getData();
+            if (result != Activity.RESULT_OK || uri == null) return;
             Async.run(() -> new Picked(displayName(uri), read(uri)), done, activity::documentError);
         } else if (request == CREATE) {
             byte[] data = saving;
             saving = null;
-            if (result != Activity.RESULT_OK || intent == null || intent.getData() == null) return;
-            Uri uri = intent.getData();
+            if (result != Activity.RESULT_OK || uri == null) return;
             Async.run(() -> {
                 try (OutputStream out = activity.getContentResolver().openOutputStream(uri, "wt")) {
                     if (out == null) throw new IllegalArgumentException("The selected document can't be opened.");
@@ -196,7 +221,11 @@ final class Documents {
     private String displayName(Uri uri) {
         try (Cursor cursor = activity.getContentResolver().query(uri,
                 new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst()) return cursor.getString(0);
+            if (cursor != null && cursor.moveToFirst()) {
+                int column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                String name = column < 0 ? null : cursor.getString(column);
+                if (name != null && !name.trim().isEmpty()) return name;
+            }
         }
         return "Import";
     }

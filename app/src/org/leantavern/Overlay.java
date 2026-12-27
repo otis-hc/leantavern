@@ -6,6 +6,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewParent;
 import android.widget.FrameLayout;
+import android.widget.ScrollView;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -65,11 +66,17 @@ final class Overlay extends FrameLayout {
         Anim.fadeIn(push(content, Ui.frame(-1, -1, Gravity.CENTER), 0xF2000000, false, true).frame(), Anim.POPUP);
     }
 
+    private ScrollView scrollMenu(View content) {
+        ScrollView scroll = new ScrollView(getContext());
+        scroll.addView(content, new LayoutParams(-2, -2));
+        return scroll;
+    }
+
     /** A menu placed by {@code gravity} and margins in px, fading in without dimming. */
     void showAt(View content, int gravity, int x, int y) {
         FrameLayout.LayoutParams lp = Ui.frame(-2, -2, gravity);
-        lp.setMargins(x, y, x, y);
-        Anim.fadeIn(push(content, lp, 0, true, false).content(), Anim.FAST);
+        lp.setMargins(x, x, x, getHeight() == 0 ? y : Math.min(y, getHeight() / 2));
+        Anim.fadeIn(push(scrollMenu(content), lp, 0, true, false).content(), Anim.FAST);
     }
 
     /** A menu with its right edge at {@code anchor}'s, under it (over it when there's more room above). */
@@ -80,14 +87,19 @@ final class Overlay extends FrameLayout {
         getLocationInWindow(own);
         int top = at[1] - own[1];
         int margin = Ui.dp(getContext(), 8);
-        content.measure(MeasureSpec.makeMeasureSpec(getWidth() - 2 * margin, MeasureSpec.AT_MOST),
+        int width = Math.max(0, getWidth() - 2 * margin);
+        content.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST),
                 MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
         int needed = content.getMeasuredHeight();
-        boolean down = top + anchor.getHeight() + needed + margin <= getHeight() || top < getHeight() / 2;
-        FrameLayout.LayoutParams lp = Ui.frame(-2, -2, Gravity.TOP | Gravity.END);
-        lp.rightMargin = Math.max(margin, getWidth() - (at[0] - own[0] + anchor.getWidth()));
-        lp.topMargin = Math.max(margin, down ? top + anchor.getHeight() : top - needed);
-        Anim.fadeIn(push(content, lp, 0, true, false).content(), Anim.FAST);
+        int below = getHeight() - top - anchor.getHeight() - margin;
+        int above = top - margin;
+        boolean down = needed <= below || below >= above;
+        int height = Math.max(0, Math.min(needed, down ? below : above));
+        FrameLayout.LayoutParams lp = Ui.frame(-2, height, Gravity.TOP | Gravity.END);
+        int right = getWidth() - (at[0] - own[0] + anchor.getWidth());
+        lp.rightMargin = Math.max(margin, Math.min(right, getWidth() - margin - content.getMeasuredWidth()));
+        lp.topMargin = Math.max(margin, down ? top + anchor.getHeight() : top - height);
+        Anim.fadeIn(push(scrollMenu(content), lp, 0, true, false).content(), Anim.FAST);
     }
 
     /** A dropdown as wide as {@code anchor}, under it (over it when there's more room above), only as tall as it needs. */
@@ -106,7 +118,7 @@ final class Overlay extends FrameLayout {
         int below = getHeight() - top - anchor.getHeight() - gap - margin;
         int above = top - gap - margin;
         boolean down = needed <= below || below >= above;
-        int height = Math.min(needed, down ? below : above);
+        int height = Math.max(0, Math.min(needed, down ? below : above));
         FrameLayout.LayoutParams lp = Ui.frame(anchor.getWidth(), height, Gravity.TOP | Gravity.START);
         lp.leftMargin = left;
         lp.topMargin = down ? top + anchor.getHeight() + gap : top - gap - height;

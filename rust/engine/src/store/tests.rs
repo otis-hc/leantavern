@@ -461,6 +461,10 @@ fn a_backup_restores_everything_but_the_api_keys() {
         .unwrap();
     assert!(fresh.fresh().unwrap());
     random_chats(&fresh, &mut rng);
+    let mut settings = source.setting(crate::config::SETTINGS).unwrap().unwrap();
+    fresh
+        .set_setting(crate::config::SETTINGS, &settings)
+        .unwrap();
     fresh.set_secret("api.key.k1", &new_key).unwrap();
     assert!(!fresh.fresh().unwrap());
     let before = snapshot(&fresh);
@@ -477,6 +481,44 @@ fn a_backup_restores_everything_but_the_api_keys() {
         restored.secret("api.key.k1").unwrap().as_deref(),
         Some(&new_key)
     );
+
+    // A second profile must not redirect a previously saved key.
+    drop(restored);
+    settings
+        .get_mut("api.profiles")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "p2", "url": "https://other.invalid", "keys": [{"id": "k1"}]}));
+    source
+        .set_setting(crate::config::SETTINGS, &settings)
+        .unwrap();
+    let changed = dir.path().join("changed");
+    source.backup(&changed).unwrap();
+    restore(&live, &key, &changed).unwrap();
+    assert!(
+        Store::open(&live, &key)
+            .unwrap()
+            .secret("api.key.k1")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn malformed_connection_lists_are_rejected_before_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = rand::rng().random();
+    let store = Store::open(&dir.path().join("live"), &key).unwrap();
+    store
+        .set_setting(
+            crate::config::SETTINGS,
+            &json!({"api.profiles": [{"keys": [null]}]}),
+        )
+        .unwrap();
+    let path = dir.path().join("backup");
+    store.backup(&path).unwrap();
+    assert!(check_backup(&path).is_err());
 }
 
 #[test]

@@ -109,23 +109,17 @@ impl Store {
 /// then, and if anything fails, the data stays as it was.
 pub(crate) fn restore(live: &Path, key: &[u8; KEY_BYTES], backup: &Path) -> Result<()> {
     let source = open_backup(backup)?;
-    let keys = live_secrets(live, key);
+    let settings = backup_settings(&source)?;
+    let keys = live_secrets(live, key, &settings);
     let building = Removed(beside(live, "restoring"));
     remove_file(&building.0)?;
     let target = Db::open(&building.0, options(key))?;
     source.copy_to(&target)?;
     drop(source);
-    let settings = target
-        .read(|rx| match rx.open(SETTINGS)?.get_ref(config::SETTINGS)? {
-            Some(raw) => Ok(decode::<Value>(raw.value()?)),
-            None => Ok(None),
-        })?
-        .unwrap_or_default();
-    let used = config::profile_secrets(&settings);
     target.write(|tx| {
         tx.delete_table(SECRETS.name())?;
         let mut secrets = tx.open(SECRETS)?;
-        for (name, value) in keys.iter().filter(|(name, _)| used.contains(name)) {
+        for (name, value) in &keys {
             secrets.insert(name.as_str(), value.as_str())?;
         }
         Ok(())
@@ -140,7 +134,7 @@ pub(crate) fn restore(live: &Path, key: &[u8; KEY_BYTES], backup: &Path) -> Resu
 
 /// Fails unless `backup` is a sound backup this version can restore.
 pub(crate) fn check_backup(backup: &Path) -> Result<()> {
-    open_backup(backup).map(drop)
+    backup_settings(&open_backup(backup)?).map(drop)
 }
 
 fn open_backup(backup: &Path) -> Result<Db> {
@@ -177,15 +171,40 @@ fn check_tables(rx: &ReadTxn) -> tachyon_db::Result<Option<u64>> {
     rx.open(META)?.get("version")
 }
 
+fn backup_settings(db: &Db) -> Result<Value> {
+    let settings = db.read(|rx| match rx.open(SETTINGS)?.get_ref(config::SETTINGS)? {
+        Some(raw) => Ok(decode::<Value>(raw.value()?)),
+        None => Ok(Some(Value::Object(serde_json::Map::new()))),
+    })?;
+    settings
+        .filter(Value::is_object)
+        .filter(config::valid_profiles)
+        .ok_or_else(|| Error::Invalid("invalid backup settings".into()))
+}
+
 /// The API keys kept at `live`. None when it doesn't open: a restore may be what mends it.
-fn live_secrets(live: &Path, key: &[u8; KEY_BYTES]) -> Vec<(String, Zeroizing<String>)> {
+fn live_secrets(
+    live: &Path,
+    key: &[u8; KEY_BYTES],
+    restored: &Value,
+) -> Vec<(String, Zeroizing<String>)> {
     let read = || -> Result<Vec<(String, Zeroizing<String>)>> {
         let db = Db::open(live, options(key))?;
+        let current = backup_settings(&db)?;
+        let original = config::profile_secrets(&current);
+        let requested = config::profile_secrets(restored);
         Ok(db.read(|rx| {
-            rx.open(SECRETS)?
-                .iter()
-                .map(|entry| entry.map(|(name, value)| (name, Zeroizing::new(value))))
-                .collect()
+            let secrets = rx.open(SECRETS)?;
+            let mut kept = Vec::new();
+            for (name, url) in original {
+                if url.is_some()
+                    && requested.get(&name) == Some(&url)
+                    && let Some(value) = secrets.get(name.as_str())?
+                {
+                    kept.push((name, Zeroizing::new(value)));
+                }
+            }
+            Ok(kept)
         })?)
     };
     if live.exists() {

@@ -111,9 +111,10 @@ impl Scan {
             Some(raw) => decode::<serde_json::Value>(raw.value()?),
             None => None,
         };
-        let used = config::profile_secrets(&settings.unwrap_or_default());
+        let settings = settings.unwrap_or_default();
+        let used = config::profile_secrets(&settings);
         for key in keys(&tx.open(SECRETS)?)? {
-            let unused = !used.contains(&key);
+            let unused = !used.contains_key(&key);
             if unused || readable(tx.open(SECRETS)?.get(key.as_str()))?.is_none() {
                 tx.open(SECRETS)?.remove(key.as_str())?;
                 self.removed();

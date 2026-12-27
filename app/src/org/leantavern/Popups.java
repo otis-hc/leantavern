@@ -287,6 +287,25 @@ final class Popups {
         ask(shell, question, danger(shell, yes, action));
     }
 
+    /** Also release pending data on Back, outside taps, or a screen closing. */
+    static void confirm(Shell shell, String question, String yes, Runnable action, Runnable canceled) {
+        TextView choice = Ui.menuButton(shell.c, (char) 0, yes, null);
+        choice.setBackground(Ui.box(shell.c, Fluff.CRIMSON70, 5));
+        View.OnAttachStateChangeListener cleanup = new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {}
+            @Override public void onViewDetachedFromWindow(View v) {
+                canceled.run();
+            }
+        };
+        choice.addOnAttachStateChangeListener(cleanup);
+        choice.setOnClickListener(v -> {
+            v.removeOnAttachStateChangeListener(cleanup);
+            shell.root.dismiss();
+            action.run();
+        });
+        ask(shell, question, choice);
+    }
+
     /**
      * Deletes the shown swipe or, confirmed once more, the whole message with all its swipes. A message
      * with one swipe is just confirmed. {@code before} runs ahead of either deletion.
@@ -327,10 +346,9 @@ final class Popups {
         TextView q = Ui.body(c, question);
         q.setGravity(Gravity.CENTER);
         body.addView(q, Ui.margins(c, Ui.fill(), 0, 4, 0, 10));
-        LinearLayout buttons = Ui.row(c);
-        buttons.setGravity(Gravity.CENTER);
-        for (TextView choice : choices) buttons.addView(choice, Ui.buttonMargins(c));
-        buttons.addView(Ui.menuButton(c, (char) 0, "Cancel", shell.root::dismiss), Ui.buttonMargins(c));
+        Flow buttons = new Flow(c, true);
+        for (TextView choice : choices) buttons.addView(choice);
+        buttons.addView(Ui.menuButton(c, (char) 0, "Cancel", shell.root::dismiss));
         body.addView(buttons, Ui.fill());
         shell.root.show(frame(shell, "Are you sure?", body), true);
     }

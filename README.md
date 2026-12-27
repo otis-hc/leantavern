@@ -15,7 +15,8 @@ interface is drawn with plain Android views.
 - **Your own look**: text, italics, quote and background colors, chat text size, flat or bubble
   messages, and avatar shape (User Settings → Theme)
 - **Backup and restore** as one file (User Settings → Backup), everything but your API keys. The
-  file isn't encrypted.
+  file isn't encrypted. Restore keeps local API keys only when the key ID and server URL
+  match exactly. Other keys are deleted.
 - **0BSD**: use it for anything, no conditions
 
 ## Extensions

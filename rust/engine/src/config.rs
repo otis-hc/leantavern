@@ -9,7 +9,7 @@ use crate::proxy::Proxy;
 use crate::store::Store;
 use glomar::zeroize::Zeroizing;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// The settings row's key.
 pub(crate) const SETTINGS: &str = "settings";
@@ -112,17 +112,47 @@ pub(crate) fn key_secret(id: &str) -> Option<String> {
     valid.then(|| format!("{KEY_PREFIX}.{id}"))
 }
 
-/// The secrets the connection profiles in `settings` keep their keys in.
-pub(crate) fn profile_secrets(settings: &Value) -> HashSet<String> {
-    let list = |v: Option<&Value>| v.and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut names = HashSet::new();
-    for p in list(settings.get(PROFILES)) {
-        let ids: Vec<Value> = list(p.get("keys"))
-            .iter()
-            .filter_map(|k| k.get("id").cloned())
-            .chain(p.get("key").cloned())
-            .collect();
-        names.extend(ids.iter().filter_map(Value::as_str).filter_map(key_secret));
+/// The Android connection picker expects objects for every profile and key row.
+pub(crate) fn valid_profiles(settings: &Value) -> bool {
+    settings.get(PROFILES).is_none_or(|list| {
+        list.as_array().is_some_and(|profiles| {
+            profiles.iter().all(|p| {
+                p.is_object()
+                    && p.get("keys").is_none_or(|keys| {
+                        keys.as_array()
+                            .is_some_and(|rows| rows.iter().all(Value::is_object))
+                    })
+            })
+        })
+    })
+}
+
+/// A key can only be carried across a restore when all its references agree on the URL.
+pub(crate) fn profile_secrets(settings: &Value) -> HashMap<String, Option<&str>> {
+    let mut names = HashMap::new();
+    for profile in settings
+        .get(PROFILES)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let url = profile
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty());
+        let ids = profile
+            .get("keys")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|k| k.get("id"))
+            .chain(profile.get("key"));
+        for name in ids.filter_map(Value::as_str).filter_map(key_secret) {
+            let known = names.entry(name).or_insert(url);
+            if *known != url {
+                *known = None;
+            }
+        }
     }
     names
 }

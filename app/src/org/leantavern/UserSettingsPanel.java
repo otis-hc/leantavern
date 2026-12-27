@@ -40,7 +40,7 @@ final class UserSettingsPanel implements Shell.Panel {
         f.standout("Backup");
         f.spread(f.button(Icon.DOWNLOAD, "Back up", () -> Backups.create(shell)),
                 f.button(Icon.UPLOAD, "Restore", () -> Backups.restore(shell)));
-        f.note("Everything but API keys. Not encrypted: keep it safe.");
+        f.note("Backups exclude saved API keys. Anyone with the file can read your chats and settings.");
 
         // Folded unless something in them is on, so a weakened default is never out of sight.
         Settings s = shell.app.settings;
